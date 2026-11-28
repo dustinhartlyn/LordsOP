@@ -134,6 +134,27 @@ pub fn overlay(ctx: &Ctx, canvas: &mut Canvas, anim: &Anim) {
         return;
     }
     let shield = ctx.game.kingdom.realms.get(ctx.game.player as usize).map_or(0, |r| r.shield_index);
+    if a.original && canvas.has_detail() {
+        let troop = match w.slot {
+            1 => l2_sim::Troop::Crossbowmen,
+            2 => l2_sim::Troop::Macemen,
+            3 => l2_sim::Troop::Swordsmen,
+            4 => l2_sim::Troop::Pikemen,
+            5 => l2_sim::Troop::Archers,
+            6 => l2_sim::Troop::Knights,
+            _ => l2_sim::Troop::Peasants,
+        };
+        crate::original::draw_map_troop(
+            canvas,
+            troop,
+            shield,
+            2,
+            w.frame as u8,
+            (w.x + 28, WALKER_Y + 72),
+            l2_view::Clip::WHOLE,
+        );
+        return;
+    }
     let sheet = walker_sheet(shield, w.slot);
     if let Some(f) =
         a.sheet(sheet).or_else(|| a.sheet(WALKER_FALLBACK)).and_then(|s| s.frame(w.frame))

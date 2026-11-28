@@ -116,7 +116,8 @@ impl VillageScreen {
         }
         let owned = ctx.game.is_players(self.county);
         let county = self.county_ref(ctx);
-        let has_grid = ctx.assets.village.as_ref().is_some_and(vill::VillageArt::has_grid);
+        let has_grid = ctx.assets.is_original()
+            || ctx.assets.village.as_ref().is_some_and(vill::VillageArt::has_grid);
         if let Some(c) = county.filter(|_| canvas.has_detail()) {
             let weather = ctx.game.kingdom.options.advanced_farming.then_some(c.weather);
             panorama::draw(

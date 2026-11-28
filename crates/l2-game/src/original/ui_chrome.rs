@@ -418,18 +418,39 @@ pub(crate) fn system_widget(canvas: &mut Canvas, frame: usize, x: i32, y: i32) -
             icon_lines(canvas, x + 12, y + 12, &[(-5, -3, 0, 4), (0, 4, 5, -3)], [252, 236, 192]);
             true
         }
-        25 | 26 | 29 | 30 => {
-            // Confirm / thumbs-up / checkbox tick (unpressed / pressed)
-            let pressed = matches!(frame, 26 | 30);
+        25 | 26 => {
+            // Supplies PLUS button
+            let pressed = frame == 26;
+            panel(canvas, x, y, 24, 24, if pressed { Surface::Gold } else { Surface::Bronze }, Border::Gold);
+            icon_lines(canvas, x + 12, y + 12, &[(-4, 0, 4, 0), (0, -4, 0, 4)], [252, 240, 200]);
+            true
+        }
+        27 | 28 => {
+            // Supplies MINUS button
+            let pressed = frame == 28;
+            panel(canvas, x, y, 24, 24, if pressed { Surface::DarkOak } else { Surface::Bronze }, Border::Gold);
+            icon_lines(canvas, x + 12, y + 12, &[(-4, 0, 4, 0)], [252, 236, 192]);
+            true
+        }
+        29 | 30 => {
+            // Confirm / thumbs-up / yes button
+            let pressed = frame == 30;
             panel(canvas, x, y, 24, 24, if pressed { Surface::Gold } else { Surface::Bronze }, Border::Gold);
             icon_lines(canvas, x + 12, y + 12, &[(-5, 0, -1, 4), (-1, 4, 6, -4)], [252, 240, 200]);
             true
         }
-        27 | 28 | 31 | 32 => {
-            // Cancel / thumbs-down / cross button (unpressed / pressed)
-            let pressed = matches!(frame, 28 | 32);
+        31 | 32 => {
+            // Cancel / thumbs-down / no button
+            let pressed = frame == 32;
             panel(canvas, x, y, 24, 24, if pressed { Surface::DarkOak } else { Surface::Bronze }, Border::Gold);
             icon_lines(canvas, x + 12, y + 12, &[(-4, -4, 4, 4), (4, -4, -4, 4)], [244, 152, 128]);
+            true
+        }
+        33 | 34 => {
+            // Continue / forward button (Raise Army)
+            let pressed = frame == 34;
+            panel(canvas, x, y, 24, 24, if pressed { Surface::Gold } else { Surface::Bronze }, Border::Gold);
+            icon_lines(canvas, x + 12, y + 12, &[(-5, 0, 5, 0), (1, -4, 5, 0), (1, 4, 5, 0)], [252, 240, 200]);
             true
         }
         system::SLIDER_CAP_LEFT => {
@@ -442,9 +463,40 @@ pub(crate) fn system_widget(canvas: &mut Canvas, frame: usize, x: i32, y: i32) -
             icon_lines(canvas, x + 12, y + 12, &[(-3, -5, 4, 0), (4, 0, -3, 5)], [252, 236, 192]);
             true
         }
+        0x4E => {
+            panel(canvas, x, y, 16, 16, Surface::Bronze, Border::Gold);
+            icon_lines(canvas, x + 8, y + 8, &[(2, -4, -3, 0), (-3, 0, 2, 4)], [252, 236, 192]);
+            true
+        }
+        0x4F => {
+            panel(canvas, x, y, 16, 16, Surface::Bronze, Border::Gold);
+            icon_lines(canvas, x + 8, y + 8, &[(-2, -4, 3, 0), (3, 0, -2, 4)], [252, 236, 192]);
+            true
+        }
         system::SLIDER_KNOB => {
             panel(canvas, x + 1, y + 4, 14, 24, Surface::Gold, Border::Bevel);
             rule(canvas, x + 7, y + 8, 2, 16, [52, 34, 16, 200]);
+            true
+        }
+        0x50 => {
+            // Raise Army slim vertical slider knob
+            panel(canvas, x - 3, y + 1, 9, 22, Surface::Gold, Border::Bevel);
+            rule(canvas, x + 1, y + 4, 1, 16, [52, 34, 16, 200]);
+            true
+        }
+        0x51 => {
+            // Raise Army left icon (Peasants staying)
+            icon_badge(canvas, x, y, 28, 28, 9);
+            true
+        }
+        0x52 => {
+            // Raise Army right icon (Soldiers levied)
+            icon_badge(canvas, x, y, 28, 28, 7);
+            true
+        }
+        0x53 => {
+            // Raise Army inline happiness emblem
+            icon_badge(canvas, x + 2, y - 1, 16, 16, 9);
             true
         }
         35 | 36 => {
@@ -459,6 +511,59 @@ pub(crate) fn system_widget(canvas: &mut Canvas, frame: usize, x: i32, y: i32) -
             icon_lines(canvas, x + 10, y + 10, &[(-4, -2, 0, 3), (0, 3, 4, -2)], [252, 236, 192]);
             true
         }
+        58 | 59 | 70 | 71 => {
+            // None / Min / Max-Sell double-chevron left
+            let pressed = matches!(frame, 59 | 71);
+            panel(canvas, x, y, 24, 24, if pressed { Surface::DarkOak } else { Surface::Bronze }, Border::Gold);
+            icon_lines(
+                canvas,
+                x + 12,
+                y + 12,
+                &[(0, -4, -4, 0), (-4, 0, 0, 4), (5, -4, 1, 0), (1, 0, 5, 4)],
+                [252, 236, 192],
+            );
+            true
+        }
+        60 | 61 | 72 | 73 => {
+            // All / Max / Max-Buy double-chevron right
+            let pressed = matches!(frame, 61 | 73);
+            panel(canvas, x, y, 24, 24, if pressed { Surface::Gold } else { Surface::Bronze }, Border::Gold);
+            icon_lines(
+                canvas,
+                x + 12,
+                y + 12,
+                &[(-5, -4, -1, 0), (-1, 0, -5, 4), (0, -4, 4, 0), (4, 0, 0, 4)],
+                [252, 236, 192],
+            );
+            true
+        }
+        64 | 65 => {
+            // Action button on Court ("Greatest nobles") and Diplomacy menu rows
+            let pressed = frame == 65;
+            panel(canvas, x, y, 30, 30, if pressed { Surface::Gold } else { Surface::Bronze }, Border::Gold);
+            icon_lines(
+                canvas,
+                x + 15,
+                y + 15,
+                &[(-5, 0, 5, 0), (1, -4, 5, 0), (1, 4, 5, 0)],
+                if pressed { [34, 20, 10] } else { [252, 236, 192] },
+            );
+            true
+        }
+        66 | 67 => {
+            // Minus button (-1)
+            let pressed = frame == 67;
+            panel(canvas, x, y, 24, 24, if pressed { Surface::DarkOak } else { Surface::Bronze }, Border::Gold);
+            icon_lines(canvas, x + 12, y + 12, &[(-4, 0, 4, 0)], [252, 236, 192]);
+            true
+        }
+        68 | 69 => {
+            // Plus button (+1)
+            let pressed = frame == 69;
+            panel(canvas, x, y, 24, 24, if pressed { Surface::Gold } else { Surface::Bronze }, Border::Gold);
+            icon_lines(canvas, x + 12, y + 12, &[(-4, 0, 4, 0), (0, -4, 0, 4)], [252, 240, 200]);
+            true
+        }
         _ => {
             // Clean bronze & gold button plate for any remaining system widget frame
             panel(canvas, x, y, 24, 24, Surface::Bronze, Border::Gold);
@@ -466,6 +571,197 @@ pub(crate) fn system_widget(canvas: &mut Canvas, frame: usize, x: i32, y: i32) -
             true
         }
     }
+}
+
+/// Stamp one of our 5 oil-painted medieval noble portraits (`ui-portraits.qoi`) with gilded trim.
+pub(crate) fn lord_portrait(canvas: &mut Canvas, lord: usize, x: i32, y: i32, w: i32, h: i32) {
+    if !canvas.has_detail() || w <= 4 || h <= 4 {
+        return;
+    }
+    let portraits = art_pack::ui_portraits();
+    let slot = lord % 5;
+    art_pack::blit_region_to_canvas(canvas, portraits, slot * 128, 0, 128, 128, x, y, w, h, true);
+    frame(canvas, x, y, w, h, false);
+}
+
+/// Rich 3x painted cartography minimap (textured water, shaded heraldic land, dark borders, gold selection).
+pub(crate) fn campaign_minimap(
+    canvas: &mut Canvas,
+    map: &l2_view::chrome::Minimap,
+    at: (i32, i32),
+    selected: u8,
+    county_rgb: impl Fn(u8) -> [u8; 3],
+) {
+    if !canvas.has_detail() {
+        return;
+    }
+    let side = l2_view::chrome::MINIMAP_DIM as usize;
+    let pw = side * SCALE;
+    let ph = side * SCALE;
+    let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
+    let water_tex = art_pack::water();
+    let mut palette_rgb = [[124u8, 114, 92]; 256];
+    for id in 1..256usize {
+        palette_rgb[id] = county_rgb(id as u8);
+    }
+    let data = pix.data_mut();
+    for y in 0..side {
+        for x in 0..side {
+            let idx = y * side + x;
+            let county = map.counties[idx];
+            let shade = map.shades[idx];
+            let is_land = county != 0
+                && (l2_view::chrome::MINIMAP_SHADE_LO..=l2_view::chrome::MINIMAP_SHADE_HI).contains(&shade);
+            let is_selected = selected != 0 && county == selected;
+            let is_border = is_land && {
+                let n = if y > 0 { map.counties[(y - 1) * side + x] } else { 0 };
+                let s = if y + 1 < side { map.counties[(y + 1) * side + x] } else { 0 };
+                let w = if x > 0 { map.counties[y * side + (x - 1)] } else { 0 };
+                let e = if x + 1 < side { map.counties[y * side + (x + 1)] } else { 0 };
+                n != county || s != county || w != county || e != county
+            };
+            let shade_f = match shade {
+                68 => 0.80,
+                69 => 0.94,
+                70 => 1.07,
+                71 => 1.20,
+                _ => 1.0,
+            };
+            for sy in 0..SCALE {
+                let py = y * SCALE + sy;
+                let row = py * pw;
+                for sx in 0..SCALE {
+                    let px = x * SCALE + sx;
+                    let [r, g, b] = if !is_land {
+                        let wt = water_tex.sample_u8(px as i32, py as i32);
+                        let coast_glow = if matches!(shade, 66 | 67) { 1.18 } else { 0.84 };
+                        [
+                            (f32::from(wt[0]) * coast_glow * 0.78).clamp(0.0, 255.0) as u8,
+                            (f32::from(wt[1]) * coast_glow * 0.92).clamp(0.0, 255.0) as u8,
+                            (f32::from(wt[2]) * coast_glow * 1.08).clamp(0.0, 255.0) as u8,
+                        ]
+                    } else if is_border {
+                        if is_selected {
+                            [248, 214, 114]
+                        } else {
+                            [38, 28, 18]
+                        }
+                    } else {
+                        let base = palette_rgb[county as usize];
+                        let boost = if is_selected { 1.18 } else { 1.0 };
+                        let tex_var = (((px * 7 + py * 13) & 7) as f32 - 3.5) * 1.8;
+                        [
+                            (f32::from(base[0]) * shade_f * boost + tex_var).clamp(0.0, 255.0) as u8,
+                            (f32::from(base[1]) * shade_f * boost + tex_var).clamp(0.0, 255.0) as u8,
+                            (f32::from(base[2]) * shade_f * boost + tex_var).clamp(0.0, 255.0) as u8,
+                        ]
+                    };
+                    let di = (row + px) * 4;
+                    data[di..di + 4].copy_from_slice(&[r, g, b, 255]);
+                }
+            }
+        }
+    }
+    canvas.blit_detail_opaque(
+        pix.data(),
+        pw,
+        at.0,
+        at.1,
+        Clip::new(at.0, at.1, at.0 + side as i32, at.1 + side as i32),
+    );
+    frame(canvas, at.0, at.1, side as i32, side as i32, true);
+}
+
+/// Standard heraldic RGB colors for realm shield colors `0..=5` on painted minimaps.
+pub(crate) fn realm_minimap_rgb(colour: u8) -> [u8; 3] {
+    match colour {
+        1 => [186, 62, 52],  // Crimson
+        2 => [206, 162, 62], // Gold
+        3 => [114, 134, 118], // Sage / Iron
+        4 => [152, 86, 158], // Royal Purple
+        5 => [72, 124, 178], // Cobalt Blue
+        _ => [138, 128, 100], // Independent warm parchment-sage
+    }
+}
+
+/// True-color 3x tactical battlefield overview minimap (80x80 field at 2 logical px/cell = 160x160).
+pub(crate) fn battle_overview(
+    canvas: &mut Canvas,
+    live: &crate::battlefield::LiveBattle,
+    x0: i32,
+    y0: i32,
+) {
+    if !canvas.has_detail() {
+        return;
+    }
+    use l2_sim::terrain::{id, DIM};
+    let side = (DIM * 2) as usize; // 160 logical px
+    let pw = side * SCALE;
+    let ph = side * SCALE;
+    let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
+    let data = pix.data_mut();
+    let grass = art_pack::grass();
+    let water = art_pack::water();
+
+    for cy in 0..DIM {
+        for cx in 0..DIM {
+            let cell = live.runner.field.at(cx, cy);
+            let rgb = if cell.terrain == id::WATER || (cell.surface == 1 && cell.impassable()) {
+                let s = water.sample_u8(cx as i32 * 4, cy as i32 * 4);
+                [s[0].saturating_sub(14), s[1], s[2].saturating_add(16)]
+            } else if cell.terrain == id::WOODLAND {
+                [44, 82, 42]
+            } else if matches!(cell.terrain, id::BRIDGE_NEAR | id::BRIDGE_SPAN | id::BRIDGE_FAR) {
+                [164, 134, 88]
+            } else if cell.terrain == id::ROCKS || cell.terrain == id::OBSTACLE {
+                [124, 114, 98]
+            } else if cell.elevation >= 4 {
+                [206, 178, 116]
+            } else if cell.elevation >= 2 || (cell.impassable() && cell.surface >= 2) {
+                [158, 148, 132]
+            } else if cell.elevation == 1 {
+                [132, 124, 96]
+            } else {
+                grass.sample_u8(cx as i32 * 4, cy as i32 * 4)
+            };
+            let bx = cx * 2 * SCALE;
+            let by = cy * 2 * SCALE;
+            for dy in 0..(2 * SCALE) {
+                let row = (by + dy) * pw;
+                for dx in 0..(2 * SCALE) {
+                    let di = (row + bx + dx) * 4;
+                    data[di..di + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                }
+            }
+        }
+    }
+    // Paint living fighters as crisp glowing faction pips
+    for i in 0..live.runner.fighters.len() {
+        if !live.runner.is_alive(i) {
+            continue;
+        }
+        let f = &live.runner.fighters[i];
+        let fx = (f.x as usize).min(DIM - 1);
+        let fy = (f.y as usize).min(DIM - 1);
+        let c = if f.side == l2_sim::SIDE_A { [248, 224, 110] } else { [238, 78, 66] };
+        let bx = fx * 2 * SCALE;
+        let by = fy * 2 * SCALE;
+        for dy in 0..(2 * SCALE) {
+            let row = (by + dy) * pw;
+            for dx in 0..(2 * SCALE) {
+                let di = (row + bx + dx) * 4;
+                data[di..di + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+        }
+    }
+    canvas.blit_detail_opaque(
+        pix.data(),
+        pw,
+        x0,
+        y0,
+        Clip::new(x0, y0, x0 + side as i32, y0 + side as i32),
+    );
+    frame(canvas, x0, y0, side as i32, side as i32, true);
 }
 
 /// True-color 3x replacement for `Misc_cty.pl8` resource, troop, realm-shield, and county vignette icons.
@@ -477,6 +773,8 @@ pub(crate) fn misc_widget(canvas: &mut Canvas, frame: usize, x: i32, y: i32) -> 
         // Compact inline happiness emblem (FRAME_FACE = 0x17) & fed mark (FRAME_FED_MARK = 0x18)
         0x17 => { icon_badge(canvas, x, y, 14, 14, 9); true }
         0x18 => { icon_badge(canvas, x, y, 14, 14, 11); true }
+        // Diplomacy royal wax seal (SEAL_FRAME = 0x1D)
+        0x1D => { icon_badge(canvas, x - 2, y - 2, 28, 28, 6); true }
         // Realm shields (0x55..=0x5A)
         0x55..=0x5A => {
             let shield_idx = frame.saturating_sub(0x55);

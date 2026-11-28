@@ -119,53 +119,92 @@ impl Dashboard<'_> {
         if let Some(map) = &screen.minimap {
             let game = &ctx.game;
             let mode = screen.minimap_mode;
-            // Resolve each county's display colour once, not each raster pixel.
-            let mut ramps = [map_ramp(EDGE, false); 256];
-            for (id, c) in game.kingdom.counties.iter().enumerate().skip(1) {
-                let base = if mode == MinimapMode::Owner {
-                    const REALMS: [u8; 6] = [EDGE, 82, 34, 59, 98, 90];
-                    let realm = if c.owner == 0 {
-                        0
-                    } else {
-                        chrome::realm_colour(game.realm_colour.get(c.owner as usize).copied().unwrap_or(0))
+            if canvas.has_detail() {
+                ui_chrome::campaign_minimap(canvas, map, (hit.x0, hit.y0), game.selected, |id| {
+                    let Some(c) = game.kingdom.counties.get(id as usize) else {
+                        return ui_chrome::realm_minimap_rgb(0);
                     };
-                    REALMS[realm as usize]
-                } else if c.owner == game.player {
-                    let bands = c.minimap_bands_with(game.debug_keys.food_bands);
-                    match mode {
-                        MinimapMode::Labour => match bands.labour {
-                            0 => 84, // shortage: red
-                            5 => 100, // unused labour: purple
-                            _ => EDGE,
-                        },
-                        MinimapMode::Food => rating_base(bands.food),
-                        MinimapMode::Happiness => rating_base(bands.happiness),
-                        MinimapMode::Owner => EDGE,
+                    if mode == MinimapMode::Owner {
+                        let realm = if c.owner == 0 {
+                            0
+                        } else {
+                            chrome::realm_colour(
+                                game.realm_colour.get(c.owner as usize).copied().unwrap_or(0),
+                            )
+                        };
+                        ui_chrome::realm_minimap_rgb(realm)
+                    } else if c.owner == game.player {
+                        let bands = c.minimap_bands_with(game.debug_keys.food_bands);
+                        let band = match mode {
+                            MinimapMode::Labour => match bands.labour {
+                                0 => return [214, 72, 62],
+                                5 => return [164, 96, 186],
+                                _ => return [134, 126, 102],
+                            },
+                            MinimapMode::Food => bands.food,
+                            MinimapMode::Happiness => bands.happiness,
+                            MinimapMode::Owner => 2,
+                        };
+                        match band {
+                            0 => [206, 64, 58],
+                            1 => [216, 124, 64],
+                            2 => [214, 182, 74],
+                            3 => [142, 184, 84],
+                            4 => [82, 168, 92],
+                            _ => [74, 152, 164],
+                        }
+                    } else {
+                        [116, 108, 88]
                     }
-                } else {
-                    EDGE
-                };
-                ramps[id] = map_ramp(base, id == game.selected as usize);
-            }
-            for (i, (&county, &shade)) in map.counties.iter().zip(&map.shades).enumerate() {
-                let colour = match shade {
-                    0 => WATER,
-                    chrome::MINIMAP_SHADE_LO..=chrome::MINIMAP_SHADE_HI =>
-                        ramps[county as usize][(shade - chrome::MINIMAP_SHADE_LO) as usize],
-                    66 | 67 if county == 0 => WATER + 1,
-                    _ => shade,
-                };
-                let (x, y) = (i % side as usize, i / side as usize);
-                canvas.set(hit.x0 as usize + x, hit.y0 as usize + y, colour);
+                });
+            } else {
+                // Resolve each county's display colour once, not each raster pixel.
+                let mut ramps = [map_ramp(EDGE, false); 256];
+                for (id, c) in game.kingdom.counties.iter().enumerate().skip(1) {
+                    let base = if mode == MinimapMode::Owner {
+                        const REALMS: [u8; 6] = [EDGE, 82, 34, 59, 98, 90];
+                        let realm = if c.owner == 0 {
+                            0
+                        } else {
+                            chrome::realm_colour(game.realm_colour.get(c.owner as usize).copied().unwrap_or(0))
+                        };
+                        REALMS[realm as usize]
+                    } else if c.owner == game.player {
+                        let bands = c.minimap_bands_with(game.debug_keys.food_bands);
+                        match mode {
+                            MinimapMode::Labour => match bands.labour {
+                                0 => 84, // shortage: red
+                                5 => 100, // unused labour: purple
+                                _ => EDGE,
+                            },
+                            MinimapMode::Food => rating_base(bands.food),
+                            MinimapMode::Happiness => rating_base(bands.happiness),
+                            MinimapMode::Owner => EDGE,
+                        }
+                    } else {
+                        EDGE
+                    };
+                    ramps[id] = map_ramp(base, id == game.selected as usize);
+                }
+                for (i, (&county, &shade)) in map.counties.iter().zip(&map.shades).enumerate() {
+                    let colour = match shade {
+                        0 => WATER,
+                        chrome::MINIMAP_SHADE_LO..=chrome::MINIMAP_SHADE_HI =>
+                            ramps[county as usize][(shade - chrome::MINIMAP_SHADE_LO) as usize],
+                        66 | 67 if county == 0 => WATER + 1,
+                        _ => shade,
+                    };
+                    let (x, y) = (i % side as usize, i / side as usize);
+                    canvas.set(hit.x0 as usize + x, hit.y0 as usize + y, colour);
+                }
+                canvas.fill_rect(hit.x0, hit.y1, side, 1, EDGE);
             }
         } else {
             canvas.fill_rect(hit.x0, hit.y0, side, side, WATER);
             centre(canvas, self.body, hit.x0 + side / 2, 81, "Map unavailable", MUTED);
-        }
-        if canvas.has_detail() {
-            ui_chrome::frame(canvas, hit.x0, hit.y0, side, side + 1, true);
-        } else {
-            canvas.fill_rect(hit.x0, hit.y1, side, 1, EDGE);
+            if canvas.has_detail() {
+                ui_chrome::frame(canvas, hit.x0, hit.y0, side, side + 1, true);
+            }
         }
 
         for (i, (label, symbol)) in [

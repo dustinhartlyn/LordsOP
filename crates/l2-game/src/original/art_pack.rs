@@ -531,6 +531,7 @@ static UI_OAK: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!(
 static UI_STONE: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/ui-stone.qoi")));
 static UI_PARCHMENT: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/ui-parchment.qoi")));
 static UI_ICONS: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_bytes!("art/ui-icons.qoi")));
+static UI_PORTRAITS: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_bytes!("art/ui-portraits.qoi")));
 
 static ROOM_HALL: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_bytes!("art/room-hall.qoi")));
 static ROOM_ARMOURY: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_bytes!("art/room-armoury.qoi")));
@@ -573,6 +574,7 @@ pub(crate) fn ui_oak() -> &'static Texture { &UI_OAK }
 pub(crate) fn ui_stone() -> &'static Texture { &UI_STONE }
 pub(crate) fn ui_parchment() -> &'static Texture { &UI_PARCHMENT }
 pub(crate) fn ui_icons() -> &'static RawImage { &UI_ICONS }
+pub(crate) fn ui_portraits() -> &'static RawImage { &UI_PORTRAITS }
 
 pub(crate) fn room_hall() -> &'static RawImage { &ROOM_HALL }
 pub(crate) fn room_armoury() -> &'static RawImage { &ROOM_ARMOURY }

@@ -72,14 +72,19 @@ impl Assets {
         let maps_set = MapSet::parse(&maps).map_err(|e| format!("L2_maps.dat: {e}"))?;
         let palette = Palette::from_bytes(&read(campaign::PALETTE)?)
             .map_err(|e| format!("{}: {e}", campaign::PALETTE))?;
-        let map = MapAssets::load(read)?;
-        let chrome = optional_art(original, Chrome::load(read))?;
-        let village = optional_art(original, VillageArt::load(read))?;
-        let battle = optional_art(original, l2_view::scene::BattleAssets::load(
+        let map = if original {
+            MapAssets::load(read).unwrap_or_else(|_| MapAssets::empty())
+        } else {
+            MapAssets::load(read)?
+        };
+        let chrome = Chrome::load(read).ok();
+        let village = VillageArt::load(read).ok();
+        let battle = l2_view::scene::BattleAssets::load(
             read,
             l2_view::figures::Colour::Red,
             l2_view::figures::Colour::Blue,
-        ))?;
+        )
+        .ok();
         let minimap_files = (0..16)
             .map(|n| vfs.read(&Minimap::file_for_slot(n * 4)).ok().or_else(|| {
                 if original { crate::original::minimaps(&maps_set, n) } else { None }
@@ -182,9 +187,5 @@ impl Assets {
             native_art: false,
         }
     }
-}
-
-fn optional_art<T>(original: bool, result: Result<T, String>) -> Result<Option<T>, String> {
-    if original { result.map(Some) } else { Ok(result.ok()) }
 }
 

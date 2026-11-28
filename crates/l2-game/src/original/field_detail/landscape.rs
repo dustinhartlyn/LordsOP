@@ -9,7 +9,7 @@ use tiny_skia::{PathBuilder, Pixmap};
 
 use super::{SIZE, noise, stroke};
 use crate::original::art_pack;
-use crate::original::battle::{road_mask, water_edges};
+use crate::original::data_sheets::{road_mask, water_edges};
 
 #[inline]
 fn blend_tex(base: Rgb, sampled: [f32; 3], t: f32) -> Rgb {

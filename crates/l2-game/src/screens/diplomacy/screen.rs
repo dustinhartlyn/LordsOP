@@ -222,15 +222,24 @@ impl DiplomacyScreen {
         let rr = &ctx.game.kingdom.realms[realm as usize];
         pen.inset(canvas, r);
         let frame = super::super::message::face_frame(rr.lord, rr.is_human, realm);
-        let drew = pen
-            .assets
-            .sheet(FACES)
-            .and_then(|s| s.frame(frame))
-            .map(|b| canvas.blit(&b, r.x + 1, r.y + 1))
-            .is_some();
-        if !drew {
-            let title = pen.assets.text(LORD_TITLE_GROUP, rr.lord.min(4) as usize).to_string();
-            pen.body(canvas, r.x + 4, r.y + 4, &title, font::TEXT);
+        if pen.assets.original && canvas.has_detail() {
+            let lord_idx = if rr.is_human {
+                (realm as usize).saturating_sub(1) % 5
+            } else {
+                (rr.lord as usize) % 5
+            };
+            crate::original::ui_chrome::lord_portrait(canvas, lord_idx, r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+        } else {
+            let drew = pen
+                .assets
+                .sheet(FACES)
+                .and_then(|s| s.frame(frame))
+                .map(|b| canvas.blit(&b, r.x + 1, r.y + 1))
+                .is_some();
+            if !drew {
+                let title = pen.assets.text(LORD_TITLE_GROUP, rr.lord.min(4) as usize).to_string();
+                pen.body(canvas, r.x + 4, r.y + 4, &title, font::TEXT);
+            }
         }
         let shield = rr.shield_index.clamp(1, 5);
         if !pen.misc_frame(canvas, SHIELD_BASE + shield as usize, 0x20, r.y + 6) {
@@ -239,10 +248,12 @@ impl DiplomacyScreen {
         }
         pen.body(canvas, 0x20, r.y + 0x52, &lord_name(ctx, realm), font::TEXT);
         if realm == target {
-            // Two `FUN_00403CF4` outlines, one pixel apart, in the painter's
-            // own two palette indices — `0xF9` inside `0x3F`.
-            pen.outline(canvas, 0x2F, r.y - 1, 0x54, 0x50, SELECTED_INNER);
-            pen.outline(canvas, 0x2E, r.y - 2, 0x56, 0x52, SELECTED_OUTER);
+            if pen.assets.original && canvas.has_detail() {
+                crate::original::ui_chrome::frame(canvas, 0x2E, r.y - 2, 0x56, 0x52, true);
+            } else {
+                pen.outline(canvas, 0x2F, r.y - 1, 0x54, 0x50, SELECTED_INNER);
+                pen.outline(canvas, 0x2E, r.y - 2, 0x56, 0x52, SELECTED_OUTER);
+            }
         }
 
         let their = rr.pair(me);
@@ -256,10 +267,15 @@ impl DiplomacyScreen {
             icons.push((AT_WAR_ICON, 0x92, r.y + 0x10, "W"));
         }
         for (frame, x, y, letter) in icons {
-            match pen.assets.sheet(FACES).and_then(|s| s.frame(frame)) {
-                Some(b) => canvas.blit(&b, x, y),
-                None => {
-                    pen.body(canvas, x, y, letter, font::HIGHLIGHT);
+            if pen.assets.original && canvas.has_detail() {
+                let idx = if frame == MAIL_ICON { 6 } else if frame == ALLIED_ICON { 8 } else { 7 };
+                crate::original::ui_chrome::icon_badge(canvas, x, y, 22, 22, idx);
+            } else {
+                match pen.assets.sheet(FACES).and_then(|s| s.frame(frame)) {
+                    Some(b) => canvas.blit(&b, x, y),
+                    None => {
+                        pen.body(canvas, x, y, letter, font::HIGHLIGHT);
+                    }
                 }
             }
         }
@@ -268,25 +284,38 @@ impl DiplomacyScreen {
             return;
         }
         let standing = i32::from(their.standing);
-        // `Ui_DrawInsetRect(0x88, slot*100 + 0x40, 10, 0x3F)`, then
-        // `FUN_0040437D(0x89, slot*100 + 0x41, 8, 0x3D, 0x3F)` — the recess,
-        // then the whole column in the empty colour.
         pen.inset(
             canvas,
             Rect::new(THERMOMETER_X, r.y + 0xF, THERMOMETER_W, THERMOMETER_H),
         );
         let (bx, by) = (THERMOMETER_X + 1, r.y + 0x10);
-        canvas.fill_rect(bx, by, THERMOMETER_FILL_W, THERMOMETER_FILL_H, THERMOMETER_EMPTY);
-        let colour = if standing >= i32::from(THERMOMETER_WARM) {
-            THERMOMETER_HIGH
-        } else if standing <= i32::from(THERMOMETER_COLD) {
-            THERMOMETER_LOW
+        if pen.assets.original && canvas.has_detail() {
+            crate::original::ui_chrome::rule(canvas, bx, by, THERMOMETER_FILL_W, THERMOMETER_FILL_H, [28, 20, 14, 230]);
+            let rgba = if standing >= i32::from(THERMOMETER_WARM) {
+                [88, 198, 102, 255]
+            } else if standing <= i32::from(THERMOMETER_COLD) {
+                [218, 72, 58, 255]
+            } else {
+                [234, 188, 84, 255]
+            };
+            for row in 0..THERMOMETER_FILL_H {
+                if 30 - row <= standing {
+                    crate::original::ui_chrome::rule(canvas, bx, by + row, THERMOMETER_FILL_W, 1, rgba);
+                }
+            }
         } else {
-            THERMOMETER_MID
-        };
-        for row in 0..THERMOMETER_FILL_H {
-            if 30 - row <= standing {
-                canvas.fill_rect(bx, by + row, THERMOMETER_FILL_W, 1, colour);
+            canvas.fill_rect(bx, by, THERMOMETER_FILL_W, THERMOMETER_FILL_H, THERMOMETER_EMPTY);
+            let colour = if standing >= i32::from(THERMOMETER_WARM) {
+                THERMOMETER_HIGH
+            } else if standing <= i32::from(THERMOMETER_COLD) {
+                THERMOMETER_LOW
+            } else {
+                THERMOMETER_MID
+            };
+            for row in 0..THERMOMETER_FILL_H {
+                if 30 - row <= standing {
+                    canvas.fill_rect(bx, by + row, THERMOMETER_FILL_W, 1, colour);
+                }
             }
         }
     }

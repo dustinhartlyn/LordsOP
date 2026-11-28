@@ -194,7 +194,17 @@ pub(super) fn draw_diplomacy(pen: &Pen, ctx: &Ctx, canvas: &mut Canvas, record: 
     let draft = ctx.game.messages.letters.get(usize::from(record.from)).and_then(|s| nonblank(s));
     let free_text = |canvas: &mut Canvas, top: i32, text: &str| {
         let well = Rect::new(f.x + 0x20, f.y + top, f.w - 0x40, 0x5A);
-        if ctx.assets.is_original() {
+        if ctx.assets.is_original() && canvas.has_detail() {
+            crate::original::ui_chrome::panel(
+                canvas,
+                well.x,
+                well.y,
+                well.w,
+                well.h,
+                crate::original::ui_chrome::Surface::DarkOak,
+                crate::original::ui_chrome::Border::Bevel,
+            );
+        } else if ctx.assets.is_original() {
             canvas.fill_rect(well.x, well.y, well.w, well.h, INK);
             pen.outline(canvas, well.x, well.y, well.w, well.h, RIM);
         } else {
@@ -516,6 +526,10 @@ fn draw_portrait_well(pen: &Pen, canvas: &mut Canvas, f: message::Frame) {
 /// a portrait writes it out identically.
 fn draw_face(pen: &Pen, canvas: &mut Canvas, frame: usize, f: message::Frame) {
     draw_portrait_well(pen, canvas, f);
+    if pen.assets.original && canvas.has_detail() {
+        crate::original::ui_chrome::lord_portrait(canvas, frame % 5, f.x + FACE_AT.0, f.y + FACE_AT.1, 0x50, 0x4C);
+        return;
+    }
     if let Some(sheet) = pen.assets.sheet(FACES) {
         if let Some(bitmap) = sheet.frame(frame) {
             canvas.blit(&bitmap, f.x + FACE_AT.0, f.y + FACE_AT.1);
@@ -525,9 +539,20 @@ fn draw_face(pen: &Pen, canvas: &mut Canvas, frame: usize, f: message::Frame) {
 
 fn draw_portrait(pen: &Pen, ctx: &Ctx, canvas: &mut Canvas, realm: u8, f: message::Frame) {
     let r = ctx.game.kingdom.realms.get(realm as usize);
-    if let (Some(r), Some(chrome)) = (r, pen.chrome) {
-        let shield = SHIELD_BASE + r.shield_index.clamp(0, 5) as usize;
-        chrome.draw_panel_frame(canvas, shield, f.x + f.w - 0x1E, f.y + 0x12);
+    if let Some(r) = r {
+        if pen.assets.original && canvas.has_detail() {
+            crate::original::ui_chrome::mini_shield(
+                canvas,
+                f.x + f.w - 0x20,
+                f.y + 0x10,
+                22,
+                25,
+                usize::from(r.shield_index.saturating_sub(1)),
+            );
+        } else if let Some(chrome) = pen.chrome {
+            let shield = SHIELD_BASE + r.shield_index.clamp(0, 5) as usize;
+            chrome.draw_panel_frame(canvas, shield, f.x + f.w - 0x1E, f.y + 0x12);
+        }
     }
     draw_face(pen, canvas, realm_face_frame(ctx, realm), f);
 }
@@ -611,15 +636,41 @@ pub(super) fn draw_prompt(pen: &Pen, ctx: &Ctx, canvas: &mut Canvas, prompt: Pro
     let [yes, no] = prompt.widgets();
     if ctx.assets.is_original() {
         for (i, ((x, y), label)) in [(yes, "YES"), (no, "NO")].into_iter().enumerate() {
-            let (fill, text) = if press.is_pressed(i) {
-                (RIM, CREAM)
+            let text = if press.is_pressed(i) {
+                CREAM
             } else if i == 0 {
-                (GOLD, INK)
+                INK
             } else {
-                (INK, CREAM)
+                CREAM
             };
-            canvas.fill_rect(x, y, Prompt::SIDE, Prompt::SIDE, fill);
-            pen.outline(canvas, x, y, Prompt::SIDE, Prompt::SIDE, RIM);
+            if canvas.has_detail() {
+                let surf = if press.is_pressed(i) {
+                    crate::original::ui_chrome::Surface::Bronze
+                } else if i == 0 {
+                    crate::original::ui_chrome::Surface::Gold
+                } else {
+                    crate::original::ui_chrome::Surface::DarkOak
+                };
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    x,
+                    y,
+                    Prompt::SIDE,
+                    Prompt::SIDE,
+                    surf,
+                    crate::original::ui_chrome::Border::Gold,
+                );
+            } else {
+                let fill = if press.is_pressed(i) {
+                    RIM
+                } else if i == 0 {
+                    GOLD
+                } else {
+                    INK
+                };
+                canvas.fill_rect(x, y, Prompt::SIDE, Prompt::SIDE, fill);
+                pen.outline(canvas, x, y, Prompt::SIDE, Prompt::SIDE, RIM);
+            }
             pen.body_centred(canvas, x, y + 9, Prompt::SIDE, label, text);
         }
         return;

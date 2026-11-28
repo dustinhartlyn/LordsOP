@@ -338,36 +338,63 @@ impl Screen for BattlefieldScreen {
             caps: None,
         };
 
-        match ctx.assets.battle.as_ref() {
-            Some(art) => {
-                let (side4, side0) = side_colours(ctx.game, live);
-                art.set_sides(side4, side0);
-                let cam = l2_view::scene::Camera::clamped(live.cam.0, live.cam.1);
-                use l2_view::scene;
-                if canvas.has_detail() {
-                    if self.ground == scene::Ground::Field {
-                        let ground = art.ground(self.ground);
-                        scene::draw_terrain(canvas, &live.runner.field, &ground.tiles, ground.tiles2.as_ref(), cam);
-                        crate::original::draw_field_detail(canvas, &live.runner.field, cam);
-                    } else {
-                        crate::original::draw_siege_detail(canvas, &live.runner.field, cam, self.ground);
-                    }
-                    scene::draw_figures_with(canvas, &live.runner, art, cam, |canvas, figure, i, at| {
-                        let team = if figure.side == l2_sim::SIDE_B { side4 } else { side0 };
-                        let pose = l2_view::figures::pose_of(&live.runner, i);
-                        if figure.troop.is_siege() {
-                            crate::original::draw_siege_engine(canvas, figure, team, pose, at);
-                        } else {
-                            crate::original::draw_troop(canvas, figure, team, pose, at);
-                        }
-                        true
-                    });
-                    scene::draw_overlay_and_missiles(canvas, &live.runner, art, cam, banner);
+        if ctx.assets.is_original() && canvas.has_detail() {
+            let (side4, side0) = side_colours(ctx.game, live);
+            let cam = l2_view::scene::Camera::clamped(live.cam.0, live.cam.1);
+            use l2_view::scene;
+            if self.ground == scene::Ground::Field {
+                crate::original::draw_field_detail(canvas, &live.runner.field, cam);
+            } else {
+                crate::original::draw_siege_detail(canvas, &live.runner.field, cam, self.ground);
+            }
+            // Draw alive fighters back-to-front using native AoE2/EE soldiers & siege engines
+            let mut order: Vec<usize> = (0..live.runner.fighters.len())
+                .filter(|&i| live.runner.is_alive(i))
+                .collect();
+            order.sort_by_key(|&i| {
+                let f = &live.runner.fighters[i];
+                (f.y, f.x, i)
+            });
+            for i in order {
+                let figure = &live.runner.fighters[i];
+                let at = scene::figure_origin(figure, cam);
+                if at.0 + TILE < VIEW.x || at.0 >= VIEW.x + VIEW.w || at.1 + TILE < VIEW.y || at.1 >= VIEW.y + VIEW.h {
+                    continue;
+                }
+                let team = if figure.side == l2_sim::SIDE_B { side4 } else { side0 };
+                let pose = l2_view::figures::pose_of(&live.runner, i);
+                if figure.troop.is_siege() {
+                    crate::original::draw_siege_engine(canvas, figure, team, pose, at);
                 } else {
-                    scene::draw(canvas, &live.runner, art, self.ground, cam, banner);
+                    crate::original::draw_troop(canvas, figure, team, pose, at);
                 }
             }
-            None => draw_placeholder_field(canvas, live, ink),
+            // Draw flying arrows, bolts, and catapult stones crisply on the 3x detail layer
+            for (_, m) in live.runner.missiles.iter() {
+                if !m.is_live() {
+                    continue;
+                }
+                let sx = VIEW.x + (m.x as i32 - cam.x as i32 * 32);
+                let sy = VIEW.y + (m.y as i32 - cam.y as i32 * 32);
+                if VIEW.contains(sx, sy) {
+                    let rgba = if m.fire_arrow != 0 {
+                        [252, 134, 48, 250]
+                    } else {
+                        [252, 232, 148, 245]
+                    };
+                    crate::original::ui_chrome::rule(canvas, sx - 1, sy - 1, 3, 3, rgba);
+                }
+            }
+        } else {
+            match ctx.assets.battle.as_ref() {
+                Some(art) => {
+                    let (side4, side0) = side_colours(ctx.game, live);
+                    art.set_sides(side4, side0);
+                    let cam = l2_view::scene::Camera::clamped(live.cam.0, live.cam.1);
+                    l2_view::scene::draw(canvas, &live.runner, art, self.ground, cam, banner);
+                }
+                None => draw_placeholder_field(canvas, live, ink),
+            }
         }
 
         draw_selection_markers(canvas, ctx.assets.chrome.as_ref(), live, ink);
@@ -390,7 +417,11 @@ impl Screen for BattlefieldScreen {
                 h = 0x1D8 - y0;
             }
             let r = Rect::new(x0, y0, w.max(1), h.max(1));
-            p.outline(canvas, r.x, r.y, r.w, r.h, BAND_INK);
+            if ctx.assets.is_original() && canvas.has_detail() {
+                crate::original::ui_chrome::frame(canvas, r.x, r.y, r.w, r.h, true);
+            } else {
+                p.outline(canvas, r.x, r.y, r.w, r.h, BAND_INK);
+            }
         }
 
         draw_overview(canvas, &self.overview, live, ink, have_sheets);
@@ -399,8 +430,7 @@ impl Screen for BattlefieldScreen {
             let s = l2_view::scene::OVERVIEW_SCALE;
             let (x, y) = (OVERVIEW.x + cam.x as i32 * s, OVERVIEW.y + cam.y as i32 * s);
             let (w, h) = (VIEW_COLS * s, VIEW_ROWS * s);
-            p.outline(canvas, x, y, w, h, 128);
-            p.outline(canvas, x + 1, y + 1, w - 2, h - 2, 127);
+            crate::original::ui_chrome::frame(canvas, x, y, w, h, true);
         }
         let art_column = draw_column_chrome(
             canvas,

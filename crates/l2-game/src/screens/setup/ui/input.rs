@@ -224,8 +224,20 @@ impl SetupScreen {
         let sheet = if native { None } else { pen.assets.sheet(BOX_SHEET) };
         if native {
             let plate = Rect::new(NAME_PLATE_X, NAME_PLATE_Y, 0xE0, 0x20);
-            canvas.fill_rect(plate.x, plate.y, plate.w, plate.h, 9);
-            outline_rect(canvas, plate, 0x24);
+            if canvas.has_detail() {
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    plate.x,
+                    plate.y,
+                    plate.w,
+                    plate.h,
+                    crate::original::ui_chrome::Surface::DarkOak,
+                    crate::original::ui_chrome::Border::Gold,
+                );
+            } else {
+                canvas.fill_rect(plate.x, plate.y, plate.w, plate.h, 9);
+                outline_rect(canvas, plate, 0x24);
+            }
             pen.body(canvas, 171, NAME_Y, "Name", font::TEXT);
         } else {
             match sheet.and_then(|s| s.frame(0xCC)) {
@@ -248,11 +260,22 @@ impl SetupScreen {
                 let selected = i == self.shield;
                 if selected || i == self.selected {
                     let center = x + SHIELD_W / 2;
-                    let ink = if selected { 0xFB } else { 0x24 };
-                    for span in 1..=5 {
-                        canvas.fill_rect(
-                            center - (5 - span), SHIELD_Y - 13 + span, 11 - 2 * span, 1, ink,
+                    if canvas.has_detail() {
+                        let col = if selected { [248, 212, 102] } else { [186, 152, 92] };
+                        crate::original::ui_chrome::icon_lines(
+                            canvas,
+                            center,
+                            SHIELD_Y - 10,
+                            &[(-5, -3, 0, 3), (0, 3, 5, -3)],
+                            col,
                         );
+                    } else {
+                        let ink = if selected { 0xFB } else { 0x24 };
+                        for span in 1..=5 {
+                            canvas.fill_rect(
+                                center - (5 - span), SHIELD_Y - 13 + span, 11 - 2 * span, 1, ink,
+                            );
+                        }
                     }
                 }
                 crate::original::draw_shield(canvas, x, SHIELD_Y, i, selected);
@@ -307,14 +330,27 @@ impl SetupScreen {
         // offset — so the plate is a frame round a live minimap and not a
         // picture of one. County 0 is passed, so nothing is highlighted.
         if let Some(m) = ctx.assets.minimap(self.map) {
-            let owner = |c: u8| ctx.game.kingdom.counties.get(c as usize).map_or(0, |c| c.owner);
-            l2_view::chrome::draw_minimap_at(
-                canvas,
-                &m,
-                MAP_THUMB,
-                0,
-                &l2_view::chrome::MinimapTint::Owner(&owner),
-            );
+            if a.original && canvas.has_detail() {
+                crate::original::ui_chrome::campaign_minimap(
+                    canvas,
+                    &m,
+                    (MAP_THUMB.0 - 2, MAP_THUMB.1 + 3),
+                    0,
+                    |c| {
+                        let owner = ctx.game.kingdom.counties.get(c as usize).map_or(0, |c| c.owner);
+                        crate::original::ui_chrome::realm_minimap_rgb(owner.min(5))
+                    },
+                );
+            } else {
+                let owner = |c: u8| ctx.game.kingdom.counties.get(c as usize).map_or(0, |c| c.owner);
+                l2_view::chrome::draw_minimap_at(
+                    canvas,
+                    &m,
+                    MAP_THUMB,
+                    0,
+                    &l2_view::chrome::MinimapTint::Owner(&owner),
+                );
+            }
         }
         // ScenarioList_Draw 0x0041F98B: DAT_0050A460[DAT_0053E90C + n], lit on n == DAT_0057CACC. [V]
         let slots = ctx.assets.scenario_slots();

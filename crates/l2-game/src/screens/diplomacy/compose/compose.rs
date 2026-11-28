@@ -321,16 +321,36 @@ impl Screen for ComposeScreen {
                 // that does not exist. A map that really has twenty would light
                 // its last one, and no fixture here has one.
                 if let Some(m) = ctx.assets.minimap(ctx.game.map_slot) {
-                    let owner =
-                        |c: u8| ctx.game.kingdom.counties.get(c as usize).map_or(0, |c| c.owner);
                     let lit = if self.county == 0 { 20 } else { self.county };
-                    l2_view::chrome::draw_minimap_at(
-                        canvas,
-                        &m,
-                        PICKER_DRAW,
-                        lit,
-                        &l2_view::chrome::MinimapTint::Owner(&owner),
-                    );
+                    if a.original && canvas.has_detail() {
+                        crate::original::ui_chrome::campaign_minimap(
+                            canvas,
+                            &m,
+                            (PICKER_DRAW.0 - 2, PICKER_DRAW.1 + 3),
+                            lit,
+                            |c| {
+                                let owner = ctx.game.kingdom.counties.get(c as usize).map_or(0, |c| c.owner);
+                                let col = if owner == 0 {
+                                    0
+                                } else {
+                                    l2_view::chrome::realm_colour(
+                                        ctx.game.realm_colour.get(owner as usize).copied().unwrap_or(0),
+                                    )
+                                };
+                                crate::original::ui_chrome::realm_minimap_rgb(col)
+                            },
+                        );
+                    } else {
+                        let owner =
+                            |c: u8| ctx.game.kingdom.counties.get(c as usize).map_or(0, |c| c.owner);
+                        l2_view::chrome::draw_minimap_at(
+                            canvas,
+                            &m,
+                            PICKER_DRAW,
+                            lit,
+                            &l2_view::chrome::MinimapTint::Owner(&owner),
+                        );
+                    }
                 }
                 if self.county == 0 {
                     pen.eng(canvas, GROUP, REQUEST_PROMPT + k, 0x50, 0x140, font::TEXT);

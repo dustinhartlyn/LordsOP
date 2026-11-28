@@ -62,6 +62,10 @@ pub(super) fn draw_overview(
     ink: &l2_view::Ink,
     have_sheets: bool,
 ) {
+    if canvas.has_detail() {
+        crate::original::ui_chrome::battle_overview(canvas, live, OVERVIEW.x, OVERVIEW.y);
+        return;
+    }
     if have_sheets {
         canvas.blit_raster(
             &panel.raster.pixels,
@@ -70,16 +74,6 @@ pub(super) fn draw_overview(
             OVERVIEW.y,
             1,
         );
-        if canvas.has_detail() {
-            crate::original::ui_chrome::frame(
-                canvas,
-                OVERVIEW.x,
-                OVERVIEW.y,
-                l2_view::scene::OVERVIEW_SIDE as i32,
-                l2_view::scene::OVERVIEW_SIDE as i32,
-                true,
-            );
-        }
         return;
     }
     canvas.fill_rect(OVERVIEW.x, OVERVIEW.y, OVERVIEW.w, OVERVIEW.h, ink.background);
@@ -140,8 +134,7 @@ pub(super) fn draw_column_chrome(
     paused: bool,
 ) -> bool {
     use l2_view::chrome::misc_bat as mb;
-    let Some(c) = chrome.filter(|c| c.misc_bat().is_some()) else { return false };
-    if canvas.has_detail() {
+    if p.assets.original && canvas.has_detail() {
         use crate::original::ui_chrome::{self, Border, Surface};
         // Full 3x carved medieval stone & aged oak Battle Command column
         ui_chrome::panel(canvas, 0x1E0, 0xB8, 160, 228, Surface::Stone, Border::Bevel);
@@ -168,6 +161,7 @@ pub(super) fn draw_column_chrome(
         p.body_centred(canvas, 0x24A, 0x1A6, 0x38, &men.1.to_string(), font::HIGHLIGHT);
         return true;
     }
+    let Some(c) = chrome.filter(|c| c.misc_bat().is_some()) else { return false };
     c.draw_misc_bat(canvas, mb::COLUMN, 0x1E0, 0xB8);
     c.draw_misc_bat(canvas, mb::BUTTONS, 0x1E0, 0x1C0);
     c.draw_misc_bat(canvas, mb::COUNTS, 0x1E0, 0x19C);
@@ -211,12 +205,35 @@ pub(super) fn draw_banner_plates(
     live: &LiveBattle,
     ink: &l2_view::Ink,
 ) -> bool {
+    let tiles = live.banner_tiles();
+    let layout = BannerLayout::for_count(tiles.len());
+    if p.assets.original && canvas.has_detail() {
+        use crate::original::ui_chrome::{self, Border, Surface};
+        for (slot, &(f, men)) in tiles.iter().enumerate() {
+            if slot >= layout.slots || men == 0 {
+                continue;
+            }
+            let r = layout.rect(slot);
+            let fighter = &live.runner.fighters[f];
+            ui_chrome::panel(canvas, r.x, r.y, r.w, r.h, Surface::DarkOak, Border::Gold);
+            let icon_idx = match fighter.troop {
+                l2_sim::Troop::Peasants => 9,
+                l2_sim::Troop::Crossbowmen | l2_sim::Troop::Archers => 10,
+                t if t.is_siege() => 8,
+                _ => 7,
+            };
+            let s = (r.h - 4).clamp(10, 16);
+            ui_chrome::icon_badge(canvas, r.x + 2, r.y + (r.h - s) / 2, s, s, icon_idx);
+            if layout.slots < crate::battlefield::BANNERS_MANY.slots {
+                p.body(canvas, r.x + s + 4, r.y + 2, &men.to_string(), font::HIGHLIGHT);
+            }
+        }
+        return !tiles.is_empty();
+    }
     let Some(c) = chrome.filter(|c| c.misc_bat().is_some()) else {
         draw_banners(canvas, live, ink);
         return false;
     };
-    let tiles = live.banner_tiles();
-    let layout = BannerLayout::for_count(tiles.len());
     for (slot, &(f, men)) in tiles.iter().enumerate() {
         if slot >= layout.slots {
             break;
@@ -274,10 +291,18 @@ pub(super) fn draw_selection_markers(
             continue;
         }
         let men = live.runner.sim.figures[fig.sim].men;
+        if canvas.has_detail() {
+            let (frame, dx, dy) = selection_marker(class, men, fig.troop.index());
+            let fill = ((frame.saturating_sub(0x2E)) as i32).clamp(2, 16);
+            let bx = sx + dx;
+            let by = (sy + dy).max(VIEW.y + 2);
+            crate::original::ui_chrome::rule(canvas, bx - 1, by - 1, 18, 5, [22, 14, 8, 235]);
+            crate::original::ui_chrome::rule(canvas, bx, by, 16, 3, [64, 48, 34, 220]);
+            crate::original::ui_chrome::rule(canvas, bx, by, fill, 3, [244, 206, 92, 255]);
+            continue;
+        }
         let (frame, dx, dy) = selection_marker(class, men, fig.troop.index());
         let drawn = chrome.is_some_and(|c| c.draw_misc_bat(canvas, frame, sx + dx, sy + dy));
-        // [D] FUN_004BE070 0x004BE070 draws nothing when the frame is out of range; ours
-        // boxes the man only when Misc_bat.pl8 is missing from the install.
         if !drawn && chrome.is_none() {
             crate::widget::frame(canvas, Rect::new(sx, sy, TILE, TILE), ink.highlight);
         }
@@ -293,9 +318,20 @@ pub(super) fn draw_order_mark(canvas: &mut Canvas, chrome: Option<&l2_view::chro
     let cam = l2_view::scene::Camera::clamped(live.cam.0, live.cam.1);
     let x = (live.order_mark.0 as i32 - cam.x as i32) * TILE + VIEW.x + 2;
     let y = (live.order_mark.1 as i32 - cam.y as i32) * TILE + VIEW.y + 9;
-    // [I] Clip_Horizontal/Clip_Vertical to the field view leave an off-view mark undrawn.
-    if let Some(c) = chrome.filter(|_| VIEW.contains(x, y)) {
-        c.draw_misc_bat(canvas, ORDER_MARK_FRAME, x, y);
+    if VIEW.contains(x, y) {
+        if canvas.has_detail() {
+            crate::original::ui_chrome::icon_lines(
+                canvas,
+                x + 12,
+                y + 6,
+                &[(-6, -4, 6, 4), (6, -4, -6, 4)],
+                [248, 212, 102],
+            );
+            return;
+        }
+        if let Some(c) = chrome {
+            c.draw_misc_bat(canvas, ORDER_MARK_FRAME, x, y);
+        }
     }
 }
 

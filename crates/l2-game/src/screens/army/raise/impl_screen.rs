@@ -152,15 +152,23 @@ impl Screen for RaiseArmyScreen {
 
         let well = Rect::new(WELL_X, b + 0x28, WELL_W, WELL_H);
         shell::inset_rect(canvas, well.x, well.y, well.w, well.h);
-        let knob = match ctx.assets.chrome.as_ref() {
-            Some(c) => {
-                c.draw_system(canvas, SLIDER_LEFT_ICON, 0x80, b + 0x10);
-                c.draw_system(canvas, SLIDER_LEFT_ARROW, 0xB9, b + 0x21);
-                c.draw_system(canvas, SLIDER_RIGHT_ARROW, 0x132, b + 0x21);
-                c.draw_system(canvas, SLIDER_RIGHT_ICON, 0x145, b + 0x10);
-                c.draw_system(canvas, SLIDER_KNOB, SLIDER_X + levy.percent, b + 0x1A)
+        let knob = if ctx.assets.is_original() && canvas.has_detail() {
+            pen.system_frame(canvas, SLIDER_LEFT_ICON, 0x80, b + 0x10);
+            pen.system_frame(canvas, SLIDER_LEFT_ARROW, 0xB9, b + 0x21);
+            pen.system_frame(canvas, SLIDER_RIGHT_ARROW, 0x132, b + 0x21);
+            pen.system_frame(canvas, SLIDER_RIGHT_ICON, 0x145, b + 0x10);
+            pen.system_frame(canvas, SLIDER_KNOB, SLIDER_X + levy.percent, b + 0x1A)
+        } else {
+            match ctx.assets.chrome.as_ref() {
+                Some(c) => {
+                    c.draw_system(canvas, SLIDER_LEFT_ICON, 0x80, b + 0x10);
+                    c.draw_system(canvas, SLIDER_LEFT_ARROW, 0xB9, b + 0x21);
+                    c.draw_system(canvas, SLIDER_RIGHT_ARROW, 0x132, b + 0x21);
+                    c.draw_system(canvas, SLIDER_RIGHT_ICON, 0x145, b + 0x10);
+                    c.draw_system(canvas, SLIDER_KNOB, SLIDER_X + levy.percent, b + 0x1A)
+                }
+                None => false,
             }
-            None => false,
         };
         if !knob {
             canvas.fill_rect(SLIDER_X + levy.percent, b + 0x1A, 3, 22, ink.highlight);
@@ -190,11 +198,16 @@ impl Screen for RaiseArmyScreen {
         {
             let x = RACK_X + i as i32 * RACK_STEP;
             let stock = realm.weapons[i];
-            match sheet.and_then(|s| s.frame(ICON_FRAME_BASE + i)) {
-                Some(f) => canvas.blit(&f, x, y - 4),
-                None => {
-                    let n = troop.name().to_uppercase();
-                    text::draw(canvas, x, y - 18, &n[..4.min(n.len())], ink.dim);
+            if ctx.assets.is_original() && canvas.has_detail() {
+                let icon_idx = [10, 7, 7, 7, 10, 8][i % 6];
+                crate::original::ui_chrome::icon_badge(canvas, x, y - 6, 22, 22, icon_idx);
+            } else {
+                match sheet.and_then(|s| s.frame(ICON_FRAME_BASE + i)) {
+                    Some(f) => canvas.blit(&f, x, y - 4),
+                    None => {
+                        let n = troop.name().to_uppercase();
+                        text::draw(canvas, x, y - 18, &n[..4.min(n.len())], ink.dim);
+                    }
                 }
             }
             // `Ui_DrawNumber(stock, ' ', &DAT_004D40B8, …)` — a **space** lead

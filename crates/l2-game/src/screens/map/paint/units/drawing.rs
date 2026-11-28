@@ -44,6 +44,20 @@ pub(crate) fn draw_units(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ctx, cli
                 clip,
             );
             true
+        } else if canvas.has_detail() && screen.zoom.set != 0 {
+            if unit.kind == l2_kingdom::UnitKind::Merchant {
+                crate::original::ui_chrome::icon_badge(canvas, cx - 6, cy - 6, 12, 12, 6);
+            } else {
+                crate::original::ui_chrome::mini_shield(
+                    canvas,
+                    cx - 5,
+                    cy - 6,
+                    10,
+                    12,
+                    usize::from(unit.shield.saturating_sub(1)),
+                );
+            }
+            true
         } else {
             campaign::draw_unit(canvas, &ctx.assets.map, screen.view, &screen.zoom, tile, sprite, clip)
         };
@@ -58,12 +72,17 @@ pub(crate) fn draw_units(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ctx, cli
             _ => None,
         };
         if let (true, Some((frame, at))) = (drawn, banner) {
-            if canvas.has_detail() && screen.zoom.set == 0 && unit.kind == l2_kingdom::UnitKind::Army {
+            if canvas.has_detail() && screen.zoom.set == 0 {
                 let (ax, ay) = campaign::unit_anchor(screen.view, &screen.zoom, tile);
                 let bx = ax + sprite.walk.0 + sprite.nudge.0 + 4;
                 let by = ay + sprite.walk.1 + sprite.nudge.1 - 38;
-                super::detail::flag(canvas, (bx, by), frame, clip);
-            } else {
+                let f = if unit.kind == l2_kingdom::UnitKind::Army {
+                    frame
+                } else {
+                    (screen.flag_phase % 8) as usize
+                };
+                super::detail::flag(canvas, (bx, by), f, clip);
+            } else if !canvas.has_detail() {
                 campaign::draw_unit_banner(
                     canvas, &ctx.assets.map, screen.view, &screen.zoom, tile, sprite, frame, at, clip,
                 );
@@ -148,14 +167,21 @@ pub(crate) fn draw_flags(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ctx, cli
         if county.mercenary_offer != 0 {
             if let Some(tile) = MapScreen::town_quadrant(ctx, id as u8, 2).filter(lit) {
                 let (x, y) = l2_kingdom::map::coords(tile);
-                campaign::draw_mercenary_marker(
-                    canvas,
-                    &ctx.assets.map,
-                    screen.view,
-                    &screen.zoom,
-                    (x as usize, y as usize),
-                    clip,
-                );
+                if canvas.has_detail() {
+                    if let Some((cx, cy)) = campaign::tile_centre(screen.view, &screen.zoom, x as usize, y as usize) {
+                        let s = if screen.zoom.set == 0 { 18 } else { 10 };
+                        crate::original::ui_chrome::icon_badge(canvas, cx - s / 2, cy - s - 2, s, s, 7);
+                    }
+                } else {
+                    campaign::draw_mercenary_marker(
+                        canvas,
+                        &ctx.assets.map,
+                        screen.view,
+                        &screen.zoom,
+                        (x as usize, y as usize),
+                        clip,
+                    );
+                }
             }
         }
         if county.castle_type == 0 || county.garrison_unit == 0 {
@@ -202,6 +228,34 @@ pub(super) fn draw_besieger_mark(
     seasons: i32,
 ) {
     let (x, y) = l2_kingdom::map::coords(tile);
+    let pen = Pen {
+        assets: &ctx.assets.shell,
+        ink: &ctx.assets.ink,
+        chrome: ctx.assets.chrome.as_ref(),
+        shadow: None,
+        caps: None,
+    };
+    if canvas.has_detail() {
+        if screen.zoom.id != campaign::NEAR.id {
+            return;
+        }
+        let (row, col) = campaign::tile_to_cell(x as usize, y as usize);
+        let (sx, sy) = campaign::cell_to_screen(screen.view, &screen.zoom, row, col);
+        let (bx, by) = (sx + screen.zoom.besieger_at.0, sy + screen.zoom.besieger_at.1);
+        if clip.contains(bx + 12, by + 12) {
+            crate::original::ui_chrome::panel(
+                canvas,
+                bx,
+                by,
+                24,
+                24,
+                crate::original::ui_chrome::Surface::DarkOak,
+                crate::original::ui_chrome::Border::Gold,
+            );
+            pen.number_centred(canvas, bx, by + 6, 24, seasons, ' ', " ", font::HIGHLIGHT);
+        }
+        return;
+    }
     let Some((nx, ny, w)) = campaign::besieger_marker(
         canvas,
         &ctx.assets.map,
@@ -211,13 +265,6 @@ pub(super) fn draw_besieger_mark(
         clip,
     ) else {
         return;
-    };
-    let pen = Pen {
-        assets: &ctx.assets.shell,
-        ink: &ctx.assets.ink,
-        chrome: ctx.assets.chrome.as_ref(),
-        shadow: None,
-        caps: None,
     };
     // `Ui_DrawNumberRight(seasons, ' ', " ", …)`, and both of those are the
     // call site's: `DAT_004D2094` is a single space.
@@ -300,6 +347,15 @@ const BURNT_DWELLING: u8 = l2_kingdom::map::terrain::DWELLING_BURNT;
 pub(crate) fn draw_damage(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ctx, clip: Clip) {
     for tile in damage_tiles(screen, ctx) {
         let (x, y) = l2_kingdom::map::coords(tile);
+        if canvas.has_detail() {
+            if let Some((cx, cy)) = campaign::tile_centre(screen.view, &screen.zoom, x as usize, y as usize) {
+                let flicker = ((screen.damage_counter as i32 + x as i32) & 3) - 1;
+                crate::original::ui_chrome::rule(canvas, cx - 5, cy - 6 + flicker, 10, 8, [62, 52, 46, 165]);
+                crate::original::ui_chrome::rule(canvas, cx - 3, cy - 3, 6, 5, [236, 118, 42, 225]);
+                crate::original::ui_chrome::rule(canvas, cx - 1, cy - 2, 3, 3, [252, 214, 92, 240]);
+            }
+            continue;
+        }
         campaign::draw_damage(
             canvas,
             &ctx.assets.map,
@@ -342,6 +398,20 @@ pub(crate) fn draw_path_preview(screen: &MapScreen, canvas: &mut Canvas, ctx: &C
         let spent = sel.field.cost_to(x, y).unwrap_or(0);
         let in_range = spent <= left_at_start;
         let action = path_marker_is_action(&ctx.game.kingdom.campaign.map, x, y);
+        if canvas.has_detail() {
+            if let Some((cx, cy)) = campaign::tile_centre(screen.view, &screen.zoom, x as usize, y as usize) {
+                let rgba = if action {
+                    [236, 76, 62, 245]
+                } else if in_range {
+                    [246, 206, 86, 245]
+                } else {
+                    [156, 152, 142, 210]
+                };
+                crate::original::ui_chrome::rule(canvas, cx - 4, cy - 4, 8, 8, [26, 18, 12, 220]);
+                crate::original::ui_chrome::rule(canvas, cx - 3, cy - 3, 6, 6, rgba);
+            }
+            continue;
+        }
         let drawn = campaign::draw_path_marker(
             canvas,
             &ctx.assets.map,

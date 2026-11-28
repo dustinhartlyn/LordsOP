@@ -189,16 +189,36 @@ impl Screen for DropdownScreen {
         for i in 0..rows.len() {
             let picked = self.hover == Some(i);
             if picked {
-                canvas.fill_rect(
-                    plate.x + HIGHLIGHT_DX,
-                    BAR_Y + MENUS[self.menu].items[i].0 + HIGHLIGHT_DY,
-                    HIGHLIGHT_W,
-                    HIGHLIGHT_H,
-                    font::TEXT,
-                );
+                if ctx.assets.is_original() && canvas.has_detail() {
+                    crate::original::ui_chrome::panel(
+                        canvas,
+                        plate.x + HIGHLIGHT_DX,
+                        BAR_Y + MENUS[self.menu].items[i].0 + HIGHLIGHT_DY,
+                        HIGHLIGHT_W,
+                        HIGHLIGHT_H,
+                        crate::original::ui_chrome::Surface::Bronze,
+                        crate::original::ui_chrome::Border::Gold,
+                    );
+                } else {
+                    canvas.fill_rect(
+                        plate.x + HIGHLIGHT_DX,
+                        BAR_Y + MENUS[self.menu].items[i].0 + HIGHLIGHT_DY,
+                        HIGHLIGHT_W,
+                        HIGHLIGHT_H,
+                        font::TEXT,
+                    );
+                }
             }
             let caption = item_text(ctx, self.menu, i);
-            let (pen, colour) = if picked { (&flat, PICKED_INK) } else { (&pen, font::TEXT) };
+            let (pen, colour) = if picked {
+                if ctx.assets.is_original() && canvas.has_detail() {
+                    (&pen, font::HIGHLIGHT)
+                } else {
+                    (&flat, PICKED_INK)
+                }
+            } else {
+                (&pen, font::TEXT)
+            };
             pen.body(
                 canvas,
                 plate.x + CAPTION_DX,

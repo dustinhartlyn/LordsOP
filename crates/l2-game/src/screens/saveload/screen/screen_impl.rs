@@ -122,7 +122,11 @@ impl Screen for SaveLoadScreen {
         // `FUN_00403CF4(x, y, w, h, 0x3F)`, four times — flat outlines in one
         // colour, not the two-tone `Ui_DrawInsetRect` this module used to draw.
         for (x, y, w, h) in INSETS {
-            rect_outline(canvas, x, y, w, h, OUTLINE);
+            if a.original && canvas.has_detail() {
+                crate::original::ui_chrome::inset_well(canvas, x, y, w, h, false);
+            } else {
+                rect_outline(canvas, x, y, w, h, OUTLINE);
+            }
         }
         self.draw_status(ctx, canvas);
     }
@@ -160,17 +164,21 @@ impl SaveLoadScreen {
             let Some(entry) = self.entries.get(self.top + i) else { break };
             let r = self.row(i);
             if self.selected == Some(self.top + i) {
-                // `g_spriteWidth = 6; g_spriteHeight = 0x10; FUN_004B414A(x - 2,
-                // y - 1, 0x3F)`, then the row's own text in colour 0x20.
-                //
-                // `FUN_004B414A` writes `g_spriteWidth` iterations of four
-                // dwords per row — sixteen bytes each — so 6 is a **96-pixel**
-                // bar, not a six-pixel one, and it runs *behind* the name
-// This module drew a
-                // six-pixel tick until the primitive was read. See
-                // [`HIGHLIGHT_CELL`].
-                canvas.fill_rect(r.x - 2, r.y - 1, HIGHLIGHT_W, ROW_H, OUTLINE);
-                pen.body(canvas, r.x, r.y, &entry.name, font::DISABLED);
+                if a.original && canvas.has_detail() {
+                    crate::original::ui_chrome::panel(
+                        canvas,
+                        r.x - 2,
+                        r.y - 1,
+                        HIGHLIGHT_W,
+                        ROW_H,
+                        crate::original::ui_chrome::Surface::Bronze,
+                        crate::original::ui_chrome::Border::Gold,
+                    );
+                    pen.body(canvas, r.x, r.y, &entry.name, font::HIGHLIGHT);
+                } else {
+                    canvas.fill_rect(r.x - 2, r.y - 1, HIGHLIGHT_W, ROW_H, OUTLINE);
+                    pen.body(canvas, r.x, r.y, &entry.name, font::DISABLED);
+                }
             } else {
                 pen.body(canvas, r.x, r.y, &entry.name, font::TEXT);
             }
@@ -203,8 +211,9 @@ impl SaveLoadScreen {
 
         for (i, w) in [CONFIRM, CANCEL, SCROLL_UP, SCROLL_DOWN].into_iter().enumerate() {
             let frame = w.2 + usize::from(self.press.is_pressed(i));
-            // `Widget_Draw` 0x0040CFD2: g_systemSheet, which the front end fills from System2.pl8. [V]
-            let drawn = if self.is_front_end() {
+            let drawn = if a.original && canvas.has_detail() {
+                pen.system_frame(canvas, frame, w.0 + dx, w.1 + dy)
+            } else if self.is_front_end() {
                 let f = a.sheet(FRONT_END_SYSTEM).and_then(|s| s.frame(frame));
                 f.map(|f| canvas.blit(&f, w.0 + dx, w.1 + dy)).is_some()
             } else {

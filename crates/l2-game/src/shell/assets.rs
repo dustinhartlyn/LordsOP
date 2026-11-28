@@ -206,7 +206,7 @@ impl ShellAssets {
     }
 
     pub fn has_artwork(&self) -> bool {
-        self.body.is_some() && !self.sheets.is_empty()
+        self.original || (self.body.is_some() && !self.sheets.is_empty())
     }
 }
 

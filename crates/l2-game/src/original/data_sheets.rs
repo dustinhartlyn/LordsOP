@@ -1,0 +1,485 @@
+//! Pure non-artwork simulation, hit-test grid, connectivity, and font-metric tables
+//! for standalone mode. Zero legacy artwork or pixel illustrations live here.
+
+use l2_formats::pl8::{FRAME_RECORD_LEN, HEADER_LEN};
+use l2_view::village;
+
+pub(super) struct Grid {
+    w: i32,
+    h: i32,
+    cells: Vec<u8>,
+}
+
+impl Grid {
+    pub(super) fn new(w: i32, h: i32) -> Self {
+        Self { w, h, cells: vec![0; (w * h) as usize] }
+    }
+
+    pub(super) fn set(&mut self, x: i32, y: i32, v: u8) {
+        if (0..self.w).contains(&x) && (0..self.h).contains(&y) {
+            self.cells[(y * self.w + x) as usize] = v;
+        }
+    }
+
+    fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, v: u8) {
+        let left = x.max(0);
+        let right = (x + w).min(self.w);
+        if left < right {
+            for yy in y.max(0)..(y + h).min(self.h) {
+                let row = yy * self.w;
+                self.cells[(row + left) as usize..(row + right) as usize].fill(v);
+            }
+        }
+    }
+}
+
+pub(super) fn pack_pl8(frames: impl IntoIterator<Item = Grid>) -> Vec<u8> {
+    let frames: Vec<_> = frames.into_iter().collect();
+    let header = HEADER_LEN + FRAME_RECORD_LEN * frames.len();
+    let mut out = Vec::with_capacity(header + frames.iter().map(|f| f.cells.len()).sum::<usize>());
+    out.resize(header, 0);
+    out[2..4].copy_from_slice(&(frames.len() as u16).to_le_bytes());
+    for (i, f) in frames.into_iter().enumerate() {
+        let at = HEADER_LEN + FRAME_RECORD_LEN * i;
+        let start = out.len() as u32;
+        out[at..at + 2].copy_from_slice(&(f.w as u16).to_le_bytes());
+        out[at + 2..at + 4].copy_from_slice(&(f.h as u16).to_le_bytes());
+        out[at + 4..at + 8].copy_from_slice(&start.to_le_bytes());
+        out.extend(f.cells);
+    }
+    out
+}
+
+fn hash(x: i32, y: i32, seed: u32) -> u32 {
+    let mut n = (x as u32).wrapping_mul(0x9e37_79b1) ^ (y as u32).wrapping_mul(0x85eb_ca6b) ^ seed;
+    n = (n ^ (n >> 16)).wrapping_mul(0x7feb_352d);
+    n = (n ^ (n >> 15)).wrapping_mul(0x846c_a68b);
+    n ^ (n >> 16)
+}
+
+/// Non-artwork simulation layouts, hit-test grids, and font width metric tables.
+pub(super) fn asset(name: &str) -> Option<Vec<u8>> {
+    Some(match name {
+        // Simulation terrain & castle layout ID tables read by l2-sim (never rendered).
+        "batfield.pl8" => pack_pl8((0..48).map(field_layout)),
+        "batfiel2.pl8" => pack_pl8((0..20).map(field_layout)),
+        "stnfield.pl8" | "stnfiel2.pl8" => pack_pl8((0..20).flat_map(castle_layout)),
+        // Clickable region ID grids (never rendered).
+        "vill_gd8.pl8" => pack_pl8([village_grid()]),
+        "mercgrid.pl8" => pack_pl8([site_grid(true)]),
+        "arm_grid.pl8" => pack_pl8([site_grid(false)]),
+        // Font width/metric sheets (standalone text renders via ab_glyph TrueType outlines).
+        "fntl2_14.pl8" => typeset(Face::Body),
+        "fntl2_22.pl8" => typeset(Face::Heading),
+        "fntl2_9.pl8" => typeset(Face::Small),
+        "font_10.pl8" => typeset(Face::Numerals),
+        "fnt_8.pl8" => typeset(Face::Tiny),
+        _ => return None,
+    })
+}
+
+/// Placement rectangle `(x, y, w, h)` for painted event tableaux in `MovieScreen`.
+pub(crate) fn tableau_rect(film: crate::movie::Film) -> Option<(i32, i32, i32, i32)> {
+    use crate::movie::Film;
+    let (w, h) = match film {
+        Film::Castle(_) => (320, 200),
+        Film::Capture { .. } => (400, 192),
+        Film::Ending { .. } => (296, 184),
+        Film::Battle { .. } => (360, 224),
+        _ => return None,
+    };
+    let (x, y) = match film {
+        Film::Battle { .. } => (60, 118),
+        Film::Castle(_) => (160, 140),
+        _ => film.at(),
+    };
+    Some((x, y, w, h))
+}
+
+// ---------------------------------------------------------------------------
+// Battlefield terrain connectivity tables (pure 4-bit direction lookup)
+// ---------------------------------------------------------------------------
+
+const N: u8 = 1;
+const E: u8 = 2;
+const S: u8 = 4;
+const W: u8 = 8;
+const ALL: u8 = N | E | S | W;
+const CORNERS: [u8; 4] = [N | E, E | S, S | W, W | N];
+
+pub(super) fn water_edges(i: usize) -> (u8, u8) {
+    let missing = match i {
+        0xa8..=0xab => N,
+        0xac..=0xad | 0xc7 => N | E,
+        0xae..=0xb1 | 0xce..=0xd0 => E,
+        0xb2..=0xb3 | 0xc8 => E | S,
+        0xb4..=0xb7 | 0xd1..=0xd3 => S,
+        0xb8..=0xb9 | 0xc9 => S | W,
+        0xba..=0xbd | 0xd4..=0xd6 => W,
+        0xbe..=0xbf | 0xca => W | N,
+        0xc0 => N | E | S,
+        0xc1 => E | S | W,
+        0xc2 => S | W | N,
+        0xc3 => W | N | E,
+        0xc4 => ALL,
+        0xc5 => N | S,
+        0xc6 => E | W,
+        0xcb..=0xcd => N,
+        _ => 0,
+    };
+    let notches: u8 = match i {
+        0xc7 | 0xcb | 0xcf => 4,
+        0xc8 | 0xce | 0xd2 => 8,
+        0xc9 | 0xd1 | 0xd5 => 1,
+        0xca | 0xcc | 0xd4 => 2,
+        0xcd => 6,
+        0xd0 => 12,
+        0xd3 => 9,
+        0xd6 => 3,
+        0xd7..=0xda => 1 << (i - 0xd7),
+        0xdb => 3,
+        0xdc => 6,
+        0xdd => 12,
+        0xde => 9,
+        0xdf => 5,
+        0xe0 => 10,
+        0xe1 => 7,
+        0xe2 => 14,
+        0xe3 => 13,
+        0xe4 => 11,
+        0xe5 => 15,
+        _ => 0,
+    };
+    (missing, notches)
+}
+
+pub(super) fn road_mask(i: usize) -> u8 {
+    match i {
+        0 | 1 => N | S,
+        2 | 3 => E | W,
+        4..=7 => CORNERS[[0, 1, 2, 3][i - 4]],
+        8 => N,
+        9 => S,
+        10 => E,
+        11 => W,
+        12 | 13 => 0,
+        14 => ALL ^ W,
+        15 => ALL ^ N,
+        16 => ALL ^ E,
+        17 => ALL ^ S,
+        _ => ALL,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Simulation battlefield & castle layout ID grids (read by l2-sim)
+// ---------------------------------------------------------------------------
+
+const MAP: i32 = l2_sim::terrain::DIM as i32;
+
+fn field_layout(i: usize) -> Grid {
+    let mut a = Grid::new(MAP, MAP);
+    let seed = i as u32;
+    let variant = i % 6;
+    for y in 16..64 {
+        for x in 1..79 {
+            let h = hash(x / 3, y / 3, seed);
+            let d = |cx: i32, cy: i32, sx: i32, sy: i32| {
+                let (dx, dy) = ((x - cx) * 16 / sx, (y - cy) * 16 / sy);
+                dx * dx + dy * dy < 238 + (h % 63) as i32
+            };
+            let shift = (i / 6 % 7) as i32 - 3;
+            let trees = d(12 + shift, 32, 9, 12)
+                || d(64 + shift, 46, 12, 10)
+                || variant == 1 && d(46, 38 + shift, 10, 7)
+                || variant == 4 && d(24, 53, 8, 6);
+            let ridge = variant != 1 && (d(58 - shift, 26, 12, 5) || d(16, 52 + shift, 9, 4))
+                || variant == 3 && d(34 + shift, 37, 8, 4);
+            let lake = variant == 2 && d(53, 44 + shift, 13, 7)
+                || variant == 5 && d(18, 38, 8, 12);
+            let river_y = 39 + ((x * 5 + shift * 5).rem_euclid(67) - 33).abs() / 8;
+            let river = matches!(variant, 0 | 4)
+                && (y - river_y).abs() <= 1 + (h % 2) as i32
+                && !(10..=17).contains(&x) && !(39..=44).contains(&x);
+            a.set(x, y, if river || lake {
+                0x09
+            } else if ridge {
+                0x02
+            } else if trees {
+                0x0a
+            } else if (variant == 3 || variant == 5) && h % 83 == 0 {
+                0x24 + (h % 24) as u8
+            } else {
+                0
+            });
+        }
+    }
+    if matches!(variant, 0 | 4) {
+        a.fill(34, 38, 14, 6, 0x09);
+        a.set(39, 37, 0x10);
+        a.set(39, 39, 0x12);
+        a.set(39, 40, 0x12);
+        a.set(39, 41, 0x14);
+        a.fill(39, 43, 4, 2, 0);
+    }
+    for (side, y, marker) in [(0, 9, 0x04), (1, 67, 0x0f)] {
+        for k in 0..12 {
+            let x = 13 + (k % 6) * 9;
+            let py = y + (k / 6) * 5;
+            a.set(x, py, marker);
+            a.set(x, py + 1, marker);
+            a.set(x + 2, py, 0x40 + k as u8);
+        }
+        let end_y = if side == 0 { 64 } else { 17 };
+        for k in 0..4 {
+            let x = 19 + k * 12;
+            a.set(x, end_y, marker);
+            a.set(x, end_y + 1, 0x07);
+            if k != 0 { a.set(x + k, end_y + 1, 0x08); }
+        }
+        for group in 0..2 {
+            let ry = if side == 0 { 15 + group * 3 } else { 61 - group * 3 };
+            for k in 0..3 {
+                let x = 27 + k * 10;
+                a.set(x, ry, marker);
+                a.set(x + 1, ry, [0x41, 0, 0x42][k as usize]);
+                a.set(x, ry + 1, 0x08);
+                if group != 0 { a.set(x + 1, ry + 1, 0x07); }
+            }
+        }
+    }
+    a
+}
+
+fn castle_layout(i: usize) -> [Grid; 2] {
+    use l2_sim::castle::{ESCAPE_GROUND, ESCAPE_MOAT, MARKER_SIDE0, MARKER_SIDE4};
+
+    let stone = i > 1;
+    let (cx, cy) = (40 + (i / 5 % 3) as i32 - 1, 23);
+    let (hw, hh) = (13 + (i % 5) as i32, 11 + (i % 3) as i32);
+    let (left, right, north, south) = (cx - hw, cx + hw, cy - hh, cy + hh);
+    let mut a = Grid::new(MAP, MAP);
+    a.fill(0, 0, MAP, MAP, ESCAPE_GROUND);
+    let (curtain, flank, tower, walk) = if stone { (172, 173, 174, 113) } else { (118, 119, 120, 20) };
+    let (gate_l, gate_r) = (cx - 2, cx + 1);
+    let opening = if i == 0 || i == 3 { Some(cx + hw / 2) } else { None };
+    let ditch = if stone { 1 + i32::from(i >= 4 && i % 2 == 0) } else { 0 };
+    for y in north - ditch..=south + ditch {
+        for x in left - ditch..=right + ditch {
+            let (dx, dy) = ((x - cx).abs(), (y - cy).abs());
+            let near_gate = (gate_l..=gate_r).contains(&x);
+            let near_gap = opening.is_some_and(|g| (x - g).abs() <= 1);
+            let frame = if dx > hw || dy > hh {
+                if y >= south && (near_gate || near_gap) { 1 } else { ESCAPE_MOAT }
+            } else if dy == hh {
+                if y == south && near_gate && i >= 3 {
+                    164 + (x - gate_l) as u8
+                } else if y == south && near_gap {
+                    1
+                } else if dx == hw || dx % 7 == 0 {
+                    tower
+                } else {
+                    curtain
+                }
+            } else if dx == hw {
+                flank
+            } else if dx == hw - 1 || y == north + 1
+                || (y == south - 1 && !near_gate && !near_gap && dx > hw / 3)
+            {
+                if stone && (x + y) % 7 == 0 { 220 } else { walk + ((x + y) % 2) as u8 }
+            } else if dx <= 2 || y >= south - 3 {
+                1 + ((x + y) % 3) as u8
+            } else {
+                ESCAPE_GROUND
+            };
+            a.set(x, y, frame);
+        }
+    }
+    let keep_y = cy - 3;
+    if stone {
+        for y in keep_y - 3..=keep_y + 3 {
+            for x in cx - 3..=cx + 3 {
+                let d = (x - cx).abs().max((y - keep_y).abs());
+                let floor = match d { 1 => 16, 2 => 113, _ => 220 };
+                a.set(x, y, floor);
+            }
+        }
+        a.set(cx + 4, keep_y, 48);
+    }
+    a.set(cx, keep_y, 0);
+
+    let mut markers = Grid::new(MAP, MAP);
+    let mut deploy = |side, slot, x, y| {
+        markers.set(x - 2, y, side);
+        markers.set(x - 1, y, side);
+        markers.set(x, y, 0x40 + slot as u8);
+    };
+    for slot in 0..12 {
+        let dx = [-2, 2, -6, 6, -10, 10][(slot % 6) as usize];
+        deploy(MARKER_SIDE0, slot, cx + dx, south - 4 + (slot / 6) * 2);
+        deploy(MARKER_SIDE4, slot, cx - 15 + (slot % 6) * 6, 65 + (slot / 6) * 5);
+    }
+    let mut mark = |side, kind, slot: usize, bits: usize, x, y| {
+        markers.set(x - 2, y - 2, side);
+        markers.set(x - 1, y - 2, kind);
+        for b in 0..bits {
+            if slot & (1 << (bits - 1 - b)) != 0 {
+                markers.set(x - 2 + b as i32, y - 1, 7);
+            }
+        }
+    };
+    for (kind, spread) in [(0x40, hw - 1), (0x41, hw - 5), (0x44, 3), (0x47, hw + 4)] {
+        for slot in 0..16 {
+            let x = cx + if slot % 2 == 0 { -spread } else { spread };
+            mark(MARKER_SIDE0, kind, slot, 4, x, north + 3 + (slot / 2) as i32 * 2);
+        }
+    }
+    for (kind, y) in [(0x40, 62), (0x41, 59), (0x47, 55), (0x44, south + ditch + 5)] {
+        for (lane, dx) in [-12, -4, 4, 12].into_iter().enumerate() {
+            mark(MARKER_SIDE4, kind, lane, 2, cx + dx, y);
+        }
+    }
+    markers.set(cx, cy + 2, MARKER_SIDE4);
+    markers.set(cx + 1, cy + 2, 0x43);
+    [a, markers]
+}
+
+// ---------------------------------------------------------------------------
+// Hit-test click grids (village, merchant, armoury)
+// ---------------------------------------------------------------------------
+
+fn village_grid() -> Grid {
+    let mut a = Grid::new(village::GRID_COLS as i32, village::GRID_ROWS as i32);
+    for y in 0..a.h {
+        for x in 0..a.w {
+            let (px, py) = (x * village::GRID_CELL + 4, y * village::GRID_CELL + 4);
+            let mut pick = (i32::MAX, 0u8);
+            for (id, &(ox, oy)) in village::ORIGINS.iter().enumerate() {
+                if (ox - 5..ox + 88).contains(&px) && (oy - 23..oy + 59).contains(&py) {
+                    let dx = px - (ox + 43);
+                    let dy = py - (oy + 17);
+                    let score = dx * dx + dy * dy;
+                    if score < pick.0 {
+                        pick = (score, id as u8 + 1);
+                    }
+                }
+            }
+            a.set(x, y, pick.1);
+        }
+    }
+    a
+}
+
+fn site_grid(merchant: bool) -> Grid {
+    let mut a = Grid::new(80, 60);
+    for y in 0..60 {
+        for x in 0..80 {
+            let (mx, my) = (x * 8 + 4, y * 8 + 4);
+            let id = if merchant {
+                crate::screens::merchant::STALL.iter()
+                    .find(|r| (r.x != 0 || r.y != 0) && (r.x..r.x + 128).contains(&mx) && (r.y..r.y + 64).contains(&my))
+                    .map_or(0, |r| r.good as u8)
+            } else {
+                crate::screens::armoury::RACK_HOTSPOTS.iter()
+                    .find(|&&(l, t, r, b, _)| (l..r).contains(&mx) && (t..b).contains(&my))
+                    .map_or(0, |&(_, _, _, _, id)| id)
+            };
+            a.set(x, y, id);
+        }
+    }
+    a
+}
+
+// ---------------------------------------------------------------------------
+// Font width/metric tables (TrueType ab_glyph renders all detail-layer text)
+// ---------------------------------------------------------------------------
+
+const CAPITALS: [[u8; 7]; 26] = [
+    [14,17,17,31,17,17,17], [30,17,17,30,17,17,30], [15,16,16,16,16,16,15],
+    [30,17,17,17,17,17,30], [31,16,16,30,16,16,31], [31,16,16,30,16,16,16],
+    [15,16,16,23,17,17,15], [17,17,17,31,17,17,17], [7,2,2,2,2,2,7],
+    [7,2,2,2,2,18,12], [17,18,20,24,20,18,17], [16,16,16,16,16,16,31],
+    [17,27,21,21,17,17,17], [17,25,21,19,17,17,17], [14,17,17,17,17,17,14],
+    [30,17,17,30,16,16,16], [14,17,17,17,21,18,13], [30,17,17,30,20,18,17],
+    [15,16,16,14,1,1,30], [31,4,4,4,4,4,4], [17,17,17,17,17,17,14],
+    [17,17,17,17,10,10,4], [17,17,17,21,21,27,17], [17,17,10,4,10,17,17],
+    [17,17,10,4,4,4,4], [31,1,2,4,8,16,31],
+];
+
+const LOWER: [[u8; 9]; 26] = [
+    [0,0,0,14,1,15,17,15,0], [16,16,16,30,17,17,17,30,0], [0,0,0,15,16,16,16,15,0],
+    [1,1,1,15,17,17,17,15,0], [0,0,0,14,17,31,16,15,0], [6,9,8,28,8,8,8,28,0],
+    [0,0,0,15,17,17,15,1,14], [16,16,16,30,17,17,17,17,0], [4,0,0,12,4,4,4,14,0],
+    [2,0,0,6,2,2,2,18,12], [16,16,16,18,20,24,20,18,0], [12,4,4,4,4,4,4,6,0],
+    [0,0,0,26,21,21,21,21,0], [0,0,0,30,17,17,17,17,0], [0,0,0,14,17,17,17,14,0],
+    [0,0,0,30,17,17,30,16,16], [0,0,0,15,17,17,15,1,1], [0,0,0,22,25,16,16,16,0],
+    [0,0,0,15,16,14,1,30,0], [0,8,8,30,8,8,9,6,0], [0,0,0,17,17,17,17,15,0],
+    [0,0,0,17,17,10,10,4,0], [0,0,0,17,17,21,21,10,0], [0,0,0,17,10,4,10,17,0],
+    [0,0,0,17,17,17,15,1,14], [0,0,0,31,2,4,8,31,0],
+];
+
+const SIGNS: [[u8; 7]; 27] = [
+    [4,12,4,4,4,4,14], [14,17,1,6,8,16,31], [30,1,1,14,1,1,30],
+    [2,6,10,18,31,2,2], [31,16,16,30,1,1,30], [7,8,16,30,17,17,14],
+    [31,1,2,4,8,8,8], [14,17,17,14,17,17,14], [14,17,17,15,1,2,28],
+    [14,17,19,21,25,17,14],
+    [4,4,4,4,4,0,4], [10,10,20,0,0,0,0], [25,25,2,4,8,19,19],
+    [0,4,21,14,21,4,0], [2,4,8,8,8,4,2], [8,4,2,2,2,4,8],
+    [0,0,0,14,0,0,0], [0,4,4,31,4,4,0], [0,0,31,0,31,0,0],
+    [0,0,4,0,0,4,0], [0,0,4,0,0,4,8], [4,4,8,0,0,0,0],
+    [14,17,1,6,4,0,4], [1,1,2,4,8,16,16], [0,0,0,0,0,4,8],
+    [0,0,0,0,0,0,4], [0,0,4,14,4,0,0],
+];
+
+fn glyph_rows(i: usize) -> [u8; 9] {
+    if i < 26 { return LOWER[i]; }
+    if (79..=104).contains(&i) {
+        let j = i - 79;
+        let base = b"aaaaaaeeeeiiiioooouuuunnos"[j];
+        let mut rows = LOWER[usize::from(base - b'a')];
+        rows[0] = if j % 3 == 0 { 8 } else { 4 };
+        rows[1] = if j % 3 == 0 { 4 } else { 10 };
+        return rows;
+    }
+    let mut rows = [0; 9];
+    let source = match i {
+        26..=51 => CAPITALS[i - 26],
+        52..=78 => SIGNS[i - 52],
+        _ => SIGNS[26],
+    };
+    rows[1..8].copy_from_slice(&source);
+    rows
+}
+
+#[derive(Clone, Copy)]
+enum Face { Heading, Body, Small, Tiny, Numerals }
+
+fn typeset(face: Face) -> Vec<u8> {
+    pack_pl8((0..106).map(|i| {
+        let rows = glyph_rows(i);
+        let mask = rows.iter().fold(0, |acc, &r| acc | r);
+        let full = matches!(face, Face::Numerals) && (52..=61).contains(&i);
+        let left = if full { 0 } else { (0..5).find(|&b| mask & (16 >> b) != 0).unwrap_or(0) };
+        let right = if full { 4 } else { (0..5).rfind(|&b| mask & (16 >> b) != 0).unwrap_or(4) };
+        let (sx, h) = match face {
+            Face::Heading => (2, 21),
+            Face::Body => (1, 13),
+            Face::Small => (1, 10),
+            Face::Tiny => (1, 9),
+            Face::Numerals => (1, 11),
+        };
+        let mut a = Grid::new((right - left + 1) * sx, h);
+        for y in 0..h {
+            let r = rows[(y * 9 / h) as usize];
+            for x in left..=right {
+                if r & (16 >> x) != 0 {
+                    a.fill((x - left) * sx, y, sx, 1, 1);
+                    if matches!(face, Face::Heading) && y > 2 && y % 3 == 0 {
+                        a.set((x - left) * sx - 1, y, 1);
+                    }
+                }
+            }
+        }
+        a
+    }))
+}

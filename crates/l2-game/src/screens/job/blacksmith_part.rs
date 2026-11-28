@@ -269,8 +269,10 @@ pub(super) fn blacksmith(pen: &Pen, ctx: &Ctx, canvas: &mut Canvas, c: &County, 
 
     // `FUN_00413526` — the fire, out of the sheet the painter's second read
     // left in the scratch buffer.
-    if let Some(f) = a.sheet(HEARTH_SHEET).and_then(|s| s.frame(forge % FORGE_FRAMES)) {
-        canvas.blit(&f, FORGE_AT.0, FORGE_AT.1);
+    if !(a.original && canvas.has_detail()) {
+        if let Some(f) = a.sheet(HEARTH_SHEET).and_then(|s| s.frame(forge % FORGE_FRAMES)) {
+            canvas.blit(&f, FORGE_AT.0, FORGE_AT.1);
+        }
     }
 }
 

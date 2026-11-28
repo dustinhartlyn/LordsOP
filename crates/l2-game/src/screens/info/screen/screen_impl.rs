@@ -612,14 +612,25 @@ impl Screen for InfoScreen {
                     let s = a.text(TILE_GROUP, COUNTY_TOWN_BODY).to_string();
                     pen.body_wrapped(canvas, BODY_X, l.y(BODY_DY), TILE_BODY_WRAP, &s, font::TEXT);
                     if self.mercenary_offer(ctx) {
-                        let zoom = &l2_view::campaign::ZOOMS[usize::from(ctx.game.map_zoom_far)];
-                        let marker = ctx
-                            .assets
-                            .map
-                            .flag_sheet(zoom)
-                            .and_then(|s| s.frame(l2_view::campaign::MERCENARY_MARKER_FRAME));
-                        if let Some(f) = marker {
-                            canvas.blit(&f, MERC_MARKER_AT.0, l.y(MERC_MARKER_AT.1));
+                        if a.original && canvas.has_detail() {
+                            crate::original::ui_chrome::icon_badge(
+                                canvas,
+                                MERC_MARKER_AT.0,
+                                l.y(MERC_MARKER_AT.1),
+                                22,
+                                22,
+                                7,
+                            );
+                        } else {
+                            let zoom = &l2_view::campaign::ZOOMS[usize::from(ctx.game.map_zoom_far)];
+                            let marker = ctx
+                                .assets
+                                .map
+                                .flag_sheet(zoom)
+                                .and_then(|s| s.frame(l2_view::campaign::MERCENARY_MARKER_FRAME));
+                            if let Some(f) = marker {
+                                canvas.blit(&f, MERC_MARKER_AT.0, l.y(MERC_MARKER_AT.1));
+                            }
                         }
                         let s = a.text(TILE_GROUP, MERCENARIES_AVAILABLE).to_string();
                         pen.body_wrapped(

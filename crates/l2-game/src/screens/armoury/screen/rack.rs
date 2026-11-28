@@ -145,7 +145,26 @@ impl Screen for RackScreen {
         shell::inset_rect(canvas, WEAPON_WELL.x, WEAPON_WELL.y, WEAPON_WELL.w, WEAPON_WELL.h);
         let slot = (self.troop as usize).saturating_sub(1).min(WEAPON_TYPE_COUNT - 1);
         let turn = ctx.game.levy.anim.weapon as usize;
-        if let Some(f) = a.sheet(WEAPON_SHEETS[slot]).and_then(|s| s.frame(turn)) {
+        if a.original && canvas.has_detail() {
+            let icon_idx = [10, 7, 7, 7, 10, 8][slot % 6];
+            crate::original::ui_chrome::panel(
+                canvas,
+                WEAPON_WELL.x + 2,
+                WEAPON_WELL.y + 2,
+                WEAPON_WELL.w - 4,
+                WEAPON_WELL.h - 4,
+                crate::original::ui_chrome::Surface::DarkOak,
+                crate::original::ui_chrome::Border::Gold,
+            );
+            crate::original::ui_chrome::icon_badge(
+                canvas,
+                WEAPON_WELL.x + 12,
+                WEAPON_WELL.y + 12,
+                WEAPON_WELL.w - 24,
+                WEAPON_WELL.h - 24,
+                icon_idx,
+            );
+        } else if let Some(f) = a.sheet(WEAPON_SHEETS[slot]).and_then(|s| s.frame(turn)) {
             canvas.blit(&f, WEAPON_AT.0, WEAPON_AT.1);
         }
 

@@ -163,26 +163,27 @@ impl MapScreen {
         };
         let fog: campaign::Fog =
             if ctx.game.kingdom.options.exploration { Some(&hidden) } else { None };
-        l2_net::trace_do!(l2_net::trace_draw::capture(););
-        campaign::draw(
-            &mut self.base,
-            &slot,
-            &lattice,
-            &ctx.assets.map,
-            self.view,
-            &self.zoom,
-            &mut self.tags,
-            &overrides,
-            ctx.game.kingdom.season,
-            fog,
-        );
-        l2_net::trace_do!(l2_net::trace_draw::captured("map-base"););
         if native {
+            campaign::fill_tags(&slot, &lattice, self.view, &self.zoom, &mut self.tags);
             scape::draw(
                 &mut self.scape, &mut self.base, scenery, &self.zoom, &slot, &lattice, map,
                 &overrides, fog,
             );
         } else {
+            l2_net::trace_do!(l2_net::trace_draw::capture(););
+            campaign::draw(
+                &mut self.base,
+                &slot,
+                &lattice,
+                &ctx.assets.map,
+                self.view,
+                &self.zoom,
+                &mut self.tags,
+                &overrides,
+                ctx.game.kingdom.season,
+                fog,
+            );
+            l2_net::trace_do!(l2_net::trace_draw::captured("map-base"););
             self.scape = None;
         }
         self.built = Some(key);

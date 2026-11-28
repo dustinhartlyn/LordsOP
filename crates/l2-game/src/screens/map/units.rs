@@ -101,8 +101,15 @@ impl MapScreen {
                     && decoded.opaque[dy as usize * decoded.width as usize + dx as usize]
             }
             None => {
-                let r = unit_marker_half(&self.zoom, u) + 1;
-                (x - cx).abs() <= r && (y - cy).abs() <= r
+                if self.zoom.set == 0 && ctx.assets.is_original() {
+                    let (ax, ay) = campaign::unit_anchor(self.view, &self.zoom, (u.x as usize, u.y as usize));
+                    let sx = ax + sprite.walk.0 + sprite.nudge.0;
+                    let sy = ay + sprite.walk.1 + sprite.nudge.1;
+                    (x - sx).abs() <= 16 && (y - sy) >= -26 && (y - sy) <= 10
+                } else {
+                    let r = unit_marker_half(&self.zoom, u) + 1;
+                    (x - cx).abs() <= r && (y - cy).abs() <= r
+                }
             }
         }
     }

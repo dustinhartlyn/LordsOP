@@ -15,6 +15,15 @@ pub struct MapAssets {
 }
 
 impl MapAssets {
+    pub fn empty() -> MapAssets {
+        MapAssets {
+            banks: Vec::new(),
+            bank_at: [[[None; 5]; SEASONS]; 2],
+            sprites: [Vec::new(), Vec::new()],
+            flags: [None, None],
+        }
+    }
+
     pub fn load<F>(mut read: F) -> Result<MapAssets, String>
     where
         F: FnMut(&str) -> Result<Vec<u8>, String>,

@@ -349,12 +349,12 @@ impl CountyScreen {
         let pen = self.pen(ctx);
         let ink = &ctx.assets.ink;
         pen.box_interior(canvas, 220, SLIDER_KNOB_Y, 8, 2);
-        let (x0, x1) = (SLIDER_TRACK_X, SLIDER_TRACK_X + SLIDER_TRACK_W - 1);
         if ctx.assets.is_original() && canvas.has_detail() {
             crate::original::ui_chrome::rule(canvas, SLIDER_TRACK_X, 229, SLIDER_TRACK_W, 1, [24, 16, 10, 235]);
             crate::original::ui_chrome::rule(canvas, SLIDER_TRACK_X, 230, SLIDER_TRACK_W, 4, [186, 146, 78, 235]);
             crate::original::ui_chrome::rule(canvas, SLIDER_TRACK_X, 234, SLIDER_TRACK_W, 1, [238, 204, 128, 195]);
         } else {
+            let (x0, x1) = (SLIDER_TRACK_X, SLIDER_TRACK_X + SLIDER_TRACK_W - 1);
             l2_net::trace_leaf!("draw", 0x00403A8F, "FUN_00403a8f", a0 = x0, a1 = 229, a2 = x1, a3 = 229; {
                 canvas.fill_rect(SLIDER_TRACK_X, 229, SLIDER_TRACK_W, 1, TRACK_TOP)
             });

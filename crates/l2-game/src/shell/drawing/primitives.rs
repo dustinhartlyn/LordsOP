@@ -15,12 +15,14 @@ use font::Font;
 /// buffer — the `0x1E0` is 480, the row count. Returns false when the sheet is
 /// missing, so the caller can fill instead of drawing nothing.
 pub fn background(canvas: &mut Canvas, assets: &ShellAssets, name: &str) -> bool {
+    if assets.original && canvas.has_detail() {
+        if crate::original::ui_chrome::room_backdrop(canvas, name) {
+            return true;
+        }
+    }
     let Some(sheet) = assets.sheet(name) else { return false };
     let Some(frame) = sheet.frame(0) else { return false };
     canvas.blit_opaque(&frame, 0, 0);
-    if assets.original && canvas.has_detail() {
-        let _ = crate::original::ui_chrome::room_backdrop(canvas, name);
-    }
     true
 }
 

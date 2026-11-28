@@ -301,6 +301,44 @@ impl OptionsScreen {
 }
 
 fn check_box(canvas: &mut Canvas, x: i32, y: i32, state: u8, ink: &l2_view::Ink, hover: bool) {
+    if canvas.has_detail() {
+        crate::original::ui_chrome::panel(
+            canvas,
+            x,
+            y,
+            QUIRK_BOX,
+            QUIRK_BOX,
+            if hover {
+                crate::original::ui_chrome::Surface::Bronze
+            } else {
+                crate::original::ui_chrome::Surface::DarkOak
+            },
+            if hover || state != 0 {
+                crate::original::ui_chrome::Border::Gold
+            } else {
+                crate::original::ui_chrome::Border::Bevel
+            },
+        );
+        match state {
+            1 => crate::original::ui_chrome::icon_lines(
+                canvas,
+                x + QUIRK_BOX / 2,
+                y + QUIRK_BOX / 2,
+                &[(-3, 0, -1, 3), (-1, 3, 4, -3)],
+                [248, 212, 102],
+            ),
+            2 => crate::original::ui_chrome::rule(
+                canvas,
+                x + 3,
+                y + QUIRK_BOX / 2 - 1,
+                QUIRK_BOX - 6,
+                2,
+                [248, 212, 102, 255],
+            ),
+            _ => {}
+        }
+        return;
+    }
     let edge = if hover { ink.highlight } else { ink.dim };
     canvas.fill_rect(x, y, QUIRK_BOX, QUIRK_BOX, edge);
     canvas.fill_rect(x + 1, y + 1, QUIRK_BOX - 2, QUIRK_BOX - 2, ink.background);

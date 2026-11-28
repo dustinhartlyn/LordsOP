@@ -2,7 +2,8 @@
 //! is authored as a set of settlement sites, coast parameters and a watershed.
 //! Tile metadata and the cartographic preview are made from the same geometry.
 
-use super::{noise, sheet, Art, WATER};
+use super::data_sheets::{pack_pl8, Grid};
+use super::{noise, WATER};
 use l2_formats::maps::{MapSet, MapSlot, Plane, LATTICE_LEN, PLANE_COUNT, PLANE_DIM, PLANE_LEN, SLOT_LEN};
 use l2_kingdom::map::flags;
 
@@ -235,14 +236,14 @@ pub(super) fn maps() -> Vec<u8> {
     data
 }
 
-fn map_card(slot: &MapSlot<'_>) -> (Art, Art) {
-    let mut owners = Art::new(128, 128);
-    let mut relief = Art::new(128, 128);
+fn map_card(slot: &MapSlot<'_>) -> (Grid, Grid) {
+    let mut owners = Grid::new(128, 128);
+    let mut relief = Grid::new(128, 128);
     for y in 0..128 {
         for x in 0..128 {
             let county = slot.county_at((x / 2) as usize, (y / 2) as usize);
             let f = slot.flags_at((x / 2) as usize, (y / 2) as usize);
-            if f & flags::NO_COUNTY == 0 { owners.dot(x, y, county); }
+            if f & flags::NO_COUNTY == 0 { owners.set(x, y, county); }
             let pen = if f & flags::NO_COUNTY != 0 {
                 WATER + 2 + variant(x / 3, y / 2, 2, 2)
             } else if f & flags::CASTLE != 0 {
@@ -254,7 +255,7 @@ fn map_card(slot: &MapSlot<'_>) -> (Art, Art) {
             } else {
                 12
             };
-            relief.dot(x, y, pen);
+            relief.set(x, y, pen);
         }
     }
     (owners, relief)
@@ -267,13 +268,13 @@ pub(crate) fn minimaps(maps: &MapSet<'_>, group: usize) -> Option<Vec<u8>> {
     for s in slots {
         let (owners, relief) = match maps.slot(s).ok().filter(|map| !map.is_empty()) {
             Some(map) => map_card(&map),
-            None => (Art::new(128, 128), Art::new(128, 128)),
+            None => (Grid::new(128, 128), Grid::new(128, 128)),
         };
         frames.extend([owners, relief]);
         // The format reserves five frames per map; the current minimap uses two.
-        frames.extend((0..3).map(|_| Art::new(1, 1)));
+        frames.extend((0..3).map(|_| Grid::new(1, 1)));
     }
-    Some(sheet(frames))
+    Some(pack_pl8(frames))
 }
 
 #[cfg(test)]

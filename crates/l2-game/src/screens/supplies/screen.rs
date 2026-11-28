@@ -199,14 +199,34 @@ impl Screen for SuppliesScreen {
         pen.window(canvas, BOX.0, BOX.1, BOX.2, BOX.3, BOX.4);
 
         if let Some(m) = ctx.assets.minimap(ctx.game.map_slot) {
-            let owner = |c: u8| ctx.game.kingdom.counties.get(c as usize).map_or(0, |c| c.owner);
-            l2_view::chrome::draw_minimap_at(
-                canvas,
-                &m,
-                MINIMAP_DRAW,
-                self.to,
-                &l2_view::chrome::MinimapTint::Owner(&owner),
-            );
+            if a.original && canvas.has_detail() {
+                crate::original::ui_chrome::campaign_minimap(
+                    canvas,
+                    &m,
+                    (MINIMAP_DRAW.0 - 2, MINIMAP_DRAW.1 + 3),
+                    self.to,
+                    |c| {
+                        let owner = ctx.game.kingdom.counties.get(c as usize).map_or(0, |c| c.owner);
+                        let col = if owner == 0 {
+                            0
+                        } else {
+                            l2_view::chrome::realm_colour(
+                                ctx.game.realm_colour.get(owner as usize).copied().unwrap_or(0),
+                            )
+                        };
+                        crate::original::ui_chrome::realm_minimap_rgb(col)
+                    },
+                );
+            } else {
+                let owner = |c: u8| ctx.game.kingdom.counties.get(c as usize).map_or(0, |c| c.owner);
+                l2_view::chrome::draw_minimap_at(
+                    canvas,
+                    &m,
+                    MINIMAP_DRAW,
+                    self.to,
+                    &l2_view::chrome::MinimapTint::Owner(&owner),
+                );
+            }
         }
 
         let title = a.text(GROUP, TITLE).to_string();

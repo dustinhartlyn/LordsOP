@@ -208,7 +208,7 @@ impl VillageScreen {
     /// `FUN_004399B0`: the drop. Returns true if anything moved.
     pub(super) fn drop_on(&mut self, ctx: &mut Ctx, x: i32, y: i32) -> bool {
         let standalone = ctx.assets.is_original();
-        if ctx.assets.village.is_none() {
+        if !standalone && ctx.assets.village.is_none() {
             self.status = "NO VILL_GD8.PL8 - NOTHING TO DROP ON".into();
             return false;
         }
@@ -239,13 +239,11 @@ impl VillageScreen {
     }
 
     /// Standalone uses the labelled cards instead of the picture's hotspots.
-    /// The installation grid remains required, and both paths return the
-    /// same one-based cluster numbers for the shared job and drop logic.
     fn cluster_at(ctx: &Ctx, x: i32, y: i32) -> Option<usize> {
-        let art = ctx.assets.village.as_ref()?;
         if ctx.assets.is_original() {
-            return planner::site_at(x, y).filter(|_| art.has_grid()).map(|i| i + 1);
+            return planner::site_at(x, y).map(|i| i + 1);
         }
+        let art = ctx.assets.village.as_ref()?;
         let cluster = art.cluster_at(x, y, Self::top_y(ctx));
         (cluster != 0).then_some(cluster)
     }
@@ -264,8 +262,7 @@ impl VillageScreen {
     /// Whether a press here arms the band at all — `FUN_004393EB`'s guard.
     pub(super) fn in_band_area(ctx: &Ctx, x: i32, y: i32) -> bool {
         if ctx.assets.is_original() {
-            return planner::in_work_area(x, y)
-                && ctx.assets.village.as_ref().is_some_and(vill::VillageArt::has_grid);
+            return planner::in_work_area(x, y);
         }
         let top = Self::top_y(ctx);
         (0..=vill::BAND_X_MAX).contains(&x) && y >= top && y < top + vill::BAND_H

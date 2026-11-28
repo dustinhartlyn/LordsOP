@@ -297,6 +297,44 @@ pub fn draw(
     drawn
 }
 
+/// Populate the pixel hit-test `Tags` buffer directly from isometric diamond geometry
+/// without reading any legacy `.pl8` tile frames.
+pub fn fill_tags(
+    map: &MapSlot,
+    lattice: &Lattice,
+    view: Viewport,
+    zoom: &Zoom,
+    tags: &mut Tags,
+) {
+    let clip = zoom.clip();
+    let tw = zoom.tile_w;
+    let th = zoom.tile_h;
+    let half_w = tw as f32 * 0.5;
+    let half_h = th as f32 * 0.5;
+    for (row, col) in visible_cells(view, zoom) {
+        let Some((tx, ty)) = lattice.tile(row, col) else { continue };
+        let county = map.county_at(tx, ty);
+        if county == 0 {
+            continue;
+        }
+        let (sx, sy) = cell_to_screen(view, zoom, row, col);
+        let y0 = sy.max(clip.y0);
+        let y1 = (sy + th).min(clip.y1);
+        for py in y0..y1 {
+            let dy = ((py - sy) as f32 + 0.5 - half_h).abs() / half_h;
+            let span = ((1.0 - dy) * half_w).ceil() as i32;
+            let cx = sx + tw / 2;
+            let x0 = (cx - span).max(clip.x0);
+            let x1 = (cx + span).min(clip.x1);
+            for px in x0..x1 {
+                if px >= 0 && py >= 0 && (px as usize) < tags.width && (py as usize) < tags.height {
+                    tags.ids[py as usize * tags.width + px as usize] = county;
+                }
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn blit_cell(
     canvas: &mut Canvas,

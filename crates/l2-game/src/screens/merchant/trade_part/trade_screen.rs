@@ -278,7 +278,19 @@ impl Screen for TradeScreen {
         pen.ok_button(canvas, PANEL_OK.x, PANEL_OK.y, 0);
 
         bevel_rect(canvas, ICON_WELL.x, ICON_WELL.y, ICON_WELL.w, ICON_WELL.h);
-        if let Some(f) = a.sheet(ICONS).and_then(|s| s.frame(self.good.id() - 1)) {
+        if a.original && canvas.has_detail() {
+            let idx = match self.good.id() {
+                1 => 0,
+                2 | 3 => 1,
+                4 | 5 => 11,
+                6 => 2,
+                7 => 3,
+                8 => 4,
+                9..=14 => 10,
+                _ => 6,
+            };
+            crate::original::ui_chrome::icon_badge(canvas, ICON_AT.0, ICON_AT.1, 58, 58, idx);
+        } else if let Some(f) = a.sheet(ICONS).and_then(|s| s.frame(self.good.id() - 1)) {
             canvas.blit(&f, ICON_AT.0, ICON_AT.1);
         }
 
@@ -330,7 +342,19 @@ impl Screen for TradeScreen {
             // cancellation as everywhere else. **[V]**
             let body = shell::Face::Body;
             x = caps.number_in(body, canvas, x, HAVE_AT.1, -floor, '@', "", font::TEXT);
-            if let Some(f) = a.sheet(ICONS).and_then(|s| s.frame(icon)) {
+            if a.original && canvas.has_detail() {
+                let idx = match self.good.id() {
+                    1 => 0,
+                    2 | 3 => 1,
+                    4 | 5 => 11,
+                    6 => 2,
+                    7 => 3,
+                    8 => 4,
+                    9..=14 => 10,
+                    _ => 6,
+                };
+                crate::original::ui_chrome::icon_badge(canvas, x, HAVE_ICON_Y, 20, 20, idx);
+            } else if let Some(f) = a.sheet(ICONS).and_then(|s| s.frame(icon)) {
                 canvas.blit(&f, x, HAVE_ICON_Y);
             }
             x += HAVE_ICON_ADVANCE;

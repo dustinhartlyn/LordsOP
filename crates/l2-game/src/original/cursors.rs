@@ -1,10 +1,82 @@
-use super::{Art, CREAM, GOLD, INK, RED};
+use super::{CREAM, GOLD, INK, RED};
 use crate::cursor::RESOURCES;
 use l2_formats::{cursors::Picture, Palette};
 
+struct CursorGrid {
+    w: i32,
+    h: i32,
+    pixels: Vec<u8>,
+}
+
+impl CursorGrid {
+    fn new(w: i32, h: i32) -> Self {
+        Self { w, h, pixels: vec![0; (w * h) as usize] }
+    }
+    fn dot(&mut self, x: i32, y: i32, c: u8) {
+        if (0..self.w).contains(&x) && (0..self.h).contains(&y) {
+            self.pixels[(y * self.w + x) as usize] = c;
+        }
+    }
+    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u8) {
+        let left = x.max(0);
+        let right = (x + w).min(self.w);
+        if left < right {
+            for yy in y.max(0)..(y + h).min(self.h) {
+                let row = yy * self.w;
+                self.pixels[(row + left) as usize..(row + right) as usize].fill(c);
+            }
+        }
+    }
+    fn line(&mut self, mut x: i32, mut y: i32, bx: i32, by: i32, c: u8) {
+        let dx = (bx - x).abs();
+        let dy = -(by - y).abs();
+        let sx = if x < bx { 1 } else { -1 };
+        let sy = if y < by { 1 } else { -1 };
+        let mut err = dx + dy;
+        loop {
+            self.dot(x, y, c);
+            if (x, y) == (bx, by) { break; }
+            let e = 2 * err;
+            if e >= dy { err += dy; x += sx; }
+            if e <= dx { err += dx; y += sy; }
+        }
+    }
+    fn ellipse(&mut self, cx: i32, cy: i32, rx: i32, ry: i32, c: u8) {
+        let (a, b) = (i64::from(rx).pow(2), i64::from(ry).pow(2));
+        let mut dx = rx;
+        for dy in 0..=ry {
+            while dx > 0 && i64::from(dx).pow(2) * b + i64::from(dy).pow(2) * a > a * b {
+                dx -= 1;
+            }
+            self.rect(cx - dx, cy + dy, dx * 2 + 1, 1, c);
+            if dy != 0 { self.rect(cx - dx, cy - dy, dx * 2 + 1, 1, c); }
+        }
+    }
+    fn poly(&mut self, points: &[(i32, i32)], c: u8) {
+        let Some(top) = points.iter().map(|p| p.1).min() else { return };
+        let bottom = points.iter().map(|p| p.1).max().unwrap();
+        let mut crossings = Vec::with_capacity(points.len());
+        for y in top.max(0)..bottom.min(self.h) {
+            for (&(ax, ay), &(bx, by)) in points.iter().zip(points.iter().cycle().skip(1)) {
+                if (ay > y) != (by > y) {
+                    crossings.push(ax + (y - ay) * (bx - ax) / (by - ay));
+                }
+            }
+            crossings.sort_unstable();
+            for pair in crossings.chunks_exact(2) {
+                self.rect(pair[0], y, pair[1] - pair[0] + 1, 1, c);
+            }
+            crossings.clear();
+        }
+        for (&(ax, ay), &(bx, by)) in points.iter().zip(points.iter().cycle().skip(1)) {
+            self.line(ax, ay, bx, by, c);
+        }
+    }
+}
+
 pub(crate) fn pictures(palette: &Palette) -> Vec<Picture> {
     RESOURCES.into_iter().map(|id| {
-        let mut image = Art::new(24, 24);
+        let mut image = CursorGrid::new(24, 24);
         let edge = INK;
         let bright = CREAM + 7;
         let brass = GOLD + 5;

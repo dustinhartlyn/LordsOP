@@ -16,6 +16,10 @@ pub fn bevel_rect(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
     if w < 1 || h < 1 {
         return;
     }
+    if canvas.has_detail() {
+        crate::original::ui_chrome::inset_well(canvas, x, y, w, h, true);
+        return;
+    }
     canvas.fill_rect(x, y, w, 1, LIGHT);
     canvas.fill_rect(x + w - 1, y, 1, h, LIGHT);
     canvas.fill_rect(x, y + h - 1, w, 1, DARK);

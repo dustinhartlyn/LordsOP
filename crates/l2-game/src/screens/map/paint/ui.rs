@@ -63,51 +63,49 @@ pub(crate) fn draw_menu_bar(canvas: &mut Canvas, ctx: &Ctx, battle: bool) {
     let game = &ctx.game;
     let k = &game.kingdom;
 
-    match &ctx.assets.chrome {
-        Some(c) if ctx.assets.is_original() && canvas.has_detail() => {
-            crate::original::ui_chrome::bar_chrome(canvas, canvas.width as i32, TOP_BAR);
-            let mut slot = 0;
-            for id in 1..k.realms.len() {
-                if battle {
-                    break;
-                }
-                if turn::realm_turn_ended(game, id) {
-                    continue;
-                }
-                let raw = game.realm_colour.get(id).copied().unwrap_or(0);
-                let colour = chrome::realm_colour(raw);
-                crate::original::ui_chrome::mini_shield(
-                    canvas,
-                    270 + 16 * slot as i32,
-                    3,
-                    15,
-                    17,
-                    usize::from(colour.saturating_sub(1)),
-                );
-                slot += 1;
+    if ctx.assets.is_original() && canvas.has_detail() {
+        crate::original::ui_chrome::bar_chrome(canvas, canvas.width as i32, TOP_BAR);
+        let mut slot = 0;
+        for id in 1..k.realms.len() {
+            if battle {
+                break;
             }
-        }
-        Some(c) => {
-            c.draw_menu_bar_background(canvas);
-            // `Screen_DrawMenuBar`: `Ui_DrawBevelRect(0, 0, 0x280, 0x18)` after the strips.
-            crate::screens::siege::bevel_rect(canvas, 0, 0, 0x280, 0x18);
-            // `Screen_DrawMenuBar` (`0x00419C78`): realms 1..=5 under
-            // `strength != 0 && aiStep < 999`, banner at 270 + 16 * slot.
-            let mut slot = 0;
-            for id in 1..k.realms.len() {
-                if battle {
-                    break;
-                }
-                if turn::realm_turn_ended(game, id) {
-                    continue;
-                }
-                let raw = game.realm_colour.get(id).copied().unwrap_or(0);
-                let colour = chrome::realm_colour(raw);
-                c.draw_banner(canvas, slot, colour);
-                slot += 1;
+            if turn::realm_turn_ended(game, id) {
+                continue;
             }
+            let raw = game.realm_colour.get(id).copied().unwrap_or(0);
+            let colour = chrome::realm_colour(raw);
+            crate::original::ui_chrome::mini_shield(
+                canvas,
+                270 + 16 * slot as i32,
+                3,
+                15,
+                17,
+                usize::from(colour.saturating_sub(1)),
+            );
+            slot += 1;
         }
-        None => widget::panel(canvas, ink, Rect::new(0, 0, canvas.width as i32, TOP_BAR)),
+    } else {
+        match &ctx.assets.chrome {
+            Some(c) => {
+                c.draw_menu_bar_background(canvas);
+                crate::screens::siege::bevel_rect(canvas, 0, 0, 0x280, 0x18);
+                let mut slot = 0;
+                for id in 1..k.realms.len() {
+                    if battle {
+                        break;
+                    }
+                    if turn::realm_turn_ended(game, id) {
+                        continue;
+                    }
+                    let raw = game.realm_colour.get(id).copied().unwrap_or(0);
+                    let colour = chrome::realm_colour(raw);
+                    c.draw_banner(canvas, slot, colour);
+                    slot += 1;
+                }
+            }
+            None => widget::panel(canvas, ink, Rect::new(0, 0, canvas.width as i32, TOP_BAR)),
+        }
     }
 
     // `Screen_DrawMenuBar` touches neither `DAT_005AEA40` nor `DAT_0058FE2C`

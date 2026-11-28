@@ -44,9 +44,10 @@ const SUBTITLE_COLOUR: u8 = 0xF5;
 enum State {
     Unopened,
     Illustrated {
-        image: l2_formats::DecodedFrame,
         x: i32,
         y: i32,
+        w: i32,
+        h: i32,
         ticks: u8,
     },
     Failed,
@@ -116,8 +117,8 @@ impl MovieScreen {
             .and_then(|smk| Player::open(smk, cued).ok())
         {
             Some(p) => State::Playing(Box::new(p)),
-            None if ctx.assets.is_original() => match crate::original::tableau(self.film) {
-                Some((image, x, y)) => State::Illustrated { image, x, y, ticks: 150 },
+            None if ctx.assets.is_original() => match crate::original::tableau_rect(self.film) {
+                Some((x, y, w, h)) => State::Illustrated { x, y, w, h, ticks: 150 },
                 None => State::Failed,
             },
             None => State::Failed,
@@ -206,14 +207,10 @@ impl Screen for MovieScreen {
             Film::Ending { record, .. } => draw_ending_window(&pen, ctx, canvas, &record),
             _ => {}
         }
-        if let State::Illustrated { image, x, y, .. } = &self.state {
+        if let State::Illustrated { x, y, w, h, .. } = &self.state {
             if ctx.assets.is_original() && canvas.has_detail() {
-                let (w, h) = (i32::from(image.width), i32::from(image.height));
-                if crate::original::ui_chrome::draw_event_tableau(canvas, self.film, *x, *y, w, h) {
-                    return;
-                }
+                let _ = crate::original::ui_chrome::draw_event_tableau(canvas, self.film, *x, *y, *w, *h);
             }
-            canvas.blit(image, *x, *y);
             return;
         }
         let State::Playing(player) = &self.state else { return };
