@@ -162,7 +162,7 @@ pub const TROOPS_FILES: &[&str] = &["TROOPS.ENG", "TROOPS2.ENG", "TROOPS3.ENG"];
 pub const SKIRMISH_FILE_MAX: usize = 100;
 
 pub struct ShellAssets {
-    original: bool,
+    pub(crate) original: bool,
     pub eng: Option<Eng>,
     /// `BATTLES.ENG`, as `FUN_0042AA90` (`0x0042AA90`) leaves it in
     /// `DAT_0051FD50`, or the built-in skirmish roster.

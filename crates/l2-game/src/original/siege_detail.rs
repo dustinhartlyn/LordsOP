@@ -157,13 +157,13 @@ fn stone_fort(p: &mut Pixmap, cells: &Surface, cam: Camera, plan: Option<&Plan>)
         oval(p, (at.0 + 10.0, at.1 + 10.0), (24.0, 14.0), [24, 34, 22, 105]);
         oval(p, (at.0 + 5.0, at.1 + 7.0), (19.0, 11.0), [22, 30, 20, 130]);
         let slot = if idx >= 2 { 0 } else { 1 };
-        let dest_w = 48.0 * s;
-        let dest_h = dest_w * (parts.height as f32 / 128.0);
+        let dest_w = 50.0 * s;
+        let dest_h = dest_w * (parts.height as f32 / 160.0);
         art_pack::stamp_atlas_cell(
             p,
             parts,
-            slot * 128,
-            128,
+            slot * 160,
+            160,
             at.0 * s,
             (at.1 + 17.0) * s,
             dest_w,
@@ -192,13 +192,13 @@ fn stone_fort(p: &mut Pixmap, cells: &Surface, cam: Camera, plan: Option<&Plan>)
             for dx in [-26.0, 26.0] {
                 let t_at = (gate_at.0 + dx, gate_at.1);
                 oval(p, (t_at.0 + 8.0, t_at.1 + 9.0), (21.0, 12.0), [24, 34, 22, 110]);
-                let dest_w = 42.0 * s;
-                let dest_h = dest_w * (parts.height as f32 / 128.0);
+                let dest_w = 44.0 * s;
+                let dest_h = dest_w * (parts.height as f32 / 160.0);
                 art_pack::stamp_atlas_cell(
                     p,
                     parts,
                     0,
-                    128,
+                    160,
                     t_at.0 * s,
                     (t_at.1 + 16.0) * s,
                     dest_w,
@@ -236,7 +236,8 @@ fn stone_fort(p: &mut Pixmap, cells: &Surface, cam: Camera, plan: Option<&Plan>)
 }
 
 fn ground_tile(tile: &mut Pixmap, (x, y): (usize, usize), of_wall: bool, plan: Option<&Plan>) {
-    // Sample at logical pixels; the native grid only interpolates materials.
+    // Sample macroscopic shading at logical pixels, then apply native 3x AoE2
+    // grass, medieval cobblestone, and packed-earth textures directly per pixel!
     const N: usize = TILE as usize + 1;
     let origin = ((x * TILE as usize) as f32, (y * TILE as usize) as f32);
     let samples: [[[f32; 3]; N]; N] = std::array::from_fn(|j| std::array::from_fn(|i| {
@@ -244,6 +245,11 @@ fn ground_tile(tile: &mut Pixmap, (x, y): (usize, usize), of_wall: bool, plan: O
         let grass = meadow_color(wx, wy).map(f32::from);
         plan.map_or(grass, |p| p.pigment((wx, wy), grass, of_wall))
     }));
+    let is_stone = plan.is_some_and(|p| p.yard.is_none());
+    let grass_tex = art_pack::grass();
+    let road_tex = if is_stone { art_pack::cobble() } else { art_pack::earth() };
+    let base_px = (x * SIDE) as i32;
+    let base_py = (y * SIDE) as i32;
     let blend = |a: f32, b: f32, s: f32| a + (b - a) * s;
     for (i, pixel) in tile.data_mut().chunks_exact_mut(4).enumerate() {
         let (px, py) = (i % SIDE, i / SIDE);
@@ -252,9 +258,20 @@ fn ground_tile(tile: &mut Pixmap, (x, y): (usize, usize), of_wall: bool, plan: O
         let (col, row) = (px / pitch, py / pitch);
         let (nw, ne, sw, se) = (samples[row][col], samples[row][col + 1],
             samples[row + 1][col], samples[row + 1][col + 1]);
-        for (c, ch) in pixel[..3].iter_mut().enumerate() {
-            let value = blend(blend(nw[c], ne[c], u), blend(sw[c], se[c], u), v);
-            *ch = value.clamp(0.0, 255.0) as u8;
+        let c: [f32; 3] = std::array::from_fn(|ch| {
+            blend(blend(nw[ch], ne[ch], u), blend(sw[ch], se[ch], u), v)
+        });
+        let wx = base_px + px as i32;
+        let wy = base_py + py as i32;
+        // Blend crisp 3x cobblestone/earth onto roads/courtyards and 3x emerald turf onto meadows
+        let road_factor = ((c[0] - c[1] + 10.0) / 30.0).clamp(0.0, 1.0);
+        let gs = grass_tex.sample_u8(wx, wy);
+        let rs = road_tex.sample_u8(wx, wy);
+        for ch in 0..3 {
+            let gd = (f32::from(gs[ch]) - grass_tex.mean[ch]) * 0.65;
+            let rd = (f32::from(rs[ch]) - road_tex.mean[ch]) * if is_stone { 0.88 } else { 0.72 };
+            let detail = gd * (1.0 - road_factor) + rd * road_factor;
+            pixel[ch] = (c[ch] + detail).clamp(0.0, 255.0) as u8;
         }
         pixel[3] = 255;
     }
@@ -934,15 +951,15 @@ fn platform(p: &mut Pixmap, (x, y): Point2, seed: u32) {
 fn guardhouse(p: &mut Pixmap, (x, y): Point2, jamb: bool, _seed: u32) {
     let parts = art_pack::prop_siege_parts();
     let s = SCALE as f32;
-    let dest_w = (if jamb { 42.0 } else { 46.0 }) * s;
-    let dest_h = dest_w * (parts.height as f32 / 128.0);
+    let dest_w = (if jamb { 44.0 } else { 48.0 }) * s;
+    let dest_h = dest_w * (parts.height as f32 / 160.0);
     art_pack::stamp_atlas_cell(
         p,
         parts,
-        2 * 128,
-        128,
+        2 * 160,
+        160,
         x * s,
-        (y + 14.0) * s,
+        (y + 15.0) * s,
         dest_w,
         dest_h,
         [1.0, 0.98, 0.95],
@@ -976,15 +993,15 @@ fn timber_front(p: &mut Pixmap, (x, y): Point2, w: f32, top: f32, bottom: f32, s
 fn longhouse(p: &mut Pixmap, (x, y): Point2, _seed: u32) {
     let parts = art_pack::prop_siege_parts();
     let s = SCALE as f32;
-    let dest_w = 56.0 * s;
-    let dest_h = dest_w * (parts.height as f32 / 128.0);
+    let dest_w = 64.0 * s;
+    let dest_h = dest_w * (parts.height as f32 / 160.0);
     art_pack::stamp_atlas_cell(
         p,
         parts,
-        3 * 128,
-        128,
+        3 * 160,
+        160,
         x * s,
-        (y + 18.0) * s,
+        (y + 19.0) * s,
         dest_w,
         dest_h,
         [1.02, 0.99, 0.95],

@@ -67,7 +67,9 @@ pub(crate) fn draw_castle(
     pen.heading(canvas, HEADING_X, l.y(HEADING_DY), &words(a, TILE_GROUP, heading), font::TEXT);
     let body = words(a, TILE_GROUP, graphic + 7);
     pen.body_wrapped(canvas, BODY_X, l.y(BODY_DY), TILE_BODY_WRAP, &body, font::TEXT);
-    if let Some(f) = a.sheet(ICON_SHEET).and_then(|s| s.frame(CASTLE_ICON)) {
+    if a.original && canvas.has_detail() {
+        crate::original::ui_chrome::info_medallion(canvas, CASTLE_ICON, ICON_AT.0, l.y(ICON_AT.1));
+    } else if let Some(f) = a.sheet(ICON_SHEET).and_then(|s| s.frame(CASTLE_ICON)) {
         canvas.blit(&f, ICON_AT.0, l.y(ICON_AT.1));
     }
 

@@ -18,6 +18,9 @@ pub fn background(canvas: &mut Canvas, assets: &ShellAssets, name: &str) -> bool
     let Some(sheet) = assets.sheet(name) else { return false };
     let Some(frame) = sheet.frame(0) else { return false };
     canvas.blit_opaque(&frame, 0, 0);
+    if assets.original && canvas.has_detail() {
+        let _ = crate::original::ui_chrome::room_backdrop(canvas, name);
+    }
     true
 }
 
@@ -75,6 +78,10 @@ pub fn inset_rect(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
     if w < 1 || h < 1 {
         return;
     }
+    if canvas.has_detail() {
+        crate::original::ui_chrome::inset_well(canvas, x, y, w, h, false);
+        return;
+    }
     canvas.fill_rect(x, y, w, 1, TOP_RIGHT);
     canvas.fill_rect(x + w - 1, y, 1, h, TOP_RIGHT);
     canvas.fill_rect(x, y + h - 1, w, 1, BOTTOM_LEFT);
@@ -89,6 +96,10 @@ pub fn inset_rect(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
 pub fn button_recess(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
     const LIGHT: u8 = 0x35;
     const DARK: u8 = 0x28;
+    if canvas.has_detail() {
+        crate::original::ui_chrome::inset_well(canvas, x, y, w, h, true);
+        return;
+    }
     canvas.fill_rect(x, y, w, 1, LIGHT);
     canvas.fill_rect(x + w - 1, y, 1, h, LIGHT);
     canvas.fill_rect(x, y + h - 1, w, 1, DARK);

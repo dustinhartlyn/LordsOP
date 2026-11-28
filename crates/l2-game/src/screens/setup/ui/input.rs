@@ -275,17 +275,30 @@ impl SetupScreen {
 
     fn paint_custom(&self, ctx: &Ctx, canvas: &mut Canvas, pen: &Pen, page: SetupPage) {
         let a = pen.assets;
-        if page == SetupPage::Custom {
-            if let Some(s) = a.sheet(ICON_SHEET) {
-                if let Some(f) = s.frame(0x0F) {
-                    canvas.blit(&f, 0xA0, 0);
+        if !(a.original && canvas.has_detail()) {
+            if page == SetupPage::Custom {
+                if let Some(s) = a.sheet(ICON_SHEET) {
+                    if let Some(f) = s.frame(0x0F) {
+                        canvas.blit(&f, 0xA0, 0);
+                    }
                 }
             }
-        }
-        if let Some(s) = a.sheet(ICON_SHEET) {
-            if let Some(f) = s.frame(0x10) {
-                canvas.blit(&f, MAP_LIST_X, 9);
+            if let Some(s) = a.sheet(ICON_SHEET) {
+                if let Some(f) = s.frame(0x10) {
+                    canvas.blit(&f, MAP_LIST_X, 9);
+                }
             }
+        } else if page == SetupPage::Custom {
+            crate::original::ui_chrome::panel(
+                canvas,
+                0xA4,
+                6,
+                312,
+                34,
+                crate::original::ui_chrome::Surface::DarkOak,
+                crate::original::ui_chrome::Border::RivetedGold,
+            );
+            pen.heading_centred(canvas, 0xA4, 12, 312, "Custom Conquest", font::HIGHLIGHT);
         }
         // **The thumbnail of the map the list is pointing at**, which nothing
         // here drew. `ScenarioList_Draw`'s second statement is
@@ -309,23 +322,49 @@ impl SetupScreen {
             let slot = slots.get(self.map_top + row).copied().unwrap_or(0);
             let y = MAP_LIST_Y + row as i32 * MAP_LIST_ROW;
             let chosen = row == self.map_row;
-            canvas.fill_rect(
-                MAP_LIST_X,
-                y,
-                MAP_LIST_W,
-                MAP_LIST_ROW,
-                if chosen { font::TEXT } else { font::DISABLED },
-            );
+            if a.original && canvas.has_detail() {
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    MAP_LIST_X,
+                    y,
+                    MAP_LIST_W,
+                    MAP_LIST_ROW,
+                    if chosen {
+                        crate::original::ui_chrome::Surface::Bronze
+                    } else {
+                        crate::original::ui_chrome::Surface::DarkOak
+                    },
+                    if chosen {
+                        crate::original::ui_chrome::Border::Gold
+                    } else {
+                        crate::original::ui_chrome::Border::None
+                    },
+                );
+            } else {
+                canvas.fill_rect(
+                    MAP_LIST_X,
+                    y,
+                    MAP_LIST_W,
+                    MAP_LIST_ROW,
+                    if chosen { font::TEXT } else { font::DISABLED },
+                );
+            }
             let name = a.text(GROUP_MAPS, slot).to_string();
             pen.body(
                 canvas,
                 MAP_LIST_TEXT_X,
                 y + 1,
                 &name,
-                if chosen { font::DISABLED } else { font::TEXT },
+                if a.original && canvas.has_detail() {
+                    if chosen { font::HIGHLIGHT } else { font::TEXT }
+                } else if chosen {
+                    font::DISABLED
+                } else {
+                    font::TEXT
+                },
             );
         }
-        self.paint_scrollbar(canvas, slots.len() as i32);
+        self.paint_scrollbar(canvas, a.original, slots.len() as i32);
         let chrome = pen.chrome;
         for (i, &(x, boxy, labely)) in OPTION_CELLS.iter().enumerate() {
             // `FUN_0040328E(102, i, x, labelY, 100, …)`: wrapped at 100 pixels,
@@ -333,10 +372,22 @@ impl SetupScreen {
             // the box begins instead of one that runs into the next column.
             let label = a.text(GROUP_OPTIONS, i).to_string();
             pen.body_wrapped(canvas, x, labely, OPTION_LABEL_W, &label, font::TEXT);
-            match chrome {
-                // `FUN_004093E0` is `Ui_DrawBox` with border set 1.
-                Some(c) => c.draw_box(canvas, x, boxy, 6, 3, 1),
-                None => shell::button_recess(canvas, x, boxy, OPTION_BOX_W, OPTION_BOX_H),
+            if a.original && canvas.has_detail() {
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    x,
+                    boxy,
+                    OPTION_BOX_W,
+                    OPTION_BOX_H,
+                    crate::original::ui_chrome::Surface::Bronze,
+                    crate::original::ui_chrome::Border::Gold,
+                );
+            } else {
+                match chrome {
+                    // `FUN_004093E0` is `Ui_DrawBox` with border set 1.
+                    Some(c) => c.draw_box(canvas, x, boxy, 6, 3, 1),
+                    None => shell::button_recess(canvas, x, boxy, OPTION_BOX_W, OPTION_BOX_H),
+                }
             }
             let value = a.text(GROUP_VALUES, self.option_value(i)).to_string();
             pen.body_centred(canvas, x + 1, boxy + 16, 0x60, &value, font::HIGHLIGHT);
@@ -374,7 +425,7 @@ impl SetupScreen {
     /// **[V] with an empty list it is one full-length thumb**: `PctOf` returns
     /// 0 when the total is 0, so all three heights come out 0 and the
     /// correction hands the whole 44 to the middle segment.
-    fn paint_scrollbar(&self, canvas: &mut Canvas, total: i32) {
+    fn paint_scrollbar(&self, canvas: &mut Canvas, original: bool, total: i32) {
         // ScenarioList_Draw divides by DAT_00554018, FUN_0046A101's count. [V]
         let pct_of = |a: i32, b: i32| if b == 0 { 0 } else { a * 100 / b };
         let pct = |x: i32, p: i32| p * x / 100;
@@ -383,6 +434,29 @@ impl SetupScreen {
         let above = pct(SCROLLBAR_H, pct_of(top, total));
         let below = pct(SCROLLBAR_H, pct_of(total - top - rows, total));
         let thumb = SCROLLBAR_H - above - below;
+        if original && canvas.has_detail() {
+            crate::original::ui_chrome::panel(
+                canvas,
+                SCROLLBAR_X,
+                SCROLLBAR_Y,
+                SCROLLBAR_W,
+                SCROLLBAR_H,
+                crate::original::ui_chrome::Surface::DarkOak,
+                crate::original::ui_chrome::Border::Bevel,
+            );
+            if thumb > 0 {
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    SCROLLBAR_X + 1,
+                    SCROLLBAR_Y + above,
+                    SCROLLBAR_W - 2,
+                    thumb,
+                    crate::original::ui_chrome::Surface::Gold,
+                    crate::original::ui_chrome::Border::Bevel,
+                );
+            }
+            return;
+        }
         for (y, h, colour) in [
             (SCROLLBAR_Y, above, font::DISABLED),
             (SCROLLBAR_Y + above, thumb, font::TEXT),

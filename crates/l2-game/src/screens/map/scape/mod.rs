@@ -956,17 +956,17 @@ fn ground_color(
         let swell = noise(wx * 1.1, wy * 9.8 + weather * 0.8, seed + 3);
         let depth = ramp(shore, -0.49, -0.05);
         let wave = noise(wx * 6.9 + wy * 3.2, wy * 24.0 + swell * 1.21, seed ^ 0x8f13);
-        let tex_d = crate::original::art_pack::water().detail(wx * 44.0, wy * 44.0);
+        let tex_w = crate::original::art_pack::water().sample_f32(wx * 62.0, wy * 62.0);
         let crest = ramp(swell * 0.62 + wave * 0.38, 0.61, 0.87);
-        let glint = crest * (20.0 + weather * 10.0) + (wave - 0.5) * 8.0;
+        let glint = crest * (18.0 + weather * 10.0) + (wave - 0.5) * 6.0;
         let breaker = (1.0 - ((shore + 0.051 + (swell - 0.5) * 0.033) * 63.0).abs()).max(0.0);
         let base_w = mix(colors.sea, colors.shallows, depth * 0.82);
         let rippled = [
-            (f32::from(base_w[0]) + tex_d[0] * 0.95 + (weather - 0.5) * 12.0 + glint).clamp(0.0, 255.0) as u8,
-            (f32::from(base_w[1]) + tex_d[1] * 0.95 + (weather - 0.5) * 12.0 + glint).clamp(0.0, 255.0) as u8,
-            (f32::from(base_w[2]) + tex_d[2] * 0.95 + (weather - 0.5) * 12.0 + glint).clamp(0.0, 255.0) as u8,
+            (f32::from(base_w[0]) * 0.28 + tex_w[0] * 0.72 + (weather - 0.5) * 10.0 + glint).clamp(0.0, 255.0) as u8,
+            (f32::from(base_w[1]) * 0.28 + tex_w[1] * 0.72 + (weather - 0.5) * 10.0 + glint).clamp(0.0, 255.0) as u8,
+            (f32::from(base_w[2]) * 0.28 + tex_w[2] * 0.72 + (weather - 0.5) * 10.0 + glint).clamp(0.0, 255.0) as u8,
         ];
-        mix(rippled, [222, 236, 232], breaker * ramp(wave, 0.25, 0.80) * 0.64)
+        mix(rippled, [232, 242, 238], breaker * ramp(wave, 0.25, 0.80) * 0.68)
     };
     let result = if shore <= -0.06 {
         water()

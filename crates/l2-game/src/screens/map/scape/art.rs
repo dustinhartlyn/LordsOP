@@ -5,6 +5,22 @@ use tiny_skia::{FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, R
 use crate::original::art_pack;
 use super::{hash, lerp, mix, noise, ramp, shade, Band, Parcel, Pigments, Point, Rgb, Setting, Site, Surface, Works};
 
+fn blend_rgb(base: Rgb, tex: [f32; 3], t: f32) -> Rgb {
+    [
+        (f32::from(base[0]) * (1.0 - t) + tex[0] * t).clamp(0.0, 255.0) as u8,
+        (f32::from(base[1]) * (1.0 - t) + tex[1] * t).clamp(0.0, 255.0) as u8,
+        (f32::from(base[2]) * (1.0 - t) + tex[2] * t).clamp(0.0, 255.0) as u8,
+    ]
+}
+
+fn tint_sample(tex: [f32; 3], tint: [f32; 3]) -> [f32; 3] {
+    [
+        (tex[0] * tint[0]).clamp(0.0, 255.0),
+        (tex[1] * tint[1]).clamp(0.0, 255.0),
+        (tex[2] * tint[2]).clamp(0.0, 255.0),
+    ]
+}
+
 fn add_detail(base: Rgb, delta: [f32; 3], strength: f32) -> Rgb {
     [
         (f32::from(base[0]) + delta[0] * strength).clamp(0.0, 255.0) as u8,
@@ -82,14 +98,21 @@ pub(super) fn terrain(
     let sod = noise(x * 1.91 + y * 0.42, y * 2.5 + reach, seed ^ 0xf91);
     let dry = ramp(landform * 0.58 + sod * 0.42, 0.48, 0.76) * (1.0 - tended * 0.43);
     let dark = ramp((1.0 - landform) * 0.59 + sod * 0.41, 0.45, 0.73);
-    let mut pigment = mix(mix(grass_mid, grass_dark, dark * 0.49), grass_dry, dry * 0.51);
+    let mut pigment = mix(mix(grass_mid, grass_dark, dark * 0.42), grass_dry, dry * 0.38);
     let grain = if near { noise(x * 7.8 - y * 2.15, y * 8.6 + sod, seed ^ 0x4d3) } else { sod };
+    // Full-RGB sunlit AoE2 meadow turf texture (crisp at both near & far zoom!)
+    let grass_tint = match season {
+        0 => [1.06, 1.08, 0.94],
+        1 => [1.14, 1.08, 0.88],
+        2 => [1.26, 1.02, 0.72],
+        _ => [0.92, 0.96, 0.96],
+    };
+    let grass_tex = tint_sample(art_pack::grass().sample_f32(x * 84.0, y * 84.0), grass_tint);
+    let grass_mix = (if near { 0.76 } else { 0.56 }) * (1.0 - rock);
+    pigment = blend_rgb(pigment, grass_tex, grass_mix);
     if near {
-        // Real painterly AoE2 meadow turf detail sampled in world space.
-        let grass_d = art_pack::grass().detail(x * 54.0, y * 54.0);
-        let meadow = ramp(grain * 0.54 + sod * 0.46, 0.32, 0.70) * (1.0 - rock);
-        pigment = mix(pigment, grass_dark, meadow * 0.28);
-        pigment = add_detail(pigment, grass_d, 0.92 * (1.0 - rock) * (1.0 - tended * 0.22));
+        let meadow = ramp(grain * 0.54 + sod * 0.46, 0.36, 0.74) * (1.0 - rock);
+        pigment = mix(pigment, grass_dark, meadow * 0.16);
     }
     if rock > 0.0 {
         let slab = noise(along * 2.67, across * 3.28 + bedding, seed ^ 0x7ef1);
@@ -195,40 +218,48 @@ fn grade_works(
         wander * ramp(0.5 - s.abs(), 0.016, 0.21));
     for (links, main) in [(Some(works.tracks).filter(|&bits| bits != 0), false), (works.road, true)] {
         let Some(links) = links else { continue };
-        let flex = if main { 1.0 } else { 0.38 };
+        let flex = if main { 1.0 } else { 0.45 };
         let (distance, transverse) =
             lane_distance(links, (s, t), (t + bend.1 * flex, s - bend.0 * flex));
-        let width = (if main { 0.100 } else { 0.050 }) + (sod - 0.5) * 0.041 + (grain - 0.5) * 0.017;
-        let reach = width + if main { 0.286 } else { 0.186 };
+        let width = (if main { 0.088 } else { 0.026 }) + (sod - 0.5) * 0.022 + (grain - 0.5) * 0.010;
+        let reach = width + if main { 0.22 } else { 0.10 };
         if distance >= reach {
             continue;
         }
         let rise = ramp(surface.elevation - grade, 0.060, 0.50);
-        let outer = width + if main { 0.068 + rise * 0.17 } else { 0.049 + rise * 0.089 };
-        let excavation = 1.0 - ramp(distance, width * 0.94, outer);
+        let outer = width + if main { 0.052 + rise * 0.14 } else { 0.026 + rise * 0.06 };
+        let excavation = 1.0 - ramp(distance, width * 0.92, outer);
         level(surface, grade, excavation);
-        surface.canopy *= ramp(distance, width + 0.025, outer + 0.048);
-        // Mineral soil in the cut follows the physical slope. Lowland lanes
-        // have only a soft verge; the same profile becomes a bench on rock.
-        let face = ramp(distance, width * 0.78, width + 0.044) * (1.0 - ramp(distance, outer - 0.061, outer));
-        let bank = shade(mix(ditch, stone, rise * 0.80), (grain - 0.5) * 39.0);
-        surface.pigment = mix(surface.pigment, bank, face * lerp(0.40, 0.97, rise));
+        surface.canopy *= ramp(distance, width + 0.020, outer + 0.040);
+        let face = ramp(distance, width * 0.76, width + 0.036) * (1.0 - ramp(distance, outer - 0.045, outer));
+        let bank = shade(mix(ditch, stone, rise * 0.80), (grain - 0.5) * 28.0);
+        surface.pigment = mix(surface.pigment, bank, face * lerp(0.24, 0.78, rise));
         if season == 3 {
-            let drift = ramp(distance, width + 0.017, width + 0.068)
-                * (1.0 - ramp(distance, width + 0.074, width + 0.136));
+            let drift = ramp(distance, width + 0.017, width + 0.060)
+                * (1.0 - ramp(distance, width + 0.065, width + 0.115));
             let deposit = ramp(sod * 0.72 + grain * 0.28 + transverse * 0.32, 0.37, 0.70);
             surface.pigment = mix(surface.pigment, shade(SNOW, -13.0 + grain * 12.0), drift * deposit * (1.0 - rise * 0.59));
         }
-        let tread = 1.0 - ramp(distance, width * 0.64, width + 0.026);
-        let rut = (1.0 - ramp((transverse.abs() - width * 0.50).abs(), 0.010, 0.028))
+        let tread = (1.0 - ramp(distance, width * 0.58, width + 0.024)) * if main { 0.94 } else { 0.54 };
+        let rut = (1.0 - ramp((transverse.abs() - width * 0.50).abs(), 0.010, 0.026))
             * ramp(sod, 0.34, 0.69);
-        let earth_d = art_pack::earth().detail((u - v) * 62.0, (u + v) * 62.0);
-        let ballast = add_detail(
-            shade(mix(loam, gravel, 0.22 + sod * 0.45), (grain - 0.5) * 12.0 - rut * 18.0),
-            earth_d,
-            0.78,
-        );
-        surface.pigment = mix(surface.pigment, ballast, tread);
+        let (rx, ry) = ((u - v) * 92.0, (u + v) * 92.0);
+        let road_rgb = if main {
+            // Medieval cobblestone & packed-earth king's road
+            let cob = art_pack::cobble().sample_f32(rx, ry);
+            let dirt = art_pack::earth().sample_f32(rx * 0.85, ry * 0.85);
+            let mix_c = [
+                cob[0] * 0.65 + dirt[0] * 0.35 - rut * 14.0,
+                cob[1] * 0.65 + dirt[1] * 0.35 - rut * 12.0,
+                cob[2] * 0.65 + dirt[2] * 0.35 - rut * 10.0,
+            ];
+            blend_rgb(loam, mix_c, 0.88)
+        } else {
+            // Soft organic country footpath
+            let dirt = art_pack::earth().sample_f32(rx * 0.8, ry * 0.8);
+            blend_rgb(loam, dirt, 0.82)
+        };
+        surface.pigment = mix(surface.pigment, road_rgb, tread);
     }
 }
 
@@ -385,15 +416,29 @@ pub(super) fn field(
     let cover = if pasture || fallow { ramp(quality, 0.21, 0.78) }
         else { ridge * lerp(0.63, 1.0, quality) };
     let wear = if pasture || fallow { 0.0 } else { ramp(row, 0.53, 0.83) * (1.0 - ramp(row, 0.91, 1.0)) };
-    let mut bed = shade(mix(soil, leaf, cover), (quality - 0.5) * 14.0 + variation - wear * 11.0);
-    if near && !winter {
-        let (tx, ty) = ((u - v) * 60.0, (u + v) * 60.0);
+    let mut bed = shade(mix(soil, leaf, cover), (quality - 0.5) * 10.0 + variation - wear * 6.0);
+    if !winter {
+        let (tx, ty) = ((u - v) * 88.0, (u + v) * 88.0);
+        let k = if near { 0.82 } else { 0.60 };
         if pasture {
-            bed = add_detail(bed, art_pack::grass().detail(tx, ty), 0.78);
+            let g = tint_sample(art_pack::grass().sample_f32(tx, ty), [1.08, 1.14, 0.94]);
+            bed = blend_rgb(bed, g, k);
         } else if parcel.state == 1 {
-            bed = add_detail(bed, art_pack::earth().detail(tx, ty), 0.65);
+            // Freshly plowed warm soil with subtle natural furrow shading (not harsh zebra stripes)
+            let e = art_pack::earth().sample_f32(tx, ty);
+            let furrow = (ridge - 0.5) * 18.0;
+            let e_lit = [e[0] + furrow, e[1] + furrow * 0.85, e[2] + furrow * 0.65];
+            bed = blend_rgb(bed, e_lit, k);
         } else if !fallow {
-            bed = add_detail(bed, art_pack::wheat().detail(tx, ty), 0.72);
+            // Sunlit golden AoE2 wheat field!
+            let w = art_pack::wheat().sample_f32(tx * 1.15, ty * 1.15);
+            let ripeness = (f32::from(campaign::field_variant(parcel.state)) / 3.0).clamp(0.0, 1.0);
+            let w_tint = [
+                0.88 + ripeness * 0.20,
+                0.96 + ripeness * 0.06,
+                0.76 + ripeness * 0.14,
+            ];
+            bed = blend_rgb(bed, tint_sample(w, w_tint), k);
         }
     }
     let exposure = if fallow { 0.30 } else if winter { 0.46 + damp * 0.45 } else { 0.97 };
@@ -581,14 +626,14 @@ impl<'a> Painter<'a> {
         let atlas = art_pack::prop_buildings();
         let px = self.transform.sx * x + self.transform.tx;
         let py = self.transform.sy * y + self.transform.ty;
-        let dest_w = (w_logical * self.transform.sx).max(8.0);
-        let dest_h = dest_w * (atlas.height as f32 / 128.0);
+        let dest_w = (w_logical * self.transform.sx).max(10.0);
+        let dest_h = dest_w * (atlas.height as f32 / 160.0);
         let snow = if self.season == 3 { 0.72 } else { 0.0 };
         art_pack::stamp_atlas_cell(
             self.image,
             atlas,
-            slot * 128,
-            128,
+            slot * 160,
+            160,
             px,
             py,
             dest_w,
@@ -634,45 +679,45 @@ impl<'a> Painter<'a> {
     }
 
     pub(super) fn town(&mut self, part: usize, tier: u8, seed: u32) {
-        let offset = ((seed >> 11 & 7) as f32 - 3.5) * 0.40;
+        let offset = ((seed >> 11 & 7) as f32 - 3.5) * 0.45;
         let flip = (seed & 1) != 0;
         if part == 0 {
-            self.apron((3.5, 6.2), 11.0 + f32::from(tier) * 0.9, (0.0, 0.2));
-            self.cast_shadow((3.5, 7.5), 11.5, 11.0 + f32::from(tier) * 2.0);
-            // Half-timbered red-roof AoE2 town manor hall
-            self.stamp_building(0, (3.2, 10.5), 25.0 + f32::from(tier) * 3.0, false);
+            self.apron((3.5, 6.2), 13.5 + f32::from(tier) * 1.1, (0.0, 0.2));
+            self.cast_shadow((3.5, 8.2), 15.0, 14.0 + f32::from(tier) * 2.5);
+            // Commanding half-timbered AoE2 Tudor town manor hall
+            self.stamp_building(0, (3.2, 12.8), 35.0 + f32::from(tier) * 4.0, false);
             if tier >= 1 {
-                self.cast_shadow((-11.5, 7.2), 6.2, 5.5);
-                self.stamp_building(1, (-11.2, 9.6), 14.5, flip);
+                self.cast_shadow((-12.5, 8.2), 8.2, 7.0);
+                self.stamp_building(1, (-12.2, 11.4), 21.5, flip);
             }
             return;
         }
         let (back, front) = match part {
-            1 => ((-11.5 + offset, 1.6), (3.0, 7.4)),
-            2 => ((-7.2, 0.8), (10.5 + offset, 5.2)),
-            _ => ((-9.5 + offset, 1.2), (8.2, 8.2)),
+            1 => ((-11.5 + offset, 1.4), (3.5, 7.6)),
+            2 => ((-7.2, 0.6), (11.2 + offset, 5.4)),
+            _ => ((-9.8 + offset, 1.0), (8.6, 8.4)),
         };
-        self.apron(back, 5.8, (0.0, 1.8));
-        self.apron(front, 7.2, (0.0, 1.8));
+        self.apron(back, 7.2, (0.0, 1.8));
+        self.apron(front, 8.8, (0.0, 1.8));
         let (back_slot, front_slot) = match part {
-            1 => (4, 1), // Timber barn + thatched cottage A
-            2 => (1, 3), // Thatched cottage A + red-roof house
-            _ => (2, 1), // Thatched cottage B + thatched cottage A
+            1 => (4, 1), // Timber barn + thatched farmhouse
+            2 => (1, 3), // Thatched farmhouse + guildhouse manor
+            _ => (2, 1), // Fortified longhouse + thatched farmhouse
         };
-        self.cast_shadow(back, 6.4, 6.0);
-        self.stamp_building(back_slot, (back.0, back.1 + 3.2), 15.5, flip);
-        self.cast_shadow(front, 7.4, 6.8);
-        self.stamp_building(front_slot, (front.0, front.1 + 3.6), 17.8, !flip);
+        self.cast_shadow(back, 8.4, 7.5);
+        self.stamp_building(back_slot, (back.0, back.1 + 4.4), 22.5, flip);
+        self.cast_shadow(front, 9.6, 8.6);
+        self.stamp_building(front_slot, (front.0, front.1 + 4.8), 25.5, !flip);
         if tier > 0 {
-            self.cast_shadow((-2.5, 10.4), 5.6, 5.0);
-            self.stamp_building(2, (-2.5, 12.6), 14.2, flip);
+            self.cast_shadow((-2.5, 11.4), 7.2, 6.5);
+            self.stamp_building(2, (-2.5, 14.4), 21.0, flip);
         } else if part == 3 {
             let (x, y) = (-4.9, 6.8);
-            self.cast_shadow((x, y + 0.26), 2.4, 2.9);
-            self.mark((x, y), 2.9, 1.60, SHADE, 255);
-            self.mark((x, y - 0.81), 2.7, 1.42, MASON, 255);
-            self.mark((x + 0.16, y - 0.69), 1.68, 0.89, [43, 76, 77], 255);
-            self.line((x - 2.1, y - 1.32), (x - 0.69, y - 1.74), 0.48, CREAM, 224);
+            self.cast_shadow((x, y + 0.26), 2.8, 3.2);
+            self.mark((x, y), 3.3, 1.8, SHADE, 255);
+            self.mark((x, y - 0.9), 3.0, 1.6, MASON, 255);
+            self.mark((x + 0.16, y - 0.78), 1.9, 1.0, [43, 76, 77], 255);
+            self.line((x - 2.3, y - 1.45), (x - 0.75, y - 1.9), 0.55, CREAM, 224);
         }
     }
 
@@ -953,33 +998,37 @@ impl<'a> Painter<'a> {
                 ((x - 11.0 + t * 2.0, y - t * 0.73), (x + 7.0 + t * 2.0, y + 1.8 - t * 0.73))
             }), 0.48, shade(paving, 11.0), 137);
         }
-        if built {
-            // Grounded stone apron + pre-rendered AoE2/EE fortress matching castle rank!
-            self.cast_shadow((x + 2.0, y + 6.0), 26.0 + rank * 1.4, 24.0 + rank * 1.6);
+        if built || !scaffold {
+            // Grounded stone apron + crisp pre-rendered AoE2/EE fortress matching all 5 castle ranks!
+            self.cast_shadow((x + 2.0, y + 7.0), 30.0 + rank * 2.0, 26.0 + rank * 1.8);
             let px = self.transform.sx * x + self.transform.tx;
-            let py = self.transform.sy * (y + 16.5) + self.transform.ty;
-            let tint = self.season_tint();
-            let snow = if self.season == 3 { 0.72 } else { 0.0 };
-            if rank < 1.0 {
-                // Wooden Motte-and-Bailey: timber watchtower + longhouse keep
-                let parts = art_pack::prop_siege_parts();
-                let w_hall = 34.0 * self.transform.sx;
-                let h_hall = w_hall * (parts.height as f32 / 128.0);
-                art_pack::stamp_atlas_cell(self.image, parts, 3 * 128, 128, px + 4.0 * self.transform.sx, py - 2.0 * self.transform.sy, w_hall, h_hall, tint, snow, false);
-                let w_tow = 24.0 * self.transform.sx;
-                let h_tow = w_tow * (parts.height as f32 / 128.0);
-                art_pack::stamp_atlas_cell(self.image, parts, 2 * 128, 128, px - 12.0 * self.transform.sx, py + 1.0 * self.transform.sy, w_tow, h_tow, tint, snow, false);
-            } else {
-                let sprite = if rank >= 3.0 {
-                    art_pack::prop_castle_royal()
-                } else {
-                    art_pack::prop_castle_keep()
-                };
-                let scale_f = 0.94 + rank * 0.045;
-                let dest_w = 64.0 * scale_f * self.transform.sx;
-                let dest_h = dest_w * (sprite.height as f32 / sprite.width as f32);
-                art_pack::stamp_sprite(self.image, sprite, px, py, dest_w, dest_h, tint, snow, false);
+            let py = self.transform.sy * (y + 18.5) + self.transform.ty;
+            let mut tint = self.season_tint();
+            if !built {
+                // Damaged / partial state: weathered stone tone
+                tint = [tint[0] * 0.82, tint[1] * 0.78, tint[2] * 0.74];
             }
+            let snow = if self.season == 3 { 0.72 } else { 0.0 };
+            let castles = art_pack::prop_castles();
+            // Map rank 0..=4 cleanly across our 4 distinct fortress tiers:
+            // 0: Wooden Palisade, 1: Motte & Bailey, 2: Stone Keep & Walls, 3..=4: Royal Concentric Castle
+            let slot = (rank as usize).min(3);
+            let scale_f = if built { 1.0 + rank * 0.055 } else { 0.84 + rank * 0.04 };
+            let dest_w = 78.0 * scale_f * self.transform.sx;
+            let dest_h = dest_w;
+            art_pack::stamp_atlas_cell(
+                self.image,
+                castles,
+                slot * 256,
+                256,
+                px,
+                py,
+                dest_w,
+                dest_h,
+                tint,
+                snow,
+                false,
+            );
             return;
         }
         let buff = shade(MASON, 16.0);
@@ -1098,28 +1147,30 @@ impl<'a> Painter<'a> {
         }
         match site {
             Site::Quarry => {
-                // Pre-rendered AoE2 terraced limestone quarry pit & wooden crane
-                self.stamp_building(5, (0.0, 12.2), 38.0, false);
+                // Crisp AoE2 limestone quarry blocks & wooden crane
+                self.cast_shadow((0.0, 8.0), 18.0, 12.0);
+                self.stamp_building(5, (0.0, 14.2), 46.0, false);
             }
             Site::Forge => {
-                // Pre-rendered AoE2 red-roof stone smithy & forge workshop
-                self.apron((-1.0, 5.0), 9.5, (0.0, 1.5));
-                self.cast_shadow((-1.0, 5.5), 9.5, 9.0);
-                self.stamp_building(3, (-0.5, 10.6), 25.0, false);
+                // Crisp AoE2 Tudor guildhouse & blacksmith forge
+                self.apron((-1.0, 6.0), 11.5, (0.0, 1.5));
+                self.cast_shadow((-1.0, 6.8), 13.0, 11.0);
+                self.stamp_building(3, (-0.5, 13.0), 34.0, false);
                 if working {
-                    self.mark((-5.2, 2.2), 1.6, 1.4, [238, 134, 52], 210);
+                    self.mark((-5.2, 2.2), 1.8, 1.5, [238, 134, 52], 220);
                 }
             }
             Site::Logging => {
-                // Flanking AoE2 trees + pre-rendered lumber cabin & stacked timber
-                self.tree((-15.0, -1.5), 11.5, -0.5);
-                self.tree((13.5, -3.5), 13.0, 0.6);
-                self.cast_shadow((0.0, 6.5), 11.5, 6.8);
-                self.stamp_building(6, (0.0, 12.2), 35.0, false);
+                // Flanking AoE2 trees + timber sawmill shed & stacked logs
+                self.tree((-16.5, -1.5), 13.0, -0.5);
+                self.tree((15.0, -3.5), 14.5, 0.6);
+                self.cast_shadow((0.0, 7.5), 15.0, 9.0);
+                self.stamp_building(6, (0.0, 14.2), 44.0, false);
             }
             Site::Mine => {
-                // Pre-rendered dark iron mine excavation & timber frame
-                self.stamp_building(7, (0.0, 12.2), 38.0, false);
+                // Crisp AoE2 timbered iron mine shaft, glowing furnace & ore cart
+                self.cast_shadow((0.0, 8.0), 18.0, 12.0);
+                self.stamp_building(7, (0.0, 14.2), 48.0, false);
                 if !working {
                     self.cart((1.5, 4.5), SHADE);
                 }

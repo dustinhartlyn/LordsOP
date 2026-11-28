@@ -276,7 +276,9 @@ impl Screen for InfoScreen {
         pen.ok_button(canvas, OK.x, OK.y, 0);
 
         let icon = |frame: usize, canvas: &mut Canvas| {
-            if let Some(f) = a.sheet(ICON_SHEET).and_then(|s| s.frame(frame)) {
+            if a.original && canvas.has_detail() {
+                crate::original::ui_chrome::info_medallion(canvas, frame, ICON_AT.0, l.y(ICON_AT.1));
+            } else if let Some(f) = a.sheet(ICON_SHEET).and_then(|s| s.frame(frame)) {
                 canvas.blit(&f, ICON_AT.0, l.y(ICON_AT.1));
             }
         };
@@ -457,7 +459,9 @@ impl Screen for InfoScreen {
                     // **plus the row**, which the `- l.row * 16` here cancelled.
                     let first = if u.garrison_county == 0 { icon::MOVE } else { icon::SORTIE };
                     for (i, &frame) in [first, icon::DISBAND, icon::SPLIT].iter().enumerate() {
-                        if let Some(f) = a.sheet(ICON_SHEET).and_then(|s| s.frame(frame)) {
+                        if a.original && canvas.has_detail() {
+                            crate::original::ui_chrome::info_medallion(canvas, frame, BUTTON_X[i], l.y(BUTTON_DY));
+                        } else if let Some(f) = a.sheet(ICON_SHEET).and_then(|s| s.frame(frame)) {
                             canvas.blit(&f, BUTTON_X[i], l.y(BUTTON_DY));
                         }
                     }
@@ -572,7 +576,9 @@ impl Screen for InfoScreen {
                             0x13 => icon::BRUSH_PASTURE,
                             _ => icon::BRUSH_RECLAIM,
                         };
-                        if let Some(f) = a.sheet(ICON_SHEET).and_then(|s| s.frame(frame)) {
+                        if a.original && canvas.has_detail() {
+                            crate::original::ui_chrome::info_medallion(canvas, frame, bx, BRUSH_ROW_Y);
+                        } else if let Some(f) = a.sheet(ICON_SHEET).and_then(|s| s.frame(frame)) {
                             canvas.blit(&f, bx, BRUSH_ROW_Y);
                         }
                     }

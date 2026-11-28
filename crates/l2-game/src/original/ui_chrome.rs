@@ -351,3 +351,455 @@ pub(crate) fn mini_shield(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32, i
     }
     canvas.blit_detail(pix.data(), pw, x, y, Clip::new(x, y, x + w, y + h));
 }
+
+/// Stamp one of the 12 gilded medieval emblem icons from `ui-icons.qoi` (`0..12`):
+/// 0=wheat, 1=cattle, 2=timber, 3=stone, 4=iron, 5=anvil/forge, 6=gold crowns,
+/// 7=swords/shield, 8=castle, 9=peasant, 10=helmet/crossbow, 11=bread/cheese.
+pub(crate) fn icon_badge(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32, idx: usize) {
+    if !canvas.has_detail() || w <= 0 || h <= 0 {
+        return;
+    }
+    let icons = art_pack::ui_icons();
+    let slot = idx % 12;
+    art_pack::blit_region_to_canvas(canvas, icons, slot * 84, 0, 84, 84, x, y, w, h, true);
+}
+
+/// Crisp 3x beveled medieval inset well or raised button recess (does not touch indexed pixels).
+pub(crate) fn inset_well(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32, raised: bool) {
+    if !canvas.has_detail() || w < 2 || h < 2 {
+        return;
+    }
+    if raised {
+        rule(canvas, x, y, w, 1, [224, 184, 106, 235]);
+        rule(canvas, x, y, 1, h, [210, 170, 96, 225]);
+        rule(canvas, x, y + h - 1, w, 1, [26, 16, 10, 240]);
+        rule(canvas, x + w - 1, y, 1, h, [26, 16, 10, 240]);
+    } else {
+        // Subtle darkened recess + bevelled warm rim
+        rule(canvas, x, y, w, h, [18, 12, 8, 72]);
+        rule(canvas, x, y, w, 1, [24, 16, 10, 235]);
+        rule(canvas, x, y, 1, h, [24, 16, 10, 235]);
+        rule(canvas, x, y + h - 1, w, 1, [196, 158, 92, 185]);
+        rule(canvas, x + w - 1, y, 1, h, [196, 158, 92, 185]);
+    }
+}
+
+/// Crisp 3x gilded burnished bronze/gold medieval OK seal with checkmark.
+pub(crate) fn ok_seal(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
+    if !canvas.has_detail() || w < 6 || h < 6 {
+        return;
+    }
+    panel(canvas, x, y, w, h, Surface::Gold, Border::Bevel);
+    let cx = x + w / 2;
+    let cy = y + h / 2;
+    icon_lines(canvas, cx, cy, &[(-5, 0, -1, 4), (-1, 4, 6, -4)], [32, 20, 10]);
+}
+
+/// True-color 3x replacement for `System.pl8` / `System2.pl8` buttons, arrows, ticks, and slider parts.
+pub(crate) fn system_widget(canvas: &mut Canvas, frame: usize, x: i32, y: i32) -> bool {
+    use l2_view::chrome::system;
+    if !canvas.has_detail() {
+        return false;
+    }
+    match frame {
+        system::OK | system::OK_ALT => {
+            ok_seal(canvas, x, y, 24, 24);
+            true
+        }
+        system::ARROW_UP | 22 => {
+            let pressed = frame == 22;
+            panel(canvas, x, y, 24, 24, if pressed { Surface::DarkOak } else { Surface::Bronze }, Border::Gold);
+            icon_lines(canvas, x + 12, y + 12, &[(-5, 3, 0, -4), (0, -4, 5, 3)], [252, 236, 192]);
+            true
+        }
+        system::ARROW_DOWN | 24 => {
+            let pressed = frame == 24;
+            panel(canvas, x, y, 24, 24, if pressed { Surface::DarkOak } else { Surface::Bronze }, Border::Gold);
+            icon_lines(canvas, x + 12, y + 12, &[(-5, -3, 0, 4), (0, 4, 5, -3)], [252, 236, 192]);
+            true
+        }
+        25 | 26 | 29 | 30 => {
+            // Confirm / thumbs-up / checkbox tick (unpressed / pressed)
+            let pressed = matches!(frame, 26 | 30);
+            panel(canvas, x, y, 24, 24, if pressed { Surface::Gold } else { Surface::Bronze }, Border::Gold);
+            icon_lines(canvas, x + 12, y + 12, &[(-5, 0, -1, 4), (-1, 4, 6, -4)], [252, 240, 200]);
+            true
+        }
+        27 | 28 | 31 | 32 => {
+            // Cancel / thumbs-down / cross button (unpressed / pressed)
+            let pressed = matches!(frame, 28 | 32);
+            panel(canvas, x, y, 24, 24, if pressed { Surface::DarkOak } else { Surface::Bronze }, Border::Gold);
+            icon_lines(canvas, x + 12, y + 12, &[(-4, -4, 4, 4), (4, -4, -4, 4)], [244, 152, 128]);
+            true
+        }
+        system::SLIDER_CAP_LEFT => {
+            panel(canvas, x, y, 24, 24, Surface::Bronze, Border::Gold);
+            icon_lines(canvas, x + 12, y + 12, &[(3, -5, -4, 0), (-4, 0, 3, 5)], [252, 236, 192]);
+            true
+        }
+        system::SLIDER_CAP_RIGHT => {
+            panel(canvas, x, y, 24, 24, Surface::Bronze, Border::Gold);
+            icon_lines(canvas, x + 12, y + 12, &[(-3, -5, 4, 0), (4, 0, -3, 5)], [252, 236, 192]);
+            true
+        }
+        system::SLIDER_KNOB => {
+            panel(canvas, x + 1, y + 4, 14, 24, Surface::Gold, Border::Bevel);
+            rule(canvas, x + 7, y + 8, 2, 16, [52, 34, 16, 200]);
+            true
+        }
+        35 | 36 => {
+            // Small scroll up arrow
+            panel(canvas, x, y, 20, 20, Surface::Bronze, Border::Bevel);
+            icon_lines(canvas, x + 10, y + 10, &[(-4, 2, 0, -3), (0, -3, 4, 2)], [252, 236, 192]);
+            true
+        }
+        37 | 38 => {
+            // Small scroll down arrow
+            panel(canvas, x, y, 20, 20, Surface::Bronze, Border::Bevel);
+            icon_lines(canvas, x + 10, y + 10, &[(-4, -2, 0, 3), (0, 3, 4, -2)], [252, 236, 192]);
+            true
+        }
+        _ => {
+            // Clean bronze & gold button plate for any remaining system widget frame
+            panel(canvas, x, y, 24, 24, Surface::Bronze, Border::Gold);
+            icon_lines(canvas, x + 12, y + 12, &[(-3, 0, 3, 0), (0, -3, 0, 3)], [244, 224, 174]);
+            true
+        }
+    }
+}
+
+/// True-color 3x replacement for `Misc_cty.pl8` resource, troop, realm-shield, and county vignette icons.
+pub(crate) fn misc_widget(canvas: &mut Canvas, frame: usize, x: i32, y: i32) -> bool {
+    if !canvas.has_detail() {
+        return false;
+    }
+    match frame {
+        // Compact inline happiness emblem (FRAME_FACE = 0x17) & fed mark (FRAME_FED_MARK = 0x18)
+        0x17 => { icon_badge(canvas, x, y, 14, 14, 9); true }
+        0x18 => { icon_badge(canvas, x, y, 14, 14, 11); true }
+        // Realm shields (0x55..=0x5A)
+        0x55..=0x5A => {
+            let shield_idx = frame.saturating_sub(0x55);
+            mini_shield(canvas, x, y, 24, 26, shield_idx);
+            true
+        }
+        // Grain (0x21)
+        0x21 => { icon_badge(canvas, x, y, 26, 26, 0); true }
+        // Cattle / Herd (0x26)
+        0x26 => { icon_badge(canvas, x, y, 26, 26, 1); true }
+        // Dairy / Third food / Fed mark (0x22..=0x25, 0x27..=0x2B)
+        0x22..=0x25 | 0x27..=0x2B => { icon_badge(canvas, x, y, 24, 24, 11); true }
+        // Iron (0x2C)
+        0x2C => { icon_badge(canvas, x, y, 24, 24, 4); true }
+        // Stone (0x2D)
+        0x2D => { icon_badge(canvas, x, y, 24, 24, 3); true }
+        // Wood / Timber (0x2E)
+        0x2E => { icon_badge(canvas, x, y, 24, 24, 2); true }
+        // Seven troop-type icons (0x2F..=0x35)
+        0x2F..=0x35 => {
+            let badge = match frame - 0x2F {
+                0 => 9,  // Peasants
+                1 | 5 => 10, // Bowmen / Crossbowmen
+                _ => 7,  // Melee / Knights
+            };
+            icon_badge(canvas, x, y, 22, 22, badge);
+            true
+        }
+        // Happiness face (0x3D..=0x3E)
+        0x3D | 0x3E => { icon_badge(canvas, x, y, 22, 22, 9); true }
+        // Tax vignette (0x3F..=0x41)
+        0x3F..=0x41 => { icon_badge(canvas, x, y, 42, 42, 6); true }
+        _ => {
+            // Map remaining county misc icons cleanly to gilded medallions
+            icon_badge(canvas, x, y, 24, 24, frame % 12);
+            true
+        }
+    }
+}
+
+/// True-color 3x replacement for `Icon_tmp.pl8` medallions on InfoScreen & Battle Prompt/Result.
+pub(crate) fn info_medallion(canvas: &mut Canvas, frame: usize, x: i32, y: i32) {
+    if !canvas.has_detail() {
+        return;
+    }
+    // Shields (battle prompt/result uses Icon_tmp frames 0x2E..=0x34)
+    if (0x2E..=0x35).contains(&frame) {
+        mini_shield(canvas, x, y, 42, 46, frame - 0x2E);
+        return;
+    }
+    let idx = match frame {
+        // Farmland / Wheat / Grain brush
+        0x01..=0x0E => 0,
+        // Blacksmith / Forge
+        0x12 => 5,
+        // Pasture / Cattle
+        0x0F..=0x11 | 0x13..=0x16 => 1,
+        // Scrubland / Village / Ruined village
+        0x17 | 0x1B => 9,
+        // Road / Sea
+        0x18 | 0x1D => 6,
+        // Mountain / Stone quarry
+        0x19 | 0x1F | 0x20 => 3,
+        // Woodland / Logging
+        0x1A => 2,
+        // Castle / Siege
+        0x1C | 0x2D => 8,
+        // Iron mine
+        0x1E => 4,
+        // Merchant / Transport
+        0x23 | 0x24 => 6,
+        // Peasants
+        0x25 => 9,
+        // Armies / Battle / Unit actions
+        0x26..=0x2C => 7,
+        _ => frame % 12,
+    };
+    let size = if (0x28..=0x2B).contains(&frame) { 36 } else { 48 };
+    icon_badge(canvas, x, y, size, size, idx);
+}
+
+/// Render a high-res 3x AoE2 castle portrait (clean sunlit sky + emerald hill backdrop!) for Castle Architect screen.
+pub(crate) fn castle_portrait(canvas: &mut Canvas, level: usize, x: i32, y: i32, w: i32, h: i32) {
+    if !canvas.has_detail() || w <= 4 || h <= 4 {
+        return;
+    }
+    let pw = (w as usize) * SCALE;
+    let ph = (h as usize) * SCALE;
+    let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
+    let grass = art_pack::grass();
+    let data = pix.data_mut();
+    for py in 0..ph {
+        let vy = py as f32 / ph.max(1) as f32;
+        let row = py * pw;
+        for px in 0..pw {
+            let vx = px as f32 / pw.max(1) as f32;
+            let hill = 0.56 - 0.06 * ((vx - 0.5) * std::f32::consts::PI).cos();
+            let [r, g, b] = if vy < hill {
+                // Warm sunlit dawn sky gradient (deep cerulean -> soft golden horizon)
+                let t = (vy / hill).clamp(0.0, 1.0);
+                let s = t * t;
+                [
+                    (58.0 + 184.0 * s) as u8,
+                    (96.0 + 118.0 * s) as u8,
+                    (148.0 + 12.0 * t - 26.0 * s) as u8,
+                ]
+            } else {
+                // Lush sunlit AoE2 emerald meadow hill
+                let g_tex = grass.sample_u8(px as i32, py as i32);
+                let depth = ((vy - hill) / (1.0 - hill).max(0.01)).clamp(0.0, 1.0);
+                let shade = 1.08 - depth * 0.24;
+                [
+                    (f32::from(g_tex[0]) * shade * 1.05).clamp(0.0, 255.0) as u8,
+                    (f32::from(g_tex[1]) * shade * 1.08).clamp(0.0, 255.0) as u8,
+                    (f32::from(g_tex[2]) * shade * 0.92).clamp(0.0, 255.0) as u8,
+                ]
+            };
+            let di = (row + px) * 4;
+            data[di..di + 4].copy_from_slice(&[r, g, b, 255]);
+        }
+    }
+    canvas.blit_detail_opaque(pix.data(), pw, x, y, Clip::new(x, y, x + w, y + h));
+    let castles = art_pack::prop_castles();
+    let slot = match level {
+        0 => 0,
+        1 => 1,
+        2 | 3 => 2,
+        _ => 3,
+    };
+    let side = (w.min(h) - 10).max(32);
+    let cx = x + (w - side) / 2;
+    let cy = y + (h - side) / 2 + 4;
+    art_pack::blit_region_to_canvas(canvas, castles, slot * 256, 0, 256, 256, cx, cy, side, side, false);
+    frame(canvas, x, y, w, h, true);
+}
+
+/// Render one of the 4 painted AoE2 event illustrations from `events-quad.qoi` in `MovieScreen`.
+pub(crate) fn draw_event_tableau(
+    canvas: &mut Canvas,
+    film: crate::movie::Film,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> bool {
+    if !canvas.has_detail() || w <= 4 || h <= 4 {
+        return false;
+    }
+    let (sx, sy) = match film {
+        crate::movie::Film::Castle(_) => (0, 0),
+        crate::movie::Film::Capture { .. } => (480, 0),
+        crate::movie::Film::Ending { .. } => (0, 360),
+        crate::movie::Film::Battle { .. } => (480, 360),
+        _ => return false,
+    };
+    let ev = art_pack::events_quad();
+    art_pack::blit_region_to_canvas(canvas, ev, sx, sy, 480, 360, x, y, w, h, true);
+    frame(canvas, x, y, w, h, true);
+    true
+}
+
+/// Replace ALL full-screen management & setup `.pl8` backdrops with crisp 3x painted AoE2/EE rooms
+/// plus warm riveted-gold & dark-oak architectural frames matching every interactive hotspot!
+pub(crate) fn room_backdrop(canvas: &mut Canvas, name: &str) -> bool {
+    if !canvas.has_detail() {
+        return false;
+    }
+    match name.to_ascii_lowercase().as_str() {
+        "gateway.pl8" => {
+            super::gateway_detail::draw_gateway(canvas);
+            true
+        }
+        "custom.pl8" => {
+            let hall = art_pack::room_hall();
+            art_pack::blit_region_to_canvas(canvas, hall, 0, 0, hall.width, hall.height, 0, 0, 640, 480, true);
+            rule(canvas, 0, 0, 640, 480, [16, 11, 7, 115]);
+            // Left lord roster column, top map selector & preview box, bottom custom options box
+            panel(canvas, 5, 2, 145, 475, Surface::DarkOak, Border::RivetedGold);
+            panel(canvas, 152, 8, 336, 224, Surface::Stone, Border::RivetedGold);
+            panel(canvas, 492, 8, 142, 224, Surface::DarkOak, Border::Gold);
+            panel(canvas, 152, 236, 484, 238, Surface::DarkOak, Border::RivetedGold);
+            for (x, _) in crate::screens::setup::CUSTOM_BUTTONS {
+                panel(canvas, x, 194, 76, 24, Surface::Bronze, Border::Gold);
+            }
+            true
+        }
+        "skirmish.pl8" | "skircust.pl8" => {
+            let custom = name.eq_ignore_ascii_case("skircust.pl8");
+            // Dramatic sunlit medieval battlefield painting behind muster UI
+            let ev = art_pack::events_quad();
+            art_pack::blit_region_to_canvas(canvas, ev, 480, 360, 480, 360, 0, 0, 640, 480, true);
+            rule(canvas, 0, 0, 640, 480, [16, 12, 8, 96]);
+            if custom {
+                panel(canvas, 13, 81, 205, 389, Surface::Stone, Border::RivetedGold);
+                panel(canvas, 222, 82, 211, 385, Surface::Stone, Border::RivetedGold);
+                for (row, icon_idx) in [9, 10, 7, 7, 7, 10, 8].into_iter().enumerate() {
+                    icon_badge(canvas, 20, 102 + row as i32 * 30, 24, 24, icon_idx);
+                }
+                for y in [150, 373] {
+                    panel(canvas, 280, y, 124, 26, Surface::Bronze, Border::Gold);
+                }
+                panel(canvas, 267, 423, 32, 32, Surface::Bronze, Border::Gold);
+            } else {
+                panel(canvas, 11, 80, 425, 389, Surface::Stone, Border::RivetedGold);
+                for x in [11, 278] {
+                    panel(canvas, x, 259, 158, 45, Surface::DarkOak, Border::Gold);
+                }
+                for (i, x) in [20, 275].into_iter().enumerate() {
+                    panel(canvas, x, 350, 160, 92, Surface::DarkOak, Border::Gold);
+                    mini_shield(canvas, x + 52, 358, 56, 62, if i == 0 { 0 } else { 4 });
+                }
+            }
+            // Right Battle Ledger column
+            panel(canvas, 444, 80, 194, 389, Surface::DarkOak, Border::RivetedGold);
+            panel(canvas, 463, 174, 167, 117, Surface::Stone, Border::Gold);
+            for (i, y) in [291, 322, 353, 384].into_iter().enumerate() {
+                panel(canvas, 463, y, 167, 30, Surface::Stone, Border::Bevel);
+                icon_badge(canvas, 466, y + 3, 24, 24, [8, 7, 10, 9][i]);
+            }
+            for x in [461, 519, 577] {
+                panel(canvas, x, 422, 56, 52, Surface::Bronze, Border::Gold);
+            }
+            true
+        }
+        "merchant.pl8" => {
+            use crate::screens::merchant::STALL;
+            let m = art_pack::room_merchant();
+            art_pack::blit_region_to_canvas(canvas, m, 0, 0, m.width, m.height, 0, 0, 640, 480, true);
+            rule(canvas, 0, 0, 640, 480, [18, 12, 8, 62]);
+            // Compact non-overlapping gilded commodity badges over the painted market stalls
+            for row in STALL.iter().filter(|row| row.x != 0 || row.y != 0) {
+                let icon_idx = match row.good {
+                    1 => 0,      // Grain
+                    2 | 3 => 1,  // Cattle / Sheep
+                    4 => 11,     // Ale / Food
+                    5 => 11,     // Cheese / Wool
+                    6 => 2,      // Wood
+                    7 => 3,      // Stone
+                    8 => 4,      // Iron
+                    9..=14 => 10, // Weapons / Armour
+                    _ => 6,
+                };
+                shadow(canvas, row.x + 36, row.y + 8, 48, 48);
+                icon_badge(canvas, row.x + 36, row.y + 8, 48, 48, icon_idx);
+            }
+            true
+        }
+        "armoury.pl8" => {
+            let arm = art_pack::room_armoury();
+            art_pack::blit_region_to_canvas(canvas, arm, 0, 0, arm.width, arm.height, 0, 0, 640, 480, true);
+            rule(canvas, 0, 0, 640, 480, [14, 10, 7, 48]);
+            panel(canvas, 4, 391, 632, 88, Surface::DarkOak, Border::RivetedGold);
+            for (x, y, w, h) in [(542, 396, 92, 28), (542, 425, 92, 25), (542, 450, 92, 29)] {
+                panel(canvas, x, y, w, h, Surface::Bronze, Border::Gold);
+            }
+            true
+        }
+        "cas_back.pl8" => {
+            use crate::screens::castle::{PICTURE, TYPE_BOUNDS};
+            let hall = art_pack::room_hall();
+            art_pack::blit_region_to_canvas(canvas, hall, 0, 0, hall.width, hall.height, 0, 0, 640, 480, true);
+            rule(canvas, 0, 0, 640, 480, [16, 11, 7, 118]);
+            // Right info card
+            panel(canvas, 489, 8, 150, 244, Surface::DarkOak, Border::RivetedGold);
+            // Main castle preview frame (default motte & bailey drawn here; screen overwrites for other levels)
+            castle_portrait(canvas, 1, PICTURE.x, PICTURE.y, PICTURE.w, PICTURE.h);
+            // Five clickable castle type thumbnail cards along the bottom
+            let castles = art_pack::prop_castles();
+            for (i, &(x, y, r, b)) in TYPE_BOUNDS.iter().enumerate() {
+                let (w, h) = (r - x + 1, b - y);
+                panel(canvas, x, y, w, h, Surface::Stone, Border::Gold);
+                let slot = match i { 0 => 0, 1 => 1, 2 | 3 => 2, _ => 3 };
+                let side = (w.min(h) - 20).max(28);
+                art_pack::blit_region_to_canvas(
+                    canvas,
+                    castles,
+                    slot * 256,
+                    0,
+                    256,
+                    256,
+                    x + (w - side) / 2,
+                    y + (h - side) / 2,
+                    side,
+                    side,
+                    false,
+                );
+            }
+            true
+        }
+        "score1.pl8" | "score2.pl8" => {
+            let hall = art_pack::room_hall();
+            art_pack::blit_region_to_canvas(canvas, hall, 0, 0, hall.width, hall.height, 0, 0, 640, 480, true);
+            rule(canvas, 0, 0, 640, 480, [16, 11, 7, 115]);
+            panel(canvas, 81, 45, 463, 375, Surface::DarkOak, Border::RivetedGold);
+            for y in [100, 260] {
+                panel(canvas, 99, y, 425, 139, Surface::Stone, Border::Gold);
+                for yy in [y + 74, y + 96, y + 116] {
+                    rule(canvas, 109, yy, 405, 1, [168, 136, 82, 120]);
+                }
+            }
+            true
+        }
+        "grtnoble.pl8" => {
+            use crate::screens::nobles::{COLUMN_X, TABS};
+            let hall = art_pack::room_hall();
+            art_pack::blit_region_to_canvas(canvas, hall, 0, 0, hall.width, hall.height, 0, 0, 640, 480, true);
+            rule(canvas, 0, 0, 640, 480, [16, 11, 7, 105]);
+            for x in COLUMN_X {
+                panel(canvas, x - 10, 26, 68, 328, Surface::DarkOak, Border::Gold);
+                rule(canvas, x + 4, 247, 52, 1, [204, 166, 94, 160]);
+            }
+            for (i, tab) in TABS.iter().enumerate() {
+                panel(canvas, tab.x, tab.y, tab.w, tab.h, Surface::Bronze, Border::Gold);
+                icon_badge(canvas, tab.x + 4, tab.y + 4, tab.w - 8, tab.h - 8, [0, 3, 4, 10, 7, 8, 6][i % 7]);
+            }
+            panel(canvas, 315, 431, 282, 42, Surface::DarkOak, Border::RivetedGold);
+            true
+        }
+        "smithy.pl8" => {
+            let arm = art_pack::room_armoury();
+            art_pack::blit_region_to_canvas(canvas, arm, 0, 0, arm.width, arm.height, 0, 24, 480, 360, true);
+            true
+        }
+        _ => false,
+    }
+}

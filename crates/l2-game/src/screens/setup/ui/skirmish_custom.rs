@@ -16,6 +16,10 @@ impl SetupScreen {
     /// is what `FUN_00498DCB` (`00490000.c:3999`) left in it.
     pub(crate) fn paint_skirmish_banner(&self, canvas: &mut Canvas, pen: &Pen) {
         let (x, y) = BANNER_AT[usize::from(self.skirmish.custom)];
+        if pen.assets.original && canvas.has_detail() {
+            crate::original::ui_chrome::icon_badge(canvas, x + 16, y + 6, 40, 40, 7);
+            return;
+        }
         if let Some(f) =
             pen.assets.sheet(BATTLE_SHEET).and_then(|s| s.frame(BANNER_FRAME_BASE + self.banner))
         {
@@ -127,6 +131,10 @@ impl SetupScreen {
         y: i32,
     ) {
         let Some(r) = ctx.game.kingdom.realms.get(realm) else { return };
+        if pen.assets.original && canvas.has_detail() {
+            crate::original::ui_chrome::mini_shield(canvas, x, y, 28, 30, (r.shield_index as usize).saturating_sub(1));
+            return;
+        }
         let frame = r.shield_index as usize + base;
         if let Some(f) = pen.assets.sheet(BATTLE_SHEET).and_then(|s| s.frame(frame)) {
             canvas.blit(&f, x, y);

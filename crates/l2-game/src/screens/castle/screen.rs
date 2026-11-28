@@ -235,13 +235,28 @@ impl Screen for CastleScreen {
 
         // `if (DAT_004D2DD0[sel] != 0) Blit_Raster(caspics[n - 1], 0x9E, 0x14, …)`
         // — and for the motte and bailey it is zero, so nothing is blitted.
-        if let Some(frame) = PICTURE_FRAME[level].checked_sub(1) {
+        if a.original && canvas.has_detail() {
+            crate::original::ui_chrome::castle_portrait(canvas, level, PICTURE.x, PICTURE.y, PICTURE.w, PICTURE.h);
+            if let Some(&(tx, ty, tr, tb)) = TYPE_BOUNDS.get(level) {
+                crate::original::ui_chrome::frame(canvas, tx - 1, ty - 1, tr - tx + 3, tb - ty + 2, true);
+            }
+        } else if let Some(frame) = PICTURE_FRAME[level].checked_sub(1) {
             if let Some(f) = a.sheet(PICS).and_then(|s| s.frame(frame)) {
                 canvas.blit_opaque(&f, PICTURE.x, PICTURE.y);
             }
         }
 
         let bits = |canvas: &mut Canvas, frame: usize, x: i32, y: i32| {
+            if a.original && canvas.has_detail() {
+                if frame == STONE_CAPTION {
+                    crate::original::ui_chrome::icon_badge(canvas, x, y, 22, 22, 3);
+                } else if frame == WOOD_CAPTION {
+                    crate::original::ui_chrome::icon_badge(canvas, x, y, 22, 22, 2);
+                } else if frame == STANDING_MARK {
+                    crate::original::ui_chrome::ok_seal(canvas, x, y, 20, 20);
+                }
+                return;
+            }
             if let Some(f) = a.sheet(BITS).and_then(|s| s.frame(frame)) {
                 canvas.blit(&f, x, y);
             }

@@ -12,11 +12,11 @@ use crate::original::art_pack;
 use crate::original::battle::{road_mask, water_edges};
 
 #[inline]
-fn add_tex(base: Rgb, delta: [f32; 3], k: f32) -> Rgb {
+fn blend_tex(base: Rgb, sampled: [f32; 3], t: f32) -> Rgb {
     [
-        (base[0] + delta[0] * k).clamp(0.0, 255.0),
-        (base[1] + delta[1] * k).clamp(0.0, 255.0),
-        (base[2] + delta[2] * k).clamp(0.0, 255.0),
+        (base[0] * (1.0 - t) + sampled[0] * t).clamp(0.0, 255.0),
+        (base[1] * (1.0 - t) + sampled[1] * t).clamp(0.0, 255.0),
+        (base[2] * (1.0 - t) + sampled[2] * t).clamp(0.0, 255.0),
     ]
 }
 
@@ -318,8 +318,14 @@ impl Surface {
         if road < 6.7 && bank.depth < 0.48 {
             let grit = value(wx / 2.6, wy / 2.0, 0xf73d_7a41);
             let rut = 1.0 - smooth(0.25, 1.1, (road - 2.2).abs());
-            let earth_d = art_pack::earth().detail(wx * 2.5, wy * 2.5);
-            let dust = add_tex(tone([166., 139., 99.], grit * 14.0 - 7.0 + rut * 10.0), earth_d, 0.88);
+            let cob = art_pack::cobble().sample_f32(wx * 3.0, wy * 3.0);
+            let dirt = art_pack::earth().sample_f32(wx * 2.8, wy * 2.8);
+            let paved = [
+                cob[0] * 0.58 + dirt[0] * 0.42 + rut * 8.0,
+                cob[1] * 0.58 + dirt[1] * 0.42 + rut * 6.0,
+                cob[2] * 0.58 + dirt[2] * 0.42 + rut * 4.0,
+            ];
+            let dust = blend_tex(tone([166., 139., 99.], grit * 10.0 - 5.0), paved, 0.84);
             color = mix(color, dust, 1.0 - smooth(3.6, 5.8, road + (grit - 0.5) * 1.8));
         }
         for track in tracks.into_iter().flatten() {
@@ -578,9 +584,9 @@ pub(super) fn paint_surface(tile: &mut Pixmap, land: Land, origin: (f32, f32)) {
 }
 
 fn raster(tile: &mut Pixmap, surface: &Surface, (ox, oy): (f32, f32)) {
-    // Ground pigments vary over logical pixels; sample the expensive color
-    // field once per node, then interpolate at native density. Thin grasses
-    // and the tactical features themselves are painted at native density.
+    // Ground pigments vary over logical pixels; sample the macroscopic color
+    // field once per node, then modulate EVERY native 3x pixel with our crisp
+    // seamless AoE2 texture detail so there is zero 3x bilinear blur!
     let nodes: [[Rgb; NODES]; NODES] = std::array::from_fn(|y| std::array::from_fn(|x| {
         let (x, y) = (x as f32, y as f32);
         surface.color(x, y, ox + x, oy + y)
@@ -589,13 +595,35 @@ fn raster(tile: &mut Pixmap, surface: &Surface, (ox, oy): (f32, f32)) {
         let q = (p as f32 + 0.5) * EDGE / SIZE as f32;
         (q as usize, q.fract())
     });
-    for (out, &(y, v)) in tile.data_mut().chunks_exact_mut(SIZE * 4).zip(axis.iter()) {
+    let grass_tex = art_pack::grass();
+    let wheat_tex = art_pack::wheat();
+    let water_tex = art_pack::water();
+    let cobble_tex = art_pack::cobble();
+    let base_px = (ox * (SIZE as f32 / EDGE)).round() as i32;
+    let base_py = (oy * (SIZE as f32 / EDGE)).round() as i32;
+    for (py, (out, &(y, v))) in tile.data_mut().chunks_exact_mut(SIZE * 4).zip(axis.iter()).enumerate() {
         let upper = &nodes[y];
         let lower = &nodes[y + 1];
-        for (pixel, &(x, u)) in out.chunks_exact_mut(4).zip(axis.iter()) {
+        let wy = base_py + py as i32;
+        for (px, (pixel, &(x, u))) in out.chunks_exact_mut(4).zip(axis.iter()).enumerate() {
             let top = mix(upper[x], upper[x + 1], u);
             let bottom = mix(lower[x], lower[x + 1], u);
-            let [r, g, b] = rgb8(mix(top, bottom, v));
+            let c = mix(top, bottom, v);
+            let wx = base_px + px as i32;
+            // Pick crisp 3x micro-detail matching the surface's material hue
+            let (tex, gain) = if c[2] > c[0] + 10.0 && c[2] > c[1] - 12.0 {
+                (water_tex, 0.55)
+            } else if c[0] > c[1] + 18.0 && c[1] > c[2] + 22.0 {
+                (wheat_tex, 0.58)
+            } else if c[0] > c[1] + 6.0 && (c[0] - c[2]) < 56.0 {
+                (cobble_tex, 0.48)
+            } else {
+                (grass_tex, 0.62)
+            };
+            let s = tex.sample_u8(wx, wy);
+            let r = (c[0] + (f32::from(s[0]) - tex.mean[0]) * gain).clamp(0.0, 255.0) as u8;
+            let g = (c[1] + (f32::from(s[1]) - tex.mean[1]) * gain).clamp(0.0, 255.0) as u8;
+            let b = (c[2] + (f32::from(s[2]) - tex.mean[2]) * gain).clamp(0.0, 255.0) as u8;
             pixel.copy_from_slice(&[r, g, b, 255]);
         }
     }
@@ -607,8 +635,9 @@ pub(in crate::original) fn meadow_color(x: f32, y: f32) -> [u8; 3] { rgb8(meadow
 fn meadow(x: f32, y: f32) -> Rgb {
     let pasture = value(x / 96.0, y / 58.0, 0x46d3_3892);
     let moss = smooth(0.18, 0.71, pasture);
-    let base = mix([89., 116., 58.], [126., 146., 69.], moss);
-    add_tex(base, art_pack::grass().detail(x * 2.3, y * 2.3), 0.92)
+    let base = mix([74., 114., 42.], [116., 148., 56.], moss);
+    let sampled = art_pack::grass().sample_f32(x * 3.0, y * 3.0);
+    blend_tex(base, [sampled[0] * 1.06, sampled[1] * 1.08, sampled[2] * 0.96], 0.72)
 }
 
 fn sward_density(x: f32, y: f32) -> f32 {
@@ -618,11 +647,12 @@ fn sward_density(x: f32, y: f32) -> f32 {
 fn pasture(x: f32, y: f32, nap: f32, form: &MeadowForm) -> Rgb {
     let dry = value((x - y * 0.18) / 55.0, y / 38.0, 0x46d3_3892);
     let sward = smooth(0.26, 0.73, dry * 0.56 + nap * 0.44);
-    let grass = mix([92., 118., 59.], [124., 142., 68.], sward);
-    let grass = mix(grass, [79., 106., 64.], form.damp * 0.36);
+    let grass = mix([76., 118., 44.], [122., 152., 58.], sward);
+    let grass = mix(grass, [68., 104., 52.], form.damp * 0.28);
     let straw = smooth(0.58, 0.84, dry) * smooth(0.45, 0.73, nap) * (1.0 - form.damp);
-    let base = tone(mix(grass, [144., 140., 79.], straw * 0.42), form.light * 0.52);
-    add_tex(base, art_pack::grass().detail(x * 2.3, y * 2.3), 0.94)
+    let base = tone(mix(grass, [148., 146., 74.], straw * 0.32), form.light * 0.42);
+    let sampled = art_pack::grass().sample_f32(x * 3.0, y * 3.0);
+    blend_tex(base, [sampled[0] * 1.05, sampled[1] * 1.08, sampled[2] * 0.94], 0.74)
 }
 
 #[derive(Clone, Copy)]
@@ -740,39 +770,51 @@ fn field_meadow(x: f32, y: f32, setback: f32, nap: f32) -> Rgb {
             let crest = smooth(0.05, 0.25, row) * (1.0 - smooth(0.32, 0.59, row));
             let grain = value((x - y * 0.14) / 4.4, plot.phase / 1.2, 0xe579_54ba);
             let (headland, bed) = match plot.crop {
-                Crop::Earth => (
-                    [130., 104., 70.],
-                    add_tex(
-                        tone([118., 87., 58.], crest * 16.0 - furrow * 26.0 + (grain - 0.5) * 14.0),
-                        art_pack::earth().detail(x * 2.5, y * 2.5),
-                        0.78,
-                    ),
-                ),
-                Crop::Rye => (
-                    [122., 114., 66.],
-                    add_tex(
-                        tone([114., 138., 64.], crest * 14.0 - furrow * 18.0),
-                        art_pack::wheat().detail(x * 2.4, y * 2.4),
-                        0.55,
-                    ),
-                ),
-                Crop::Fallow => (
-                    [116., 112., 66.],
-                    add_tex(
-                        tone(mix([112., 116., 66.], [116., 136., 65.], nap),
-                            (crest * 12.0 - furrow * 16.0) * smooth(0.30, 0.70, nap)),
-                        art_pack::grass().detail(x * 2.4, y * 2.4),
-                        0.72,
-                    ),
-                ),
-                Crop::Stubble => (
-                    [154., 126., 74.],
-                    add_tex(
-                        tone([176., 145., 76.], crest * 12.0 - furrow * 16.0),
-                        art_pack::wheat().detail(x * 2.4, y * 2.4),
-                        0.90,
-                    ),
-                ),
+                Crop::Earth => {
+                    let e = art_pack::earth().sample_f32(x * 3.0, y * 3.0);
+                    (
+                        [134., 106., 70.],
+                        blend_tex(
+                            tone([118., 87., 58.], crest * 12.0 - furrow * 18.0 + (grain - 0.5) * 10.0),
+                            e,
+                            0.78,
+                        ),
+                    )
+                }
+                Crop::Rye => {
+                    let g = art_pack::grass().sample_f32(x * 3.0, y * 3.0);
+                    (
+                        [116., 132., 62.],
+                        blend_tex(
+                            tone([102., 142., 58.], crest * 10.0 - furrow * 12.0),
+                            [g[0] * 1.15, g[1] * 1.18, g[2] * 0.88],
+                            0.74,
+                        ),
+                    )
+                }
+                Crop::Fallow => {
+                    let g = art_pack::grass().sample_f32(x * 3.0, y * 3.0);
+                    (
+                        [124., 126., 68.],
+                        blend_tex(
+                            tone(mix([112., 124., 62.], [126., 144., 64.], nap),
+                                (crest * 8.0 - furrow * 10.0) * smooth(0.30, 0.70, nap)),
+                            [g[0] * 1.14, g[1] * 1.10, g[2] * 0.86],
+                            0.72,
+                        ),
+                    )
+                }
+                Crop::Stubble => {
+                    let w = art_pack::wheat().sample_f32(x * 3.2, y * 3.2);
+                    (
+                        [168., 134., 74.],
+                        blend_tex(
+                            tone([192., 154., 78.], crest * 8.0 - furrow * 10.0),
+                            w,
+                            0.84,
+                        ),
+                    )
+                }
             };
             let worked = tone(mix(headland, bed, rows), dirt * 22.0 + form.light * 0.45 - turn * 20.0
                 + (1.0 - rows) * plot.edge_light * 8.0);
@@ -840,8 +882,8 @@ impl Bank {
         let channel = mix(mid, [36., 78., 102.], smooth(0.72, 1.0, self.depth) * (1.0 - braid * 0.67));
         let glint = (1.0 - smooth(0.002, 0.016, (self.depth - 0.525).abs()))
             * smooth(0.50, 0.75, ripple);
-        let base = tone(mix(shoal, channel, shelf), sheen * 0.7 + glint * 18.0);
-        add_tex(base, art_pack::water().detail(x * 2.1, y * 2.1), 0.92)
+        let base = tone(mix(shoal, channel, shelf), sheen * 0.65 + glint * 18.0);
+        blend_tex(base, art_pack::water().sample_f32(x * 2.8, y * 2.8), 0.72)
     }
 }
 
@@ -874,8 +916,8 @@ fn water_color(x: f32, y: f32, depth: f32, bank: f32, grain: f32) -> Rgb {
     let light = (current - 0.5) * 13.0 + (streak - 0.5) * 11.0
         + (ripple - 0.55) * 9.0 + smooth(0.67, 0.94, ripple) * 17.0;
     let shallows = tone(mix([54., 92., 82.], [94., 118., 88.], bank), light * 0.7 + (grain - 0.5) * 8.0);
-    let deep = tone(mix([34., 68., 84.], [48., 90., 104.], current), light * 0.7);
-    add_tex(mix(shallows, deep, smooth(0.54, 0.86, depth)), art_pack::water().detail(x * 2.1, y * 2.1), 0.88)
+    let deep = tone(mix([34., 68., 84.], [48., 90., 104.], current), light * 0.65);
+    blend_tex(mix(shallows, deep, smooth(0.54, 0.86, depth)), art_pack::water().sample_f32(x * 2.8, y * 2.8), 0.72)
 }
 
 /// Opaque water frame for indexed moat layouts, whose simulation/editor has
@@ -897,7 +939,6 @@ pub(in crate::original) fn water(tile: &mut Pixmap, kind: usize) {
 
 fn growth(tile: &mut Pixmap, surface: &Surface, (ox, oy): (f32, f32)) {
     let mut roots = PathBuilder::new();
-    let mut blades = PathBuilder::new();
     let mut culms = PathBuilder::new();
     let mut rushes = PathBuilder::new();
     let mut seed_heads = PathBuilder::new();
@@ -973,19 +1014,11 @@ fn growth(tile: &mut Pixmap, surface: &Surface, (ox, oy): (f32, f32)) {
             if plot.distance.min(setback) > 1.2 { continue; }
         }
 
-        let damp = form.damp * 0.53 + smooth(0.025, 0.22, bank.depth) * 0.53;
-        if tuft < 0.65 + choice * 0.016 + smooth(0.0, 29.0, ridge.surface.height) * 0.12 - damp * 0.32 { continue; }
-        let height = 0.95 + tuft * 0.84 + damp * 1.4;
-        let spread = 0.58 + damp * 0.67;
-        roots.move_to(x - spread * 0.51, y + 0.24);
-        roots.line_to(x + spread * 1.19, y + 0.58);
-        blades.move_to(x - spread, y - height * 0.62);
-        blades.quad_to(x - spread * 0.61, y - height * 0.55, x, y);
-        blades.quad_to(x + spread * 0.46, y - height * 0.72, x + spread, y - height);
+        // Meadow grass detail now comes from our native 3x AoE2 turf texture; skip noisy procedural V-blades!
+        let _ = (form.damp, choice, ridge.surface.height, tuft);
     }
     for (brush, color, width) in [
         (roots, [49, 59, 36, 115], 0.87),
-        (blades, [77, 96, 50, 157], 0.49),
         (culms, [47, 69, 41, 235], 0.53),
         (rushes, [120, 139, 73, 218], 0.66),
         (seed_heads, [83, 70, 43, 231], 0.73),

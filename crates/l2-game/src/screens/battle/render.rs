@@ -64,7 +64,9 @@ pub(crate) fn draw_frame(
 
     let sheet = p.assets.sheet(MEDALLION_SHEET);
     let blit = |canvas: &mut Canvas, frame: usize, x: i32, y: i32| {
-        if let Some(f) = sheet.and_then(|s| s.frame(frame)) {
+        if p.assets.original && canvas.has_detail() {
+            crate::original::ui_chrome::info_medallion(canvas, frame, x, y);
+        } else if let Some(f) = sheet.and_then(|s| s.frame(frame)) {
             canvas.blit(&f, x, y);
         }
     };

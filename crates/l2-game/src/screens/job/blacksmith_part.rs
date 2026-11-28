@@ -180,18 +180,44 @@ pub(super) fn blacksmith(pen: &Pen, ctx: &Ctx, canvas: &mut Canvas, c: &County, 
     let face = crate::shell::Face::Body;
     let weapon = c.weapon_type.min(l2_kingdom::tables::WEAPON_TYPE_COUNT - 1);
 
-    if let Some(f) = a.sheet(SMITHY_SHEET).and_then(|s| s.frame(0)) {
-        canvas.blit(&f, SMITHY_AT.0, SMITHY_AT.1);
-    } else {
-        for &(x0, y0, x1, y1) in &WEAPON_HOTSPOTS {
+    if a.original && canvas.has_detail() {
+        let _ = crate::original::ui_chrome::room_backdrop(canvas, SMITHY_SHEET);
+        // Crisp beveled weapon selection badges over the painted smithy chamber
+        let weapon_icons = [10, 7, 7, 7, 10, 10];
+        for (i, &(x0, y0, x1, y1)) in WEAPON_HOTSPOTS.iter().enumerate() {
             let (dx, dy) = HOTSPOT_ORIGIN;
-            pen.outline(canvas, x0 + dx, y0 + dy, x1 - x0, y1 - y0, ctx.assets.ink.border);
+            let active = i == weapon;
+            let (bx, by, bw, bh) = (x0 + dx + 4, y0 + dy + 4, (x1 - x0 - 8).max(24), (y1 - y0 - 8).max(24));
+            if active {
+                crate::original::ui_chrome::rule(canvas, bx, by, bw, bh, [218, 174, 84, 52]);
+                crate::original::ui_chrome::frame(canvas, bx, by, bw, bh, true);
+            } else {
+                crate::original::ui_chrome::frame(canvas, bx, by, bw, bh, false);
+            }
+            let side = bw.min(bh).min(48);
+            crate::original::ui_chrome::icon_badge(
+                canvas,
+                bx + (bw - side) / 2,
+                by + (bh - side) / 2,
+                side,
+                side,
+                weapon_icons[i],
+            );
         }
-    }
-    // `FUN_004B414A(0, 0x1A8, 0)` — 480 × 56 of palette index 0.
-    canvas.fill_rect(FLOOR_BAND.x, FLOOR_BAND.y, FLOOR_BAND.w, FLOOR_BAND.h, 0);
-    if let Some(f) = a.sheet(HEARTH_SHEET).and_then(|s| s.frame(HEARTH_FIRST + weapon)) {
-        canvas.blit(&f, 0, HEARTH_FLOOR - HEARTH_LIFT[weapon]);
+    } else {
+        if let Some(f) = a.sheet(SMITHY_SHEET).and_then(|s| s.frame(0)) {
+            canvas.blit(&f, SMITHY_AT.0, SMITHY_AT.1);
+        } else {
+            for &(x0, y0, x1, y1) in &WEAPON_HOTSPOTS {
+                let (dx, dy) = HOTSPOT_ORIGIN;
+                pen.outline(canvas, x0 + dx, y0 + dy, x1 - x0, y1 - y0, ctx.assets.ink.border);
+            }
+        }
+        // `FUN_004B414A(0, 0x1A8, 0)` — 480 × 56 of palette index 0.
+        canvas.fill_rect(FLOOR_BAND.x, FLOOR_BAND.y, FLOOR_BAND.w, FLOOR_BAND.h, 0);
+        if let Some(f) = a.sheet(HEARTH_SHEET).and_then(|s| s.frame(HEARTH_FIRST + weapon)) {
+            canvas.blit(&f, 0, HEARTH_FLOOR - HEARTH_LIFT[weapon]);
+        }
     }
 
     pen.window(canvas, FOOTER_X, FOOTER_Y, FOOTER_COLS, FOOTER_ROWS, 0);

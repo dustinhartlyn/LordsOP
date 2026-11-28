@@ -139,22 +139,33 @@ impl Screen for JobScreen {
         if self.job != BLACKSMITH {
             pen.window(canvas, w.x, w.y, BOX_COLS, BOX_ROWS[self.job], 0);
 
-            // `FUN_00403CF4(0x40, 0x68, 0x32, 0x32, 0x3F)` — **four lines in
-            // colour 0x3F, no fill** — and then
-            // `Sprite_WGenSprite(DAT_004D2974[job], 0x41, 0x69)`, the job's
-            // `Iconvill.pl8` picture one pixel inside it.
-            for (x, y, w2, h) in [
-                (ICON_BOX.x, ICON_BOX.y, ICON_BOX.w, 1),
-                (ICON_BOX.x, ICON_BOX.y + ICON_BOX.h - 1, ICON_BOX.w, 1),
-                (ICON_BOX.x, ICON_BOX.y, 1, ICON_BOX.h),
-                (ICON_BOX.x + ICON_BOX.w - 1, ICON_BOX.y, 1, ICON_BOX.h),
-            ] {
-                canvas.fill_rect(x, y, w2, h, ICON_BOX_INK);
-            }
-            if let Some(f) =
-                ctx.assets.shell.sheet(ICON_SHEET).and_then(|s| s.frame(JOB_ICON[self.job]))
-            {
-                canvas.blit(&f, ICON_AT.0, ICON_AT.1);
+            if ctx.assets.is_original() && canvas.has_detail() {
+                let badge = match self.job {
+                    JOB_GRAIN_FARMING => 0,
+                    JOB_CATTLE_FARMING => 1,
+                    JOB_FIELD_RECLAMATION => 9,
+                    JOB_CASTLE_BUILDING => 8,
+                    JOB_IRON_MINING => 4,
+                    JOB_STONE_QUARRYING => 3,
+                    JOB_WOOD_CUTTING => 2,
+                    BLACKSMITH => 5,
+                    _ => 9,
+                };
+                crate::original::ui_chrome::icon_badge(canvas, ICON_AT.0, ICON_AT.1, 48, 48, badge);
+            } else {
+                for (x, y, w2, h) in [
+                    (ICON_BOX.x, ICON_BOX.y, ICON_BOX.w, 1),
+                    (ICON_BOX.x, ICON_BOX.y + ICON_BOX.h - 1, ICON_BOX.w, 1),
+                    (ICON_BOX.x, ICON_BOX.y, 1, ICON_BOX.h),
+                    (ICON_BOX.x + ICON_BOX.w - 1, ICON_BOX.y, 1, ICON_BOX.h),
+                ] {
+                    canvas.fill_rect(x, y, w2, h, ICON_BOX_INK);
+                }
+                if let Some(f) =
+                    ctx.assets.shell.sheet(ICON_SHEET).and_then(|s| s.frame(JOB_ICON[self.job]))
+                {
+                    canvas.blit(&f, ICON_AT.0, ICON_AT.1);
+                }
             }
 
             let title = eng(ctx, JOB_GROUP, self.job + 1, JOB_NAMES[self.job]);

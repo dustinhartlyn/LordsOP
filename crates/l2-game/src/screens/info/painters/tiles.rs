@@ -43,7 +43,9 @@ pub fn draw_plain_tile(pen: &Pen, canvas: &mut Canvas, l: Layout, kind: TileKind
         &words(a, TILE_GROUP, body),
         font::TEXT,
     );
-    if let Some(f) = a.sheet(ICON_SHEET).and_then(|s| s.frame(frame)) {
+    if a.original && canvas.has_detail() {
+        crate::original::ui_chrome::info_medallion(canvas, frame, ICON_AT.0, l.y(ICON_AT.1));
+    } else if let Some(f) = a.sheet(ICON_SHEET).and_then(|s| s.frame(frame)) {
         canvas.blit(&f, ICON_AT.0, l.y(ICON_AT.1));
     }
 }
@@ -87,7 +89,9 @@ pub fn draw_resource_site(
     );
     let state = if site.enabled { SITE_OPERATIONAL } else { SITE_SHUT_DOWN };
     pen.body(canvas, BODY_X, l.y(SITE_STATUS_DY), &words(a, TILE_GROUP, state), font::TEXT);
-    if let Some(f) = a.sheet(ICON_SHEET).and_then(|s| s.frame(frame)) {
+    if a.original && canvas.has_detail() {
+        crate::original::ui_chrome::info_medallion(canvas, frame, ICON_AT.0, l.y(ICON_AT.1));
+    } else if let Some(f) = a.sheet(ICON_SHEET).and_then(|s| s.frame(frame)) {
         canvas.blit(&f, ICON_AT.0, l.y(ICON_AT.1));
     }
 }
@@ -147,7 +151,9 @@ pub fn draw_farmland(ctx: &Ctx, pen: &Pen, canvas: &mut Canvas, l: Layout, tile:
         }
     }
 
-    if let Some(f) = a.sheet(ICON_SHEET).and_then(|s| s.frame(frame)) {
+    if a.original && canvas.has_detail() {
+        crate::original::ui_chrome::info_medallion(canvas, frame, ICON_AT.0, l.y(ICON_AT.1));
+    } else if let Some(f) = a.sheet(ICON_SHEET).and_then(|s| s.frame(frame)) {
         canvas.blit(&f, ICON_AT.0, l.y(ICON_AT.1));
     }
 }

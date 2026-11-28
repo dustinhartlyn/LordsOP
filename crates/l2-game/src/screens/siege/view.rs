@@ -133,7 +133,16 @@ impl Screen for SiegeScreen {
             .get(unit.besieging_county as usize)
             .map_or(0, |c| c.castle_type);
         if castle != 0 {
-            if let Some(f) =
+            if ctx.assets.is_original() && canvas.has_detail() {
+                crate::original::ui_chrome::castle_portrait(
+                    canvas,
+                    (castle as usize).saturating_sub(1),
+                    PLAN_AT.0,
+                    PLAN_AT.1,
+                    112,
+                    92,
+                );
+            } else if let Some(f) =
                 p.assets.sheet(PLAN_SHEET).and_then(|s| s.frame(castle as usize - 1))
             {
                 canvas.blit(&f, PLAN_AT.0, PLAN_AT.1);
@@ -163,10 +172,17 @@ impl Screen for SiegeScreen {
             // painted by the two `FUN_0040437D` rectangles inside it, and the
             // fill this used to draw first was the C61 black hole.
             p.inset(canvas, Rect::new(BAR_X, y + BAR_DY, BAR_W, BAR_H));
-            canvas.fill_rect(TROUGH.0, y + TROUGH.1, TROUGH.2, TROUGH.3, TROUGH_EMPTY);
             let fill = (record.percent.clamp(0, 100) as i32) / 2;
-            if fill > 0 {
-                canvas.fill_rect(TROUGH.0, y + TROUGH.1, fill, TROUGH.3, TROUGH_FULL);
+            if ctx.assets.is_original() && canvas.has_detail() {
+                crate::original::ui_chrome::rule(canvas, TROUGH.0, y + TROUGH.1, TROUGH.2, TROUGH.3, [34, 24, 16, 220]);
+                if fill > 0 {
+                    crate::original::ui_chrome::rule(canvas, TROUGH.0, y + TROUGH.1, fill, TROUGH.3, [224, 182, 86, 245]);
+                }
+            } else {
+                canvas.fill_rect(TROUGH.0, y + TROUGH.1, TROUGH.2, TROUGH.3, TROUGH_EMPTY);
+                if fill > 0 {
+                    canvas.fill_rect(TROUGH.0, y + TROUGH.1, fill, TROUGH.3, TROUGH_FULL);
+                }
             }
             // `Ui_DrawNumber(percent, '@', &DAT_004D4404 | …08 | …0C, 0x90,
             // y + 0x19)`, each suffix `"%"`. This comment used to say no `Pen`
@@ -191,8 +207,20 @@ impl Screen for SiegeScreen {
 
         // `Ui_DrawBevelRect` + `FUN_0040437D` + the caption, twice.
         for (r, index) in [(LIFT, LIFT_SIEGE), (PROCEED, PROCEED_LABEL)] {
-            bevel_rect(canvas, r.x, r.y, r.w, r.h);
-            canvas.fill_rect(r.x + 1, r.y + 1, 0x62, 0x1A, BUTTON_FILL);
+            if ctx.assets.is_original() && canvas.has_detail() {
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    crate::original::ui_chrome::Surface::Bronze,
+                    crate::original::ui_chrome::Border::Gold,
+                );
+            } else {
+                bevel_rect(canvas, r.x, r.y, r.w, r.h);
+                canvas.fill_rect(r.x + 1, r.y + 1, 0x62, 0x1A, BUTTON_FILL);
+            }
             p.eng(canvas, GROUP, index, r.x + BUTTON_LABEL_DX, BUTTON_LABEL_Y, font::TEXT);
         }
 

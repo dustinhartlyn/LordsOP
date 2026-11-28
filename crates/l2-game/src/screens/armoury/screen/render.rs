@@ -34,7 +34,14 @@ pub fn page(ctx: &Ctx, canvas: &mut Canvas, buttons: bool) {
     let sheet = realm.map(|r| items_sheet(r.shield_index)).unwrap_or(ITEM_SHEETS[1]);
 
     // `FUN_00418426`: the walls. A weapon the realm does not own is not there.
-    if let Some(sheet) = a.sheet(sheet) {
+    if a.original && canvas.has_detail() {
+        let icons = [10, 7, 7, 7, 10, 10];
+        for (slot, &(_, x, y)) in WALL.iter().enumerate() {
+            if realm.is_some_and(|r| r.weapons[slot] > 0) {
+                crate::original::ui_chrome::icon_badge(canvas, x, y, 42, 42, icons[slot]);
+            }
+        }
+    } else if let Some(sheet) = a.sheet(sheet) {
         for (slot, &(frame, x, y)) in WALL.iter().enumerate() {
             if realm.is_some_and(|r| r.weapons[slot] > 0) {
                 if let Some(f) = sheet.frame(frame) {
@@ -66,7 +73,19 @@ pub fn page(ctx: &Ctx, canvas: &mut Canvas, buttons: bool) {
         if slot > 0 && basket.slots[slot].available <= 0 && extra == 0 {
             continue;
         }
-        if let Some(f) = a.sheet(sheet).and_then(|s| s.frame(frame)) {
+        if a.original && canvas.has_detail() {
+            let rack_icons = [9, 10, 7, 7, 7, 10, 8];
+            crate::original::ui_chrome::panel(
+                canvas,
+                sx,
+                sy,
+                68,
+                76,
+                crate::original::ui_chrome::Surface::Stone,
+                crate::original::ui_chrome::Border::Gold,
+            );
+            crate::original::ui_chrome::icon_badge(canvas, sx + 12, sy + 6, 44, 44, rack_icons[slot % 7]);
+        } else if let Some(f) = a.sheet(sheet).and_then(|s| s.frame(frame)) {
             canvas.blit(&f, sx, sy);
         } else {
             let name = TroopType::from_index(slot).map_or("", |t| t.name());
@@ -96,11 +115,13 @@ pub fn page(ctx: &Ctx, canvas: &mut Canvas, buttons: bool) {
 pub fn overlay(ctx: &Ctx, canvas: &mut Canvas, anim: &Anim) {
     let a = &ctx.assets.shell;
 
-    if let Some(sheet) = a.sheet(TORCH_SHEET) {
-        for (i, &(x, y)) in TORCH_AT.iter().enumerate() {
-            let frame = anim.torch as usize + i * TORCH_SECOND;
-            if let Some(f) = sheet.frame(frame) {
-                canvas.blit(&f, x, y);
+    if !(a.original && canvas.has_detail()) {
+        if let Some(sheet) = a.sheet(TORCH_SHEET) {
+            for (i, &(x, y)) in TORCH_AT.iter().enumerate() {
+                let frame = anim.torch as usize + i * TORCH_SECOND;
+                if let Some(f) = sheet.frame(frame) {
+                    canvas.blit(&f, x, y);
+                }
             }
         }
     }

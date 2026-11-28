@@ -207,6 +207,12 @@ impl Screen for MovieScreen {
             _ => {}
         }
         if let State::Illustrated { image, x, y, .. } = &self.state {
+            if ctx.assets.is_original() && canvas.has_detail() {
+                let (w, h) = (i32::from(image.width), i32::from(image.height));
+                if crate::original::ui_chrome::draw_event_tableau(canvas, self.film, *x, *y, w, h) {
+                    return;
+                }
+            }
             canvas.blit(image, *x, *y);
             return;
         }

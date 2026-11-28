@@ -99,16 +99,27 @@ impl Screen for NoblesScreen {
             let x = COLUMN_X[slot];
             let top = (100 - s.pct[realm as usize]) * PIXELS_PER_PERCENT;
             let frame = (r.shield_index as usize).wrapping_sub(1);
-            if let Some(f) = a.sheet(FLAGS).and_then(|sheet| sheet.frame(frame)) {
-                canvas.blit(&f, x, top + FLAG_TOP);
-            }
-            for (dx, hue) in POLE {
+            if a.original && canvas.has_detail() {
                 let y0 = top + POLE_TOP;
-                canvas.fill_rect(x + dx, y0, 1, POLE_BOTTOM - y0 + 1, hue);
+                let ph = (POLE_BOTTOM - y0 + 1).max(1);
+                crate::original::ui_chrome::rule(canvas, x + 26, y0, 4, ph, [196, 158, 86, 255]);
+                crate::original::ui_chrome::rule(canvas, x + 27, y0, 1, ph, [242, 214, 146, 255]);
+                crate::original::ui_chrome::mini_shield(canvas, x + 4, top + FLAG_TOP, 48, 52, frame);
+            } else {
+                if let Some(f) = a.sheet(FLAGS).and_then(|sheet| sheet.frame(frame)) {
+                    canvas.blit(&f, x, top + FLAG_TOP);
+                }
+                for (dx, hue) in POLE {
+                    let y0 = top + POLE_TOP;
+                    canvas.fill_rect(x + dx, y0, 1, POLE_BOTTOM - y0 + 1, hue);
+                }
             }
         }
 
-        if let Some(f) = a.sheet(FLAGS).and_then(|sheet| sheet.frame(MARKER_FRAME)) {
+        if a.original && canvas.has_detail() {
+            let tab = TABS[category];
+            crate::original::ui_chrome::frame(canvas, tab.x - 1, tab.y - 1, tab.w + 2, tab.h + 2, true);
+        } else if let Some(f) = a.sheet(FLAGS).and_then(|sheet| sheet.frame(MARKER_FRAME)) {
             canvas.blit(&f, TAB_X[category], MARKER_Y);
         }
 

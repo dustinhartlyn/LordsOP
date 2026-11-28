@@ -9,28 +9,45 @@ impl SetupScreen {
     pub(crate) fn paint_skirmish_page(&self, ctx: &Ctx, canvas: &mut Canvas, pen: &Pen) {
         let s = &self.skirmish;
 
-        // **`FUN_00421005`** — six rows at `(0x1D4, 0xB9 + 16n)`, 0x85 by 0x10,
-        // and the name centred one pixel lower in the *opposite* colour
-        // (`00420000.c:383-399`): the lit row is a `0x3F` bar with `0x66` text.
+        let detail = pen.assets.original && canvas.has_detail();
         for n in 0..ROWS_SHOWN {
             if s.top + n >= s.rows {
                 break;
             }
             let y = 0xB9 + n as i32 * 0x10;
             let lit = s.slot == n;
-            canvas.fill_rect(0x1D4, y, 0x85, 0x10, if lit { 0x3F } else { 0x66 });
+            if detail {
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    0x1D4,
+                    y,
+                    0x85,
+                    0x10,
+                    if lit {
+                        crate::original::ui_chrome::Surface::Bronze
+                    } else {
+                        crate::original::ui_chrome::Surface::DarkOak
+                    },
+                    if lit {
+                        crate::original::ui_chrome::Border::Gold
+                    } else {
+                        crate::original::ui_chrome::Border::None
+                    },
+                );
+            } else {
+                canvas.fill_rect(0x1D4, y, 0x85, 0x10, if lit { 0x3F } else { 0x66 });
+            }
             let text = self.battle_text(ctx, s.top + n);
-            pen.body_centred(canvas, 0x1D4, y + 1, 0x85, &text.name, if lit { 0x66 } else { 0x3F });
+            let ink = if detail {
+                if lit { font::HIGHLIGHT } else { font::TEXT }
+            } else if lit {
+                0x66
+            } else {
+                0x3F
+            };
+            pen.body_centred(canvas, 0x1D4, y + 1, 0x85, &text.name, ink);
         }
-        // **The scrollbar is three segments** (`00420000.c:401-416`): the gap
-        // above the thumb and the gap below it in `0x66`, the thumb in `0x3F`.
-        //
-        // All three are `Pct(0x3C, PctOf(n, DAT_0053F0D4))`, and the thumb is
-        // not `Pct` of six — it is `0x3C` less the other two, so it carries
-        // both roundings. Each is drawn only when it is not zero.
         let rows = s.rows.max(1) as i32;
-        // `Pct(0x3C, PctOf(n, DAT_0053F0D4))` — `PctOf` (`0x00404DC1`) is zero
-        // safe, `Pct` (`0x00404D6B`) is `p * x / 100`.
         let seg = |n: i32| {
             let p = if rows == 0 { 0 } else { n * 100 / rows };
             p * 0x3C / 100
@@ -38,11 +55,34 @@ impl SetupScreen {
         let above = seg(s.top as i32);
         let below = seg(rows - s.top as i32 - ROWS_SHOWN as i32);
         let thumb = 0x3C - above - below;
-        for (y, h, colour) in
-            [(0xCB, above, 0x66), (0xCB + above, thumb, 0x3F), (0xCB + above + thumb, below, 0x66)]
-        {
-            if h != 0 {
-                canvas.fill_rect(0x25C, y, 0x14, h, colour);
+        if detail {
+            crate::original::ui_chrome::panel(
+                canvas,
+                0x25C,
+                0xCB,
+                0x14,
+                0x3C,
+                crate::original::ui_chrome::Surface::DarkOak,
+                crate::original::ui_chrome::Border::Bevel,
+            );
+            if thumb > 0 {
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    0x25D,
+                    0xCB + above,
+                    0x12,
+                    thumb,
+                    crate::original::ui_chrome::Surface::Gold,
+                    crate::original::ui_chrome::Border::Bevel,
+                );
+            }
+        } else {
+            for (y, h, colour) in
+                [(0xCB, above, 0x66), (0xCB + above, thumb, 0x3F), (0xCB + above + thumb, below, 0x66)]
+            {
+                if h != 0 {
+                    canvas.fill_rect(0x25C, y, 0x14, h, colour);
+                }
             }
         }
 

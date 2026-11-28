@@ -439,17 +439,103 @@ pub(crate) fn stamp_atlas_cell_band(
     }
 }
 
+/// Blit a rectangular sub-region of a `RawImage` scaled bilinearly into the 3x `Canvas` detail layer.
+/// When `opaque` is true, writes opaque pixels (fast for backdrops/icons); otherwise alpha-blends.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn blit_region_to_canvas(
+    canvas: &mut l2_view::Canvas,
+    src: &RawImage,
+    src_x: usize,
+    src_y: usize,
+    src_w: usize,
+    src_h: usize,
+    dst_x: i32,
+    dst_y: i32,
+    dst_w: i32,
+    dst_h: i32,
+    opaque: bool,
+) {
+    use l2_view::{Clip, detail::SCALE};
+    if !canvas.has_detail() || dst_w <= 0 || dst_h <= 0 || src_w == 0 || src_h == 0 {
+        return;
+    }
+    if src_x + src_w > src.width || src_y + src_h > src.height {
+        return;
+    }
+    let pw = (dst_w as usize) * SCALE;
+    let ph = (dst_h as usize) * SCALE;
+    let mut buf = vec![0u8; pw * ph * 4];
+    let inv_w = src_w as f32 / pw as f32;
+    let inv_h = src_h as f32 / ph as f32;
+    let sw = src.width;
+    let s = &src.rgba;
+    for py in 0..ph {
+        let sv = (py as f32 + 0.5) * inv_h - 0.5;
+        let ly0 = (sv.floor() as i32).clamp(0, src_h as i32 - 1) as usize;
+        let ly1 = (ly0 + 1).min(src_h - 1);
+        let fy = (sv - sv.floor()).clamp(0.0, 1.0);
+        let row0 = (src_y + ly0) * sw + src_x;
+        let row1 = (src_y + ly1) * sw + src_x;
+        let dst_row = py * pw;
+        for px in 0..pw {
+            let su = (px as f32 + 0.5) * inv_w - 0.5;
+            let lx0 = (su.floor() as i32).clamp(0, src_w as i32 - 1) as usize;
+            let lx1 = (lx0 + 1).min(src_w - 1);
+            let fx = (su - su.floor()).clamp(0.0, 1.0);
+            let p00 = (row0 + lx0) * 4;
+            let p10 = (row0 + lx1) * 4;
+            let p01 = (row1 + lx0) * 4;
+            let p11 = (row1 + lx1) * 4;
+            let bilerp = |ch: usize| {
+                let top = f32::from(s[p00 + ch]) + (f32::from(s[p10 + ch]) - f32::from(s[p00 + ch])) * fx;
+                let bot = f32::from(s[p01 + ch]) + (f32::from(s[p11 + ch]) - f32::from(s[p01 + ch])) * fx;
+                top + (bot - top) * fy
+            };
+            let di = (dst_row + px) * 4;
+            if opaque {
+                buf[di] = bilerp(0).clamp(0.0, 255.0) as u8;
+                buf[di + 1] = bilerp(1).clamp(0.0, 255.0) as u8;
+                buf[di + 2] = bilerp(2).clamp(0.0, 255.0) as u8;
+                buf[di + 3] = 255;
+            } else {
+                let a = bilerp(3).clamp(0.0, 255.0);
+                if a < 2.0 {
+                    continue;
+                }
+                let af = a * (1.0 / 255.0);
+                buf[di] = (bilerp(0) * af).clamp(0.0, 255.0) as u8;
+                buf[di + 1] = (bilerp(1) * af).clamp(0.0, 255.0) as u8;
+                buf[di + 2] = (bilerp(2) * af).clamp(0.0, 255.0) as u8;
+                buf[di + 3] = a as u8;
+            }
+        }
+    }
+    let clip = Clip::new(dst_x, dst_y, dst_x + dst_w, dst_y + dst_h);
+    if opaque {
+        canvas.blit_detail_opaque(&buf, pw, dst_x, dst_y, clip);
+    } else {
+        canvas.blit_detail(&buf, pw, dst_x, dst_y, clip);
+    }
+}
+
 static TEX_GRASS: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-grass.qoi")));
 static TEX_ROCK: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-rock.qoi")));
 static TEX_WATER: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-water.qoi")));
 static TEX_EARTH: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-earth.qoi")));
 static TEX_WHEAT: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-wheat.qoi")));
+static TEX_COBBLE: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-cobble.qoi")));
 static TEX_PLANKS: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-planks.qoi")));
 static TEX_MASONRY: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-masonry.qoi")));
 
 static UI_OAK: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/ui-oak.qoi")));
 static UI_STONE: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/ui-stone.qoi")));
 static UI_PARCHMENT: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/ui-parchment.qoi")));
+static UI_ICONS: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_bytes!("art/ui-icons.qoi")));
+
+static ROOM_HALL: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_bytes!("art/room-hall.qoi")));
+static ROOM_ARMOURY: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_bytes!("art/room-armoury.qoi")));
+static ROOM_MERCHANT: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_bytes!("art/room-merchant.qoi")));
+static EVENTS_QUAD: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_bytes!("art/events-quad.qoi")));
 
 static VILLAGE_PANORAMA: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/village-panorama.qoi")));
@@ -461,10 +547,10 @@ static SIEGE_ENGINES: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/siege-engines.qoi")));
 static SHIELDS_RAW: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/shields.qoi")));
+static PROP_CASTLES: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-castles.qoi")));
 static PROP_CASTLE_KEEP: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-castle-keep.qoi")));
-static PROP_CASTLE_ROYAL: LazyLock<RawImage> =
-    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-castle-royal.qoi")));
 static PROP_TREES: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-trees.qoi")));
 static PROP_ROCK: LazyLock<RawImage> =
@@ -479,20 +565,27 @@ pub(crate) fn rock() -> &'static Texture { &TEX_ROCK }
 pub(crate) fn water() -> &'static Texture { &TEX_WATER }
 pub(crate) fn earth() -> &'static Texture { &TEX_EARTH }
 pub(crate) fn wheat() -> &'static Texture { &TEX_WHEAT }
+pub(crate) fn cobble() -> &'static Texture { &TEX_COBBLE }
 pub(crate) fn planks() -> &'static Texture { &TEX_PLANKS }
 pub(crate) fn masonry() -> &'static Texture { &TEX_MASONRY }
 
 pub(crate) fn ui_oak() -> &'static Texture { &UI_OAK }
 pub(crate) fn ui_stone() -> &'static Texture { &UI_STONE }
 pub(crate) fn ui_parchment() -> &'static Texture { &UI_PARCHMENT }
+pub(crate) fn ui_icons() -> &'static RawImage { &UI_ICONS }
+
+pub(crate) fn room_hall() -> &'static RawImage { &ROOM_HALL }
+pub(crate) fn room_armoury() -> &'static RawImage { &ROOM_ARMOURY }
+pub(crate) fn room_merchant() -> &'static RawImage { &ROOM_MERCHANT }
+pub(crate) fn events_quad() -> &'static RawImage { &EVENTS_QUAD }
 
 pub(crate) fn village_panorama() -> &'static RawImage { &VILLAGE_PANORAMA }
 pub(crate) fn soldiers() -> &'static RawImage { &SOLDIERS }
 pub(crate) fn soldiers_mask() -> &'static RawImage { &SOLDIERS_MASK }
 pub(crate) fn siege_engines() -> &'static RawImage { &SIEGE_ENGINES }
 pub(crate) fn shields_raw() -> &'static RawImage { &SHIELDS_RAW }
+pub(crate) fn prop_castles() -> &'static RawImage { &PROP_CASTLES }
 pub(crate) fn prop_castle_keep() -> &'static RawImage { &PROP_CASTLE_KEEP }
-pub(crate) fn prop_castle_royal() -> &'static RawImage { &PROP_CASTLE_ROYAL }
 pub(crate) fn prop_trees() -> &'static RawImage { &PROP_TREES }
 pub(crate) fn prop_rock() -> &'static RawImage { &PROP_ROCK }
 pub(crate) fn prop_buildings() -> &'static RawImage { &PROP_BUILDINGS }

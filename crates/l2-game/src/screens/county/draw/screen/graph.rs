@@ -55,6 +55,38 @@ pub fn bars(x: i32, y: i32, values: &[i32]) -> (Vec<(usize, i32, i32, i32)>, i32
 /// Returns the peak, which Panel_Population prints.
 pub fn draw(pen: &Pen, ctx: &Ctx, canvas: &mut Canvas, county: usize, mode: u8) -> i32 {
     let (x, y) = (0x20, 0x54);
+    let (bars, peak) = bars(x, y, &values(&ctx.game.kingdom.history, county, mode));
+    if ctx.assets.is_original() && canvas.has_detail() {
+        use crate::original::ui_chrome::{self, Border, Surface};
+        ui_chrome::panel(canvas, x, y, 0x192, 0x9B, Surface::DarkOak, Border::Gold);
+        // Subtle horizontal chronicle grid rules
+        for row in 1..5 {
+            let gy = y + row * 31;
+            ui_chrome::rule(canvas, x + 6, gy, 0x192 - 12, 1, [168, 136, 82, 65]);
+        }
+        let bar_w = if bars.len() > 1 {
+            (bars[1].1 - bars[0].1 - 2).clamp(2, 24)
+        } else {
+            24
+        };
+        for (i, &(_, bx, _top, h)) in bars.iter().enumerate() {
+            if h <= 0 {
+                continue;
+            }
+            let clamped_h = h.min(0x94);
+            let clamped_top = (y + 0x9A - clamped_h).max(y + 4);
+            let col = if mode == 0 {
+                if i & 1 == 0 { [226, 184, 92, 245] } else { [186, 142, 68, 240] }
+            } else if i & 1 == 0 {
+                [128, 194, 98, 245]
+            } else {
+                [92, 152, 74, 240]
+            };
+            ui_chrome::rule(canvas, bx, clamped_top, bar_w, clamped_h, col);
+            ui_chrome::rule(canvas, bx, clamped_top, bar_w, 2, [252, 236, 184, 220]);
+        }
+        return peak;
+    }
     // Ui_DrawInsetRect(x, y, 0x192, 0x9B)
     pen.inset(canvas, crate::input::Rect::new(0x20, 0x54, 0x192, 0x9B));
     let sheet = ctx.assets.shell.sheet(GRAPHS_SHEET);
@@ -62,7 +94,6 @@ pub fn draw(pen: &Pen, ctx: &Ctx, canvas: &mut Canvas, county: usize, mode: u8) 
     if let Some(f) = sheet.and_then(|s| s.frame(if mode == 0 { 0 } else { 1 })) {
         canvas.blit(&f, 0x21, 0x55);
     }
-    let (bars, peak) = bars(x, y, &values(&ctx.game.kingdom.history, county, mode));
     for (frame, bx, top, h) in bars {
         // Sprite_WGenHSprite's 4th argument is `100 - h` (push at 0x004158CA):
         // g_spriteHeight -= it, so only the top h rows are drawn.

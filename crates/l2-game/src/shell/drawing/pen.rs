@@ -206,6 +206,18 @@ impl<'a> Pen<'a> {
     pub fn box_interior(&self, canvas: &mut Canvas, x: i32, y: i32, cols: i32, rows: i32) {
         use l2_view::chrome::panels;
         l2_net::trace_leaf!("draw", 0x00409C93, "Ui_DrawBoxInterior", x = x, y = y, cols = cols, rows = rows; ());
+        if self.assets.original && canvas.has_detail() {
+            crate::original::ui_chrome::panel(
+                canvas,
+                x,
+                y,
+                cols * panels::CELL,
+                rows * panels::CELL,
+                crate::original::ui_chrome::Surface::Stone,
+                crate::original::ui_chrome::Border::None,
+            );
+            return;
+        }
         let Some(chrome) = self.chrome else {
             canvas.fill_rect(x, y, cols * panels::CELL, rows * panels::CELL, self.ink.panel);
             return;
@@ -231,6 +243,10 @@ impl<'a> Pen<'a> {
         cols: i32,
         rows: i32,
     ) {
+        if self.assets.original && canvas.has_detail() {
+            self.window(canvas, x, y, cols, rows, 1);
+            return;
+        }
         match self.assets.sheet(sheet) {
             Some(s) => box_from(canvas, s, x, y, cols, rows),
             None => self.window(canvas, x, y, cols, rows, 0),
@@ -464,15 +480,25 @@ impl<'a> Pen<'a> {
     /// the mode beside it. Everything drawn through *this* helper is campaign
     /// mode; the skirmish screens name their sheet.
     pub fn misc_frame(&self, canvas: &mut Canvas, frame: usize, x: i32, y: i32) -> bool {
+        if self.assets.original && canvas.has_detail() {
+            return crate::original::ui_chrome::misc_widget(canvas, frame, x, y);
+        }
         self.chrome.is_some_and(|c| c.draw_misc(canvas, frame, x, y))
     }
 
     pub fn system_frame(&self, canvas: &mut Canvas, frame: usize, x: i32, y: i32) -> bool {
+        if self.assets.original && canvas.has_detail() {
+            return crate::original::ui_chrome::system_widget(canvas, frame, x, y);
+        }
         self.chrome.is_some_and(|c| c.draw_system(canvas, frame, x, y))
     }
 
     pub fn ok_button(&self, canvas: &mut Canvas, x: i32, y: i32, mode: usize) {
         l2_net::trace_leaf!("draw", 0x0040D1BC, "Ui_OkButton", x = x, y = y, mode = mode; ());
+        if self.assets.original && canvas.has_detail() {
+            crate::original::ui_chrome::ok_seal(canvas, x, y, 24, 24);
+            return;
+        }
         let frame =
             if mode == 0 { l2_view::chrome::system::OK } else { l2_view::chrome::system::OK_ALT };
         if !l2_net::trace_leaf!("draw", 0, "hold"; self.system_frame(canvas, frame, x, y)) {

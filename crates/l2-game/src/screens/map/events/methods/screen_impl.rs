@@ -615,9 +615,21 @@ impl Screen for MapScreen {
         // the decompilation implies, like `draw_menu_bar` two hundred lines
         // below. `docs/decisions.md` C61 — the same confusion, seven times.
         if self.zoom.id == FAR.id {
-            match &ctx.assets.chrome {
-                Some(c) => c.draw_box(canvas, 0, 412, 30, 4, 0),
-                None => widget::panel(canvas, ink, Rect::new(0, 412, 480, 64)),
+            if ctx.assets.is_original() && canvas.has_detail() {
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    0,
+                    412,
+                    480,
+                    64,
+                    crate::original::ui_chrome::Surface::DarkOak,
+                    crate::original::ui_chrome::Border::RivetedGold,
+                );
+            } else {
+                match &ctx.assets.chrome {
+                    Some(c) => c.draw_box(canvas, 0, 412, 30, 4, 0),
+                    None => widget::panel(canvas, ink, Rect::new(0, 412, 480, 64)),
+                }
             }
             let pen = crate::shell::Pen {
                 assets: &ctx.assets.shell,
