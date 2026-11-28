@@ -28,6 +28,22 @@ pub(crate) fn draw_units(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ctx, cli
             let centre = (ax + sprite.walk.0 + sprite.nudge.0, ay + sprite.walk.1 + sprite.nudge.1);
             super::detail::cart(canvas, centre, unit.facing >= 5, clip);
             true
+        } else if canvas.has_detail()
+            && screen.zoom.set == 0
+            && matches!(unit.kind, l2_kingdom::UnitKind::Army | l2_kingdom::UnitKind::PeasantMob)
+        {
+            let (ax, ay) = campaign::unit_anchor(screen.view, &screen.zoom, tile);
+            let centre = (ax + sprite.walk.0 + sprite.nudge.0, ay + sprite.walk.1 + sprite.nudge.1);
+            super::detail::army(
+                canvas,
+                centre,
+                unit.shield,
+                unit.kind == l2_kingdom::UnitKind::PeasantMob,
+                unit.facing,
+                screen.flag_phase,
+                clip,
+            );
+            true
         } else {
             campaign::draw_unit(canvas, &ctx.assets.map, screen.view, &screen.zoom, tile, sprite, clip)
         };
@@ -42,9 +58,16 @@ pub(crate) fn draw_units(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ctx, cli
             _ => None,
         };
         if let (true, Some((frame, at))) = (drawn, banner) {
-            campaign::draw_unit_banner(
-                canvas, &ctx.assets.map, screen.view, &screen.zoom, tile, sprite, frame, at, clip,
-            );
+            if canvas.has_detail() && screen.zoom.set == 0 && unit.kind == l2_kingdom::UnitKind::Army {
+                let (ax, ay) = campaign::unit_anchor(screen.view, &screen.zoom, tile);
+                let bx = ax + sprite.walk.0 + sprite.nudge.0 + 4;
+                let by = ay + sprite.walk.1 + sprite.nudge.1 - 38;
+                super::detail::flag(canvas, (bx, by), frame, clip);
+            } else {
+                campaign::draw_unit_banner(
+                    canvas, &ctx.assets.map, screen.view, &screen.zoom, tile, sprite, frame, at, clip,
+                );
+            }
         }
         if !drawn && (debug || !unit.is_garrisoned()) {
             let colour = ink.realm.get(unit.owner as usize).copied().unwrap_or(ink.dim);

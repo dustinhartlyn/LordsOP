@@ -173,6 +173,24 @@ impl<'a> Pen<'a> {
     /// is visibly ours.
     pub fn window(&self, canvas: &mut Canvas, x: i32, y: i32, cols: i32, rows: i32, set: usize) {
         l2_net::trace_do!(if set == 1 { l2_net::trace_leaf!("draw", 0x004093E0, "Ui_DrawBoxStyle1", a0 = x, a1 = y, a2 = cols, a3 = rows; ()) } else { l2_net::trace_leaf!("draw", 0x00409397, "Ui_DrawBox", x = x, y = y, cols = cols, rows = rows; ()) });
+        if self.assets.original && canvas.has_detail() {
+            let (w, h) = (cols * 16, rows * 16);
+            crate::original::ui_chrome::shadow(canvas, x, y, w, h);
+            crate::original::ui_chrome::panel(
+                canvas,
+                x,
+                y,
+                w,
+                h,
+                if set == 1 {
+                    crate::original::ui_chrome::Surface::DarkOak
+                } else {
+                    crate::original::ui_chrome::Surface::Stone
+                },
+                crate::original::ui_chrome::Border::RivetedGold,
+            );
+            return;
+        }
         l2_net::trace_leaf!("draw", 0, "hold"; match self.chrome {
             Some(c) => c.draw_box(canvas, x, y, cols, rows, set),
             None => {

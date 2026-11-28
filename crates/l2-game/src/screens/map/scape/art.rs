@@ -31,10 +31,10 @@ const SNOW: Rgb = [228, 237, 231];
 pub(super) const CROWN_MARGIN: i32 = 10;
 
 const GRASS: [[Rgb; 3]; 4] = [
-    [[71, 101, 44], [110, 134, 57], [144, 136, 65]],
-    [[74, 102, 41], [121, 139, 53], [154, 138, 63]],
-    [[87, 99, 43], [130, 128, 55], [156, 127, 62]],
-    [[94, 91, 71], [132, 123, 96], [157, 143, 110]],
+    [[66, 108, 42], [116, 148, 58], [156, 152, 68]],
+    [[70, 110, 38], [124, 150, 54], [164, 150, 64]],
+    [[86, 102, 42], [134, 132, 54], [164, 134, 62]],
+    [[96, 94, 74], [134, 126, 98], [160, 146, 114]],
 ];
 
 const LEAVES: [[Rgb; 3]; 4] = [
@@ -129,11 +129,10 @@ pub(super) fn terrain(
     let litter = mix(LEAVES[season][0], shade(colors.pine, 17.0), ramp(sod, 0.24, 0.73));
     pigment = mix(pigment, litter, stand * if near { 0.76 } else { 0.94 });
     let lift = elevation.max(0.0) * 0.075 + crown * 0.37 / (1.0 + crown * 1.52);
-    // Damp, uncultivated hollows carry occasional low hawthorn and scrub,
-    // distinct from the dense forest and clear of building lots and traffic.
+    // Only occasional natural saplings in untended damp hollows (no noisy scatter dots).
     let scrub = if near && woodland < 0.12 {
         let hollow = (1.0 - knolls) * 0.58 + sod * 0.42;
-        ramp(hollow, 0.47, 0.66) * 0.29 * shoreline * (1.0 - tended) * (1.0 - rock)
+        ramp(hollow, 0.56, 0.74) * 0.22 * shoreline * (1.0 - tended) * (1.0 - rock)
     } else { 0.0 };
     let mut surface = Surface { pigment, elevation, canopy: stand.max(scrub), lift };
     if works.foundation.is_some() || works.road.is_some() || works.tracks != 0 {
@@ -251,107 +250,102 @@ fn lane_distance(links: u8, (s, t): Point, (across_u, across_v): Point) -> Point
     (best.0.sqrt(), best.1)
 }
 
-// Near woodland is a projection from sampled roots rather than bubbles in
-// the DEM with a second row of unrelated vector props around each tile.
+// Near woodland stamps real pre-rendered AoE2 oak and conifer pine sprites
+// in world-space cohorts, with ground shadows and seasonal foliage grading.
 pub(super) fn woodland(
     band: &Band, samples: &Band, end_y: i32, surface: &[Surface], pixels: &mut [Rgb],
     seed: u32, season: usize,
 ) {
     let x0 = band.diagonal;
-    let x1 = x0 + (pixels.len() / band.stride) as i32;
+    let width = (pixels.len() / band.stride) as i32;
+    let x1 = x0 + width;
     let y0 = band.along;
     let y1 = y0 + band.stride as i32;
-    const DX: i32 = 12;
-    const DY: i32 = 8;
-    // Stable world-space cohorts. Shadows go down before any of the trees;
-    // then deeper roots paint first, including crowns clipped by the atlas.
+    const DX: i32 = 15;
+    const DY: i32 = 10;
+    let trees = art_pack::prop_trees();
+    let base_tint = match season {
+        0 => [1.02, 1.05, 0.96],
+        1 => [1.04, 1.02, 0.92],
+        2 => [1.22, 0.92, 0.68],
+        _ => [0.90, 0.96, 1.04],
+    };
+    let snow = if season == 3 { 0.72 } else { 0.0 };
+
     for shadow in [true, false] {
-        for row in (y0 - 7).div_euclid(DY)..=(end_y - 1).div_euclid(DY) {
-            for col in (x0 - 18).div_euclid(DX)..=(x1 + CROWN_MARGIN - 1).div_euclid(DX) {
+        for row in (y0 - 12).div_euclid(DY)..=(end_y - 1).div_euclid(DY) {
+            for col in (x0 - 20).div_euclid(DX)..=(x1 + CROWN_MARGIN - 1).div_euclid(DX) {
                 let key = hash(col, row, seed ^ 0x31b);
-                let d = col * DX + (key as i32 & 7) + (row & 1) * 3;
+                let d = col * DX + (key as i32 & 7) + (row & 1) * 4;
                 let k = row * DY + ((key >> 4) as i32 & 7);
-                if !(x0 - 18..x1 + CROWN_MARGIN).contains(&d) || !(y0 - 7..end_y).contains(&k) {
+                if !(x0 - 20..x1 + CROWN_MARGIN).contains(&d) || !(y0 - 12..end_y).contains(&k) {
                     continue;
                 }
                 let ground = surface[samples.index(d, k)];
-                if ground.canopy <= 0.17 + unit(key >> 9) * 0.66 {
+                if ground.canopy <= 0.22 + unit(key >> 9) * 0.62 {
                     continue;
                 }
                 let root_y = k - (ground.lift * super::NEAR_STEPS as f32).round() as i32;
                 let grove = hash(col.div_euclid(4), row.div_euclid(5), seed ^ 0x39bf);
-                let sapling = ground.canopy < 0.31;
+                let sapling = ground.canopy < 0.32;
                 let spruce = !sapling && ((key >> 28) & 7) < 3 + ((grove >> 6) & 3);
-                let height = if sapling { 5 + ((key >> 20) as i32 & 3) }
-                    else { 8 + ((key >> 20) as i32 & 7) + (ground.canopy * 2.6) as i32 };
-                let radius = height as f32 * if spruce { 0.36 } else if sapling { 0.73 } else { 0.47 };
+                let height = if sapling {
+                    12.0 + ((key >> 20) as i32 & 3) as f32 * 1.5
+                } else if spruce {
+                    20.0 + ((key >> 20) as i32 & 7) as f32 * 1.8 + ground.canopy * 5.0
+                } else {
+                    17.0 + ((key >> 20) as i32 & 7) as f32 * 1.6 + ground.canopy * 4.5
+                };
                 if shadow {
-                    // A narrow root contact and a longer cast toward the same
-                    // lower-right direction used by buildings.
-                    for y in root_y.max(y0)..(root_y + 6).min(y1) {
-                        let a = (y - root_y) as f32 / 6.0;
-                        let tip = (height as f32 * 0.63 * a + 2.8) as i32;
-                        for x in (d - 2).max(x0)..(d + tip).min(x1) {
+                    for y in root_y.max(y0)..(root_y + 7).min(y1) {
+                        let a = (y - root_y) as f32 / 7.0;
+                        let tip = (height * 0.56 * a + 4.0) as i32;
+                        for x in (d - 4).max(x0)..(d + tip).min(x1) {
                             let p = band.index(x, y);
-                            let taper = 1.0 - ramp((x - d) as f32, tip as f32 * 0.41, tip as f32);
-                            pixels[p] = mix(pixels[p], [32, 42, 31], (1.0 - a) * taper * 0.47);
+                            let taper = 1.0 - ramp((x - d) as f32, tip as f32 * 0.40, tip as f32);
+                            pixels[p] = mix(pixels[p], [28, 38, 24], (1.0 - a) * taper * 0.45);
                         }
                     }
                     continue;
                 }
-                let lean = (unit(key >> 12) - 0.5) * 3.1;
-                let reach = radius.ceil() as i32 + 2;
-                let inv_radius = 1.0 / radius;
-                let [dark, middle, light] = LEAVES[season];
-                let tone = (unit(key >> 24) - 0.5) * 26.0;
-                let colors = [shade(dark, tone), shade(middle, tone), shade(light, tone),
-                    shade(mix(light, SNOW, 0.74), tone)];
-                for y in (root_y - height).max(y0)..=root_y.min(y1 - 1) {
-                    let z = (root_y - y) as f32 / height as f32;
-                    for x in (d - reach).max(x0)..(d + reach + 1).min(x1) {
-                        let a = (x - d) as f32 - lean * z;
-                        let crown = if spruce { spruce_face(a * inv_radius, z) } else { broadleaf_face(a * inv_radius, z) };
-                        let color = if let Some(face) = crown {
-                            colors[if face == 3 && (season != 3 || key & 3 == 0) { 2 } else { face }]
-                        } else if z < 0.65 && a.abs() <= 0.63 {
-                            if a <= 0.0 { [104, 76, 49] } else { [63, 50, 39] }
-                        } else {
-                            continue;
-                        };
-                        pixels[band.index(x, y)] = color;
-                    }
-                }
+                let slot = if spruce { 3 } else { ((key >> 16) as usize) % 3 };
+                let flip = (key & 256) != 0;
+                let var = (unit(key >> 24) - 0.5) * 0.14;
+                let tint = if spruce {
+                    // Conifers stay deep evergreen even in autumn!
+                    [
+                        (0.94 + var).clamp(0.7, 1.2),
+                        (1.00 + var * 0.6).clamp(0.7, 1.2),
+                        (0.94 + var * 0.4).clamp(0.7, 1.2),
+                    ]
+                } else {
+                    [
+                        (base_tint[0] + var).clamp(0.7, 1.35),
+                        (base_tint[1] + var * 0.7).clamp(0.7, 1.30),
+                        (base_tint[2] + var * 0.4).clamp(0.6, 1.20),
+                    ]
+                };
+                let dest_w = if spruce { height * 0.76 } else { height * 1.05 };
+                art_pack::stamp_atlas_cell_band(
+                    pixels,
+                    x0,
+                    y0,
+                    width,
+                    band.stride,
+                    trees,
+                    slot * 128,
+                    128,
+                    d as f32,
+                    root_y as f32 + 1.5,
+                    dest_w,
+                    height,
+                    tint,
+                    snow,
+                    flip,
+                );
             }
         }
     }
-}
-
-fn spruce_face(x: f32, z: f32) -> Option<usize> {
-    let phase = (1.0 - z) * 4.83 + x * 0.20;
-    let branch = phase - phase.floor();
-    let spread = (1.06 - z) * (0.42 + branch * 0.91);
-    if z < 0.23 || x.abs() > spread {
-        None
-    } else if branch > 0.81 {
-        Some(0)
-    } else if x + spread * 0.15 < 0.0 {
-        Some(if branch > 0.42 && z > 0.36 { 3 } else { 2 })
-    } else {
-        Some(1)
-    }
-}
-
-fn broadleaf_face(x: f32, z: f32) -> Option<usize> {
-    let lobes = [(x + 0.10, (z - 0.75) * 2.65), (x + 0.46, (z - 0.55) * 3.05),
-        (x - 0.37, (z - 0.54) * 3.18)];
-    for (a, b) in lobes {
-        if a.abs() * 0.76 + b.abs() + a.abs().max(b.abs()) * 0.34 < 0.64 {
-            return Some(if b > 0.12 && a < 0.04 { 3 }
-                else if a * 0.61 - b < -0.12 { 2 }
-                else if b > -0.18 { 1 } else { 0 });
-        }
-    }
-    None
 }
 
 pub(super) fn field(
@@ -574,49 +568,104 @@ impl<'a> Painter<'a> {
         }
     }
 
-    fn tree(&mut self, (x, y): Point, h: f32, _lean: f32) {
-        self.cast_shadow((x, y), h * 0.24, h * 0.75);
-        let sprite = art_pack::prop_oak();
+    fn season_tint(&self) -> [f32; 3] {
+        match self.season {
+            0 => [1.02, 1.04, 0.97],
+            1 => [1.04, 1.01, 0.93],
+            2 => [1.08, 0.96, 0.88],
+            _ => [0.92, 0.97, 1.05],
+        }
+    }
+
+    fn stamp_building(&mut self, slot: usize, (x, y): Point, w_logical: f32, flip: bool) {
+        let atlas = art_pack::prop_buildings();
         let px = self.transform.sx * x + self.transform.tx;
         let py = self.transform.sy * y + self.transform.ty;
-        let dest_h = (h * 1.48 * self.transform.sy).max(6.0);
-        let dest_w = dest_h * (sprite.width as f32 / sprite.height as f32);
-        let tint = match self.season {
-            0 => [1.02, 1.04, 0.96],
-            1 => [1.04, 1.01, 0.92],
-            2 => [1.22, 0.92, 0.72],
-            _ => [0.88, 0.96, 1.02],
+        let dest_w = (w_logical * self.transform.sx).max(8.0);
+        let dest_h = dest_w * (atlas.height as f32 / 128.0);
+        let snow = if self.season == 3 { 0.72 } else { 0.0 };
+        art_pack::stamp_atlas_cell(
+            self.image,
+            atlas,
+            slot * 128,
+            128,
+            px,
+            py,
+            dest_w,
+            dest_h,
+            self.season_tint(),
+            snow,
+            flip,
+        );
+    }
+
+    fn tree(&mut self, (x, y): Point, h: f32, lean: f32) {
+        self.cast_shadow((x, y), h * 0.24, h * 0.75);
+        let trees = art_pack::prop_trees();
+        let px = self.transform.sx * x + self.transform.tx;
+        let py = self.transform.sy * y + self.transform.ty;
+        let pick = (x.abs() as usize * 7 + y.abs() as usize * 13 + (lean > 0.0) as usize) % 4;
+        let dest_h = (h * 1.56 * self.transform.sy).max(7.0);
+        let dest_w = if pick == 3 { dest_h * 0.94 } else { dest_h * 1.04 };
+        let tint = if pick == 3 {
+            [0.95, 1.02, 0.95]
+        } else {
+            match self.season {
+                0 => [1.02, 1.04, 0.96],
+                1 => [1.04, 1.01, 0.92],
+                2 => [1.22, 0.92, 0.72],
+                _ => [0.88, 0.96, 1.02],
+            }
         };
         let snow = if self.season == 3 { 0.75 } else { 0.0 };
-        art_pack::stamp_sprite(self.image, sprite, px, py + self.transform.sy * 1.2, dest_w, dest_h, tint, snow, false);
+        art_pack::stamp_atlas_cell(
+            self.image,
+            trees,
+            pick * 128,
+            128,
+            px,
+            py + self.transform.sy * 1.4,
+            dest_w,
+            dest_h,
+            tint,
+            snow,
+            lean < 0.0,
+        );
     }
 
     pub(super) fn town(&mut self, part: usize, tier: u8, seed: u32) {
-        let offset = ((seed >> 11 & 7) as f32 - 3.5) * 0.42;
-        let w = 9.4 + f32::from(tier) * 0.8;
+        let offset = ((seed >> 11 & 7) as f32 - 3.5) * 0.40;
+        let flip = (seed & 1) != 0;
         if part == 0 {
-            self.apron((4.2, 4.8), w, (0.0, 0.2));
-            if tier > 0 {
-                self.tower((-5.1, -2.0), 4.2, 16.0 + f32::from(tier) * 3.7, false);
-            }
-            self.house((4.2, 4.8), w, 8.5 + f32::from(tier) * 0.9, SLATE);
-            if tier == 2 {
-                self.house((-10.2, 5.5), 4.8, 5.7, CLAY);
+            self.apron((3.5, 6.2), 11.0 + f32::from(tier) * 0.9, (0.0, 0.2));
+            self.cast_shadow((3.5, 7.5), 11.5, 11.0 + f32::from(tier) * 2.0);
+            // Half-timbered red-roof AoE2 town manor hall
+            self.stamp_building(0, (3.2, 10.5), 25.0 + f32::from(tier) * 3.0, false);
+            if tier >= 1 {
+                self.cast_shadow((-11.5, 7.2), 6.2, 5.5);
+                self.stamp_building(1, (-11.2, 9.6), 14.5, flip);
             }
             return;
         }
-        let (back, front, roof) = match part {
-            1 => ((-12.5 + offset, -1.8), (1.8, 3.3), CLAY),
-            2 => ((-7.6, -3.2), (10.4 + offset, 0.7), TIMBER),
-            _ => ((-10.1 + offset, -2.9), (7.7, 4.2), SLATE),
+        let (back, front) = match part {
+            1 => ((-11.5 + offset, 1.6), (3.0, 7.4)),
+            2 => ((-7.2, 0.8), (10.5 + offset, 5.2)),
+            _ => ((-9.5 + offset, 1.2), (8.2, 8.2)),
         };
-        self.apron(back, 5.6, (0.0, 1.6));
-        self.apron(front, 7.1, (0.0, 1.6));
-        let ochre = shade(CLAY, 8.0 + (seed >> 5 & 7) as f32);
-        self.house(back, 5.4 + offset * 0.4, 5.7 + part as f32 * 0.36, ochre);
-        self.house(front, 7.0, 6.5, roof);
+        self.apron(back, 5.8, (0.0, 1.8));
+        self.apron(front, 7.2, (0.0, 1.8));
+        let (back_slot, front_slot) = match part {
+            1 => (4, 1), // Timber barn + thatched cottage A
+            2 => (1, 3), // Thatched cottage A + red-roof house
+            _ => (2, 1), // Thatched cottage B + thatched cottage A
+        };
+        self.cast_shadow(back, 6.4, 6.0);
+        self.stamp_building(back_slot, (back.0, back.1 + 3.2), 15.5, flip);
+        self.cast_shadow(front, 7.4, 6.8);
+        self.stamp_building(front_slot, (front.0, front.1 + 3.6), 17.8, !flip);
         if tier > 0 {
-            self.house((-3.0, 8.0), 4.7, 5.2, TIMBER);
+            self.cast_shadow((-2.5, 10.4), 5.6, 5.0);
+            self.stamp_building(2, (-2.5, 12.6), 14.2, flip);
         } else if part == 3 {
             let (x, y) = (-4.9, 6.8);
             self.cast_shadow((x, y + 0.26), 2.4, 2.9);
@@ -905,21 +954,32 @@ impl<'a> Painter<'a> {
             }), 0.48, shade(paving, 11.0), 137);
         }
         if built {
-            // Grounded stone apron, subtle approach path, and pre-rendered AoE2 limestone castle keep!
+            // Grounded stone apron + pre-rendered AoE2/EE fortress matching castle rank!
             self.cast_shadow((x + 2.0, y + 6.0), 26.0 + rank * 1.4, 24.0 + rank * 1.6);
-            let sprite = art_pack::prop_castle_keep();
             let px = self.transform.sx * x + self.transform.tx;
             let py = self.transform.sy * (y + 16.5) + self.transform.ty;
-            let scale_f = 0.92 + rank * 0.045;
-            let dest_w = 64.0 * scale_f * self.transform.sx;
-            let dest_h = dest_w * (sprite.height as f32 / sprite.width as f32);
-            let tint = match self.season {
-                2 => [1.04, 0.98, 0.92],
-                3 => [0.94, 0.98, 1.04],
-                _ => [1.0, 1.0, 1.0],
-            };
+            let tint = self.season_tint();
             let snow = if self.season == 3 { 0.72 } else { 0.0 };
-            art_pack::stamp_sprite(self.image, sprite, px, py, dest_w, dest_h, tint, snow, false);
+            if rank < 1.0 {
+                // Wooden Motte-and-Bailey: timber watchtower + longhouse keep
+                let parts = art_pack::prop_siege_parts();
+                let w_hall = 34.0 * self.transform.sx;
+                let h_hall = w_hall * (parts.height as f32 / 128.0);
+                art_pack::stamp_atlas_cell(self.image, parts, 3 * 128, 128, px + 4.0 * self.transform.sx, py - 2.0 * self.transform.sy, w_hall, h_hall, tint, snow, false);
+                let w_tow = 24.0 * self.transform.sx;
+                let h_tow = w_tow * (parts.height as f32 / 128.0);
+                art_pack::stamp_atlas_cell(self.image, parts, 2 * 128, 128, px - 12.0 * self.transform.sx, py + 1.0 * self.transform.sy, w_tow, h_tow, tint, snow, false);
+            } else {
+                let sprite = if rank >= 3.0 {
+                    art_pack::prop_castle_royal()
+                } else {
+                    art_pack::prop_castle_keep()
+                };
+                let scale_f = 0.94 + rank * 0.045;
+                let dest_w = 64.0 * scale_f * self.transform.sx;
+                let dest_h = dest_w * (sprite.height as f32 / sprite.width as f32);
+                art_pack::stamp_sprite(self.image, sprite, px, py, dest_w, dest_h, tint, snow, false);
+            }
             return;
         }
         let buff = shade(MASON, 16.0);
@@ -1017,102 +1077,54 @@ impl<'a> Painter<'a> {
 
     pub(super) fn industry(&mut self, site: Site, wrecked: bool, working: bool) {
         if wrecked {
-            for (x, y, r) in [(-10.4, 0.5, 3.9), (-1.6, 1.5, 4.9), (2.9, 6.0, 2.3), (9.9, 3.8, 3.7)] {
-                self.rock_fragment((x, y), r, MASON);
-                self.line((x - r, y + 1.22), (x + r * 0.63, y - 1.26), 1.15, shade(TIMBER, -15.0), 255);
-            }
+            let rocks = art_pack::prop_rock();
+            let px = self.transform.sx * 0.0 + self.transform.tx;
+            let py = self.transform.sy * 8.0 + self.transform.ty;
+            let w = 24.0 * self.transform.sx;
+            art_pack::stamp_atlas_cell(
+                self.image,
+                rocks,
+                0,
+                128,
+                px,
+                py,
+                w,
+                w,
+                [0.72, 0.68, 0.62],
+                if self.season == 3 { 0.6 } else { 0.0 },
+                false,
+            );
             return;
         }
         match site {
             Site::Quarry => {
-                self.cut_bank(MASON);
-                for (point, r) in [((-13.3, 2.8), 2.7), ((-3.1, 3.8), 2.3), ((13.1, 5.5), 2.3)] {
-                    self.rock_fragment(point, r, MASON);
-                }
-                self.cast_shadow((8.8, 4.4), 2.14, 13.0);
-                self.line((9.3, 4.1), (8.7, -10.9), 2.11, shade(TIMBER, -29.0), 255);
-                self.line((8.1, 4.4), (8.0, -11.0), 0.82, shade(TIMBER, 29.0), 255);
-                self.line((4.1, -11.0), (13.3, -10.2), 1.90, shade(TIMBER, 24.0), 255);
-                self.line((5.3, -10.8), (8.4, -5.2), 0.78, TIMBER, 255);
-                self.line((4.8, -10.9), (4.8, -2.5), 0.55, INK, 234);
-                self.rock_fragment((4.7, -1.5), 1.9, CREAM);
+                // Pre-rendered AoE2 terraced limestone quarry pit & wooden crane
+                self.stamp_building(5, (0.0, 12.2), 38.0, false);
             }
             Site::Forge => {
-                self.cast_shadow((5.7, -3.0), 1.8, 14.0);
-                self.chimney((5.7, -3.0), 1.8, 13.0, self.season == 3);
-                self.house((-1.5, 3.9), 9.2, 9.1, SLATE);
-                self.flow((-7.7, 3.2), (-5.5, -4.3), (-3.3, 3.2), 1.98, shade(MASON, -22.0), 255);
-                self.mark((-5.4, 1.5), 1.82, 2.18, shade(INK, -23.0), 255);
-                self.rock_fragment((-8.8, 4.4), 1.9, SHADE);
+                // Pre-rendered AoE2 red-roof stone smithy & forge workshop
+                self.apron((-1.0, 5.0), 9.5, (0.0, 1.5));
+                self.cast_shadow((-1.0, 5.5), 9.5, 9.0);
+                self.stamp_building(3, (-0.5, 10.6), 25.0, false);
+                if working {
+                    self.mark((-5.2, 2.2), 1.6, 1.4, [238, 134, 52], 210);
+                }
             }
             Site::Logging => {
-                self.tree((-11.4, -1.1), 10.9, -0.60);
-                self.tree((8.4, -3.8), 14.9, 0.74);
-                self.house((-4.8, 4.5), 5.9, 5.3, TIMBER);
-                self.cast_shadow((7.2, 7.6), 5.6, 2.3);
-                for (x, y, length) in [(4.3, 2.6, 11.4), (3.6, 4.5, 10.2), (3.2, 6.1, 10.4), (6.1, 3.2, 8.6)] {
-                    self.line((x, y), (x + length, y - 2.58), 2.11, shade(TIMBER, -20.0), 255);
-                    self.line((x + 0.27, y - 0.51), (x + length, y - 3.12), 0.64, shade(TIMBER, 34.0), 235);
-                    self.mark((x, y), 1.22, 0.94, [179, 129, 76], 255);
-                    if !self.far {
-                        self.mark((x + 0.10, y - 0.03), 0.70, 0.54, [132, 91, 48], 255);
-                        self.mark((x + 0.04, y - 0.11), 0.34, 0.27, [192, 142, 82], 255);
-                    }
-                }
+                // Flanking AoE2 trees + pre-rendered lumber cabin & stacked timber
+                self.tree((-15.0, -1.5), 11.5, -0.5);
+                self.tree((13.5, -3.5), 13.0, 0.6);
+                self.cast_shadow((0.0, 6.5), 11.5, 6.8);
+                self.stamp_building(6, (0.0, 12.2), 35.0, false);
             }
             Site::Mine => {
-                let slate = if self.season == 3 { [125, 141, 140] } else { [111, 112, 92] };
-                self.cut_bank(slate);
-                let p = |x, y| (x - 5.0, y + 0.86);
-                self.poly(&[p(-5.0, 1.2), p(-4.20, -3.65), p(-0.10, -5.13),
-                    p(4.3, -3.83), p(5.20, 1.13)], shade(TIMBER, -22.0));
-                self.poly(&[p(-3.52, 1.11), p(-3.12, -2.9), p(-0.11, -4.0),
-                    p(3.23, -2.92), p(3.63, 1.11)], [34, 33, 26]);
-                self.line(p(-4.25, -3.64), p(-0.11, -5.06), 0.69, shade(TIMBER, 31.0), 255);
-                self.line(p(-4.35, -3.02), p(-4.70, 0.92), 0.72, shade(TIMBER, 18.0), 239);
-                if !self.far {
-                    self.segments((-1..5).map(|i| {
-                        let x = i as f32 * 3.56 + 0.75;
-                        (p(x + 0.4, x * 0.16 - 0.32), p(x - 0.6, x * 0.16 + 2.98))
-                    }), 0.90, TIMBER, 227);
-                }
-                self.line(p(-0.91, 0.43), (13.5, 4.5), 0.70, shade(SHADE, -27.0), 255);
-                self.line(p(-2.0, 2.66), (12.6, 6.5), 0.79, shade(SHADE, -27.0), 255);
+                // Pre-rendered dark iron mine excavation & timber frame
+                self.stamp_building(7, (0.0, 12.2), 38.0, false);
                 if !working {
-                    self.cart((1.5, 3.5), SHADE);
+                    self.cart((1.5, 4.5), SHADE);
                 }
             }
         }
-    }
-
-    fn cut_bank(&mut self, shale: Rgb) {
-        let loam = earth(self.season)[0];
-        self.wash(&[(-21.9, 1.0), (-16.4, -4.1), (-9.0, -8.2), (-1.4, -9.0), (6.8, -6.0), (12.4, -2.1),
-            (10.5, 3.0), (5.8, 5.1), (-3.7, 6.2), (-13.9, 4.5)], loam, 213);
-        self.poly(&[(-19.3, 0.4), (-15.4, -4.6), (-8.7, -7.4), (-0.7, -8.4), (7.5, -5.6),
-            (9.4, -2.6), (5.6, 3.0), (-1.7, 4.7), (-11.7, 2.98)], shade(shale, -43.0));
-        self.poly(&[(-19.3, 0.4), (-15.4, -4.6), (-8.7, -7.4), (-0.7, -8.4), (7.5, -5.6),
-            (5.8, -4.12), (-0.7, -6.44), (-7.1, -5.49), (-13.2, -3.46), (-16.5, -0.03)], shade(shale, 15.0));
-        self.poly(&[(-16.3, 1.25), (-12.4, -2.55), (-6.4, -4.72), (-0.1, -5.35), (4.8, -3.40),
-            (3.5, -1.76), (-0.67, -3.38), (-6.82, -2.76), (-10.77, -1.19), (-13.96, 2.48)], shade(shale, -3.0));
-        self.poly(&[(-12.1, 2.17), (-8.5, -0.4), (-2.5, -1.51), (2.8, -0.33), (5.6, 3.0),
-            (-1.7, 4.7), (-7.71, 3.66)], shade(shale, -21.0));
-        if !self.far {
-            self.segments([((-13.4, -5.21), (-11.56, -4.02)), ((-4.23, -8.04), (-3.30, -6.88)),
-                ((1.95, -7.50), (0.63, -6.46)), ((-10.59, -3.13), (-9.42, -1.90)),
-                ((-3.15, -4.95), (-2.11, -3.77)), ((-4.46, -1.04), (-3.65, 1.10))],
-                0.61, shade(shale, -40.0), 227);
-        }
-    }
-
-    fn rock_fragment(&mut self, (x, y): Point, r: f32, stone: Rgb) {
-        let p = |a: f32, b: f32| (x + a * r, y + b * r * 0.56);
-        self.wash(&[p(-0.92, 0.17), p(0.52, -0.37), p(1.41, 0.31), p(0.84, 0.63), p(-0.3, 0.67)],
-            [44, 49, 32], 153);
-        self.poly(&[p(-1.0, 0.18), p(-0.51, -0.77), p(0.15, -1.18), p(0.88, -0.54), p(0.79, 0.32), p(-0.22, 0.51)],
-            shade(stone, -26.0));
-        self.poly(&[p(-1.0, 0.18), p(-0.51, -0.77), p(0.15, -1.18), p(0.47, -0.63), p(0.06, -0.22)],
-            shade(stone, 13.0));
     }
 
     fn cart(&mut self, (x, y): Point, color: Rgb) {

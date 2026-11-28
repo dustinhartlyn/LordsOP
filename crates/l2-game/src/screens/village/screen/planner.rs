@@ -18,8 +18,10 @@ const CARD: u8 = 10;
 const EDGE: u8 = 12;
 const MUTED: u8 = 15;
 const PAPER: u8 = 127;
-const TEAL: u8 = 71;
+const TEAL: u8 = 38; // Warm burnished gold accent
 const GOLD: u8 = 39;
+
+use crate::original::ui_chrome::{self, Border, Surface};
 
 const PANEL_RECT: Rect = Rect::new(16, 36, 448, 428);
 const FIRST_X: i32 = 30;
@@ -105,8 +107,13 @@ impl VillageScreen {
             caps: None,
         };
         let r = PANEL_RECT;
-        fill(canvas, Rect::new(r.x + 3, r.y + 4, r.w, r.h), INK);
-        fill(canvas, r, PANEL);
+        if canvas.has_detail() {
+            ui_chrome::shadow(canvas, r.x, r.y, r.w, r.h);
+            ui_chrome::panel(canvas, r.x, r.y, r.w, r.h, Surface::Stone, Border::RivetedGold);
+        } else {
+            fill(canvas, Rect::new(r.x + 3, r.y + 4, r.w, r.h), INK);
+            fill(canvas, r, PANEL);
+        }
         let owned = ctx.game.is_players(self.county);
         let county = self.county_ref(ctx);
         let has_grid = ctx.assets.village.as_ref().is_some_and(vill::VillageArt::has_grid);
@@ -119,45 +126,67 @@ impl VillageScreen {
                 weather,
                 Self::resource_flags(c),
             );
-        } else if let (Some(c), Some(art)) = (county, ctx.assets.village.as_ref()) {
-            art.draw_scene(canvas, SCENE_TOP);
-            if ctx.game.kingdom.options.advanced_farming {
-                art.draw_tops(canvas, c.weather.index() as usize);
+            // Left and right dark-oak atlas rails framing the painted valley panorama
+            ui_chrome::panel(canvas, FIRST_X, SCENE_TOP, vill::SCENE_X - FIRST_X, SCENE_BOTTOM - SCENE_TOP, Surface::DarkOak, Border::None);
+            ui_chrome::panel(canvas, vill::SCENE_X + vill::SCENE_W, SCENE_TOP, 21, SCENE_BOTTOM - SCENE_TOP, Surface::DarkOak, Border::None);
+            // Ornate compass rose on the dark-oak rail
+            pen.body(canvas, 44, 121, "N", GOLD);
+            ui_chrome::rule(canvas, 46, 140, 1, 24, [168, 134, 78, 220]);
+            ui_chrome::rule(canvas, 37, 152, 19, 1, [168, 134, 78, 220]);
+            ui_chrome::rule(canvas, 45, 148, 3, 9, [228, 186, 98, 255]);
+            ui_chrome::rule(canvas, 42, 151, 9, 3, [228, 186, 98, 255]);
+            ui_chrome::rule(canvas, 46, 152, 1, 1, [255, 245, 216, 255]);
+            ui_chrome::frame(canvas, FIRST_X - 1, SCENE_TOP - 1, WORK_AREA.w + 2, SCENE_BOTTOM - SCENE_TOP + 2, true);
+        } else {
+            if let (Some(c), Some(art)) = (county, ctx.assets.village.as_ref()) {
+                art.draw_scene(canvas, SCENE_TOP);
+                if ctx.game.kingdom.options.advanced_farming {
+                    art.draw_tops(canvas, c.weather.index() as usize);
+                }
+                let resources = Self::resource_flags(c);
+                art.draw_resources(canvas, resources, SCENE_TOP);
+                art.draw_animations(canvas, resources, SCENE_TOP, &self.clock);
             }
-            let resources = Self::resource_flags(c);
-            art.draw_resources(canvas, resources, SCENE_TOP);
-            art.draw_animations(canvas, resources, SCENE_TOP, &self.clock);
+            fill(canvas, Rect::new(r.x, r.y, r.w, SCENE_TOP - r.y), PANEL);
+            fill(canvas, Rect::new(r.x, SCENE_BOTTOM, r.w, r.y + r.h - SCENE_BOTTOM), PANEL);
+            canvas.fill_rect(FIRST_X, SCENE_TOP, vill::SCENE_X - FIRST_X, SCENE_BOTTOM - SCENE_TOP, INK);
+            canvas.fill_rect(vill::SCENE_X + vill::SCENE_W, SCENE_TOP, 21, SCENE_BOTTOM - SCENE_TOP, INK);
+            pen.body(canvas, 44, 121, "N", MUTED);
+            canvas.fill_rect(46, 140, 1, 24, MUTED);
+            canvas.fill_rect(37, 152, 19, 1, MUTED);
+            canvas.fill_rect(45, 148, 3, 9, TEAL);
+            canvas.fill_rect(42, 151, 9, 3, TEAL);
+            canvas.fill_rect(46, 152, 1, 1, PAPER);
+            pen.outline(canvas, FIRST_X, SCENE_TOP - 1, WORK_AREA.w + 2, SCENE_BOTTOM - SCENE_TOP + 2, EDGE);
+            pen.outline(canvas, r.x, r.y, r.w, r.h, EDGE);
+            canvas.fill_rect(r.x + 1, r.y + 1, r.w - 2, 2, TEAL);
         }
-        // Crop the scene to its panoramic strip. The sides connect the inset
-        // painting to the rest of the planner without hiding the campaign UI.
-        fill(canvas, Rect::new(r.x, r.y, r.w, SCENE_TOP - r.y), PANEL);
-        fill(canvas, Rect::new(r.x, SCENE_BOTTOM, r.w, r.y + r.h - SCENE_BOTTOM), PANEL);
-        canvas.fill_rect(FIRST_X, SCENE_TOP, vill::SCENE_X - FIRST_X, SCENE_BOTTOM - SCENE_TOP, INK);
-        canvas.fill_rect(vill::SCENE_X + vill::SCENE_W, SCENE_TOP, 21, SCENE_BOTTOM - SCENE_TOP, INK);
-        // A small compass on the dark atlas rail.
-        pen.body(canvas, 44, 121, "N", MUTED);
-        canvas.fill_rect(46, 140, 1, 24, MUTED);
-        canvas.fill_rect(37, 152, 19, 1, MUTED);
-        canvas.fill_rect(45, 148, 3, 9, TEAL);
-        canvas.fill_rect(42, 151, 9, 3, TEAL);
-        canvas.fill_rect(46, 152, 1, 1, PAPER);
-        pen.outline(canvas, FIRST_X, SCENE_TOP - 1, WORK_AREA.w + 2, SCENE_BOTTOM - SCENE_TOP + 2, EDGE);
-        pen.outline(canvas, r.x, r.y, r.w, r.h, EDGE);
-        canvas.fill_rect(r.x + 1, r.y + 1, r.w - 2, 2, TEAL);
 
         pen.body(canvas, FIRST_X, 47, if owned { "VILLAGE / WORKFORCE" } else { "VILLAGE / VIEW ONLY" }, TEAL);
         let title = crate::screens::county::county_name(ctx, self.county);
         pen.heading(canvas, FIRST_X, 65, &title, PAPER);
         let hovered = CLOSE.contains(self.pointer.0, self.pointer.1);
-        fill(canvas, CLOSE, if hovered { GOLD } else { EDGE });
+        if canvas.has_detail() {
+            ui_chrome::card(canvas, CLOSE.x, CLOSE.y, CLOSE.w, CLOSE.h, if hovered { Surface::Gold } else { Surface::Bronze }, hovered, None);
+        } else {
+            fill(canvas, CLOSE, if hovered { GOLD } else { EDGE });
+        }
         pen.body_centred(canvas, CLOSE.x, CLOSE.y + 7, CLOSE.w, "Close", if hovered { INK } else { PAPER });
         pen.body(canvas, FIRST_X, 224, "Work sites", PAPER);
         if let Some(c) = county {
             pen.number_in(Face::Body, canvas, 311, 224, c.pop_band, ' ', " workers per group", MUTED);
-            fill(canvas, Rect::new(vill::SCENE_X + 7, 186, 128, 24), INK);
+            if canvas.has_detail() {
+                ui_chrome::panel(canvas, vill::SCENE_X + 7, 186, 128, 24, Surface::DarkOak, Border::Gold);
+            } else {
+                fill(canvas, Rect::new(vill::SCENE_X + 7, 186, 128, 24), INK);
+            }
             pen.number_in(Face::Body, canvas, vill::SCENE_X + 11, 193, c.population, ' ', " residents", PAPER);
             if ctx.game.kingdom.options.advanced_farming {
-                fill(canvas, Rect::new(323, 186, 97, 24), INK);
+                if canvas.has_detail() {
+                    ui_chrome::panel(canvas, 323, 186, 97, 24, Surface::DarkOak, Border::Gold);
+                } else {
+                    fill(canvas, Rect::new(323, 186, 97, 24), INK);
+                }
                 pen.body_centred(canvas, 323, 193, 97, c.weather.name(), PAPER);
             }
             self.draw_sites(canvas, &pen, c, owned, has_grid);
@@ -204,15 +233,44 @@ impl VillageScreen {
             } else {
                 ("Staffed", TEAL)
             };
-            fill(canvas, r, if missing { INK } else { CARD });
-            pen.outline(canvas, r.x, r.y, r.w, r.h, if selected || hot && self.phase == Phase::Carry { GOLD } else if hot { TEAL } else { EDGE });
+            if canvas.has_detail() {
+                let surf = if missing { Surface::DarkOak } else { Surface::Oak };
+                ui_chrome::card(canvas, r.x, r.y, r.w, r.h, surf, selected || hot, None);
+            } else {
+                fill(canvas, r, if missing { INK } else { CARD });
+                pen.outline(canvas, r.x, r.y, r.w, r.h, if selected || hot && self.phase == Phase::Carry { GOLD } else if hot { TEAL } else { EDGE });
+            }
             pen.body(canvas, r.x + 7, r.y + 6, name(c, cluster, slot), if missing { MUTED } else { PAPER });
             let count_face = if workers < 10_000 { Face::Heading } else { Face::Body };
             pen.number_in(count_face, canvas, r.x + 3, r.y + 26, workers, ' ', "", PAPER);
-            canvas.fill_rect(r.x + 7, r.y + 54, r.w - 14, 1, EDGE);
+            if canvas.has_detail() {
+                ui_chrome::rule(canvas, r.x + 7, r.y + 54, r.w - 14, 1, [146, 114, 68, 175]);
+            } else {
+                canvas.fill_rect(r.x + 7, r.y + 54, r.w - 14, 1, EDGE);
+            }
             pen.body(canvas, r.x + 7, r.y + 58, status, color);
             for (group, &value) in icons[cluster].iter().enumerate() {
                 let (x, y) = group_point(cluster, group);
+                if canvas.has_detail() {
+                    match value {
+                        0 => continue,
+                        vill::ICON_SHORTFALL => {
+                            ui_chrome::frame(canvas, x - 2, y - 1, 5, 3, false);
+                            continue;
+                        }
+                        _ => {
+                            let rgba = if selected && self.selected[group] {
+                                [250, 212, 108, 255]
+                            } else if !owned || missing {
+                                [140, 120, 92, 220]
+                            } else {
+                                [214, 172, 86, 255]
+                            };
+                            ui_chrome::rule(canvas, x - 2, y - 1, 5, 3, rgba);
+                        }
+                    }
+                    continue;
+                }
                 let color = match value {
                     0 => continue,
                     vill::ICON_SHORTFALL => {
@@ -230,8 +288,20 @@ impl VillageScreen {
 
     fn draw_planner_help(&self, canvas: &mut Canvas, pen: &Pen<'_>, county: Option<&County>, owned: bool, has_grid: bool) {
         let r = Rect::new(FIRST_X, 403, WORK_AREA.w, 48);
-        fill(canvas, r, INK);
-        canvas.fill_rect(r.x, r.y, 2, r.h, if self.phase == Phase::Idle { TEAL } else { GOLD });
+        if canvas.has_detail() {
+            ui_chrome::panel(canvas, r.x, r.y, r.w, r.h, Surface::DarkOak, Border::Bevel);
+            ui_chrome::rule(
+                canvas,
+                r.x + 2,
+                r.y + 2,
+                2,
+                r.h - 4,
+                if self.phase == Phase::Idle { [214, 174, 92, 255] } else { [248, 208, 108, 255] },
+            );
+        } else {
+            fill(canvas, r, INK);
+            canvas.fill_rect(r.x, r.y, 2, r.h, if self.phase == Phase::Idle { TEAL } else { GOLD });
+        }
         let x = r.x + 9;
         if !has_grid {
             pen.body(canvas, x, 410, "Work site controls unavailable", GOLD);

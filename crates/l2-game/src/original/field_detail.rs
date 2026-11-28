@@ -220,55 +220,62 @@ fn oval(tile: &mut Pixmap, x: f32, y: f32, rx: f32, ry: f32, inner: [u8; 4], edg
 }
 
 fn crag(tile: &mut Pixmap, x: f32, y: f32, seed: u32) {
-    let w = 5.8 + ((seed >> 6) & 7) as f32 * 0.34;
-    let h = 3.4 + ((seed >> 9) & 7) as f32 * 0.30;
-    oval(tile, x + 2.0, y + 0.80, w * 1.36, h * 0.77, [43, 52, 35, 148], [43, 52, 35, 0]);
-    let skew = ((seed >> 12) & 7) as f32 * 0.20 - 0.70;
-    let cast = ((seed >> 15) & 7) as u8;
-    let fill = |tile: &mut Pixmap, points: &[(f32, f32)], color: [u8; 4]| {
-        let mut path = PathBuilder::new();
-        let &(a, b) = &points[0];
-        path.move_to(x + (a + skew * b) * w, y + b * h);
-        for &(a, b) in &points[1..] { path.line_to(x + (a + skew * b) * w, y + b * h); }
-        path.close();
-        let mut paint = Paint::default();
-        paint.set_color(rgba(color));
-        tile.fill_path(&path.finish().unwrap(), &paint, FillRule::Winding, scale(), None);
-    };
-    fill(tile, &[(-0.98, -0.31), (-0.44, -0.80), (0.27, -0.84), (0.76, -0.57),
-        (0.65, -0.21), (1.09, 0.11), (0.96, 0.45), (0.32, 0.70), (-0.49, 0.55), (-1.04, 0.33)],
-        [77 + cast, 77 + cast, 61 + cast, 255]);
-    fill(tile, &[(-0.98, -0.31), (-0.44, -0.80), (0.27, -0.84), (0.76, -0.57),
-        (0.39, -0.25), (-0.09, -0.10), (-0.45, 0.25), (-1.04, 0.33)],
-        [139 + cast, 132 + cast, 103 + cast, 255]);
-    fill(tile, &[(0.39, -0.25), (0.65, -0.21), (1.09, 0.11), (0.73, 0.28), (0.30, 0.45),
-        (-0.28, 0.39), (-0.45, 0.25), (-0.05, 0.17)], [112 + cast, 110 + cast, 83 + cast, 255]);
-    let mut strata = PathBuilder::new();
-    strata.move_to(x - w * 0.71, y - h * 0.54);
-    strata.line_to(x - w * 0.26, y - h * 0.37);
-    strata.line_to(x + w * 0.16, y - h * 0.42);
-    strata.move_to(x - w * 0.68, y - h * 0.02);
-    strata.line_to(x - w * 0.44, y - h * 0.20);
-    strata.line_to(x + w * 0.07, y - h * 0.26);
-    stroke(tile, &strata.finish().unwrap(), [188, 173, 131, 123], 0.48);
+    let w = 14.0 + ((seed >> 6) & 7) as f32 * 0.9;
+    oval(tile, x + 2.0, y + 1.5, w * 0.52, w * 0.28, [30, 42, 26, 142], [30, 42, 26, 0]);
+    let rocks = art_pack::prop_rock();
+    let slot = ((seed >> 12) as usize) & 1;
+    let flip = ((seed >> 15) & 1) != 0;
+    let dest = w * SCALE as f32;
+    let shift = (((seed >> 17) & 7) as f32 - 3.5) * 0.02;
+    art_pack::stamp_atlas_cell(
+        tile,
+        rocks,
+        slot * 128,
+        128,
+        x * SCALE as f32,
+        (y + 4.0) * SCALE as f32,
+        dest,
+        dest,
+        [1.0 + shift, 1.0 + shift * 0.7, 0.98],
+        0.0,
+        flip,
+    );
 }
 
 fn tree(tile: &mut Pixmap, x: f32, y: f32, r: f32) {
-    // Grounded high-overhead circular shadow + pre-rendered AoE2 sunlit oak tree sprite!
-    oval(tile, x + 2.0, y + 0.2, r * 1.45, r * 0.72, [26, 44, 30, 158], [26, 44, 30, 0]);
-    let sprite = art_pack::prop_oak();
-    let dest_h = (r * 3.35 * SCALE as f32).max(16.0);
-    let dest_w = dest_h * (sprite.width as f32 / sprite.height as f32);
-    let flip = ((x * 13.0 + y * 7.0) as i32 & 1) != 0;
-    let tint_shift = (((x * 5.0 + y * 11.0) as i32 & 7) as f32 - 3.5) * 0.018;
-    art_pack::stamp_sprite(
+    // Grounded high-overhead circular shadow + multi-variety AoE2 oak & pine sprites!
+    let seed = noise((x * 16.0) as i32, (y * 16.0) as i32, 0x51a7_3c29);
+    let slot = (seed as usize) % 4;
+    let is_pine = slot == 3;
+    oval(
         tile,
-        sprite,
+        x + 2.2,
+        y + 0.4,
+        r * if is_pine { 1.15 } else { 1.48 },
+        r * 0.72,
+        [24, 42, 26, 155],
+        [24, 42, 26, 0],
+    );
+    let trees = art_pack::prop_trees();
+    let dest_h = (r * if is_pine { 4.0 } else { 3.45 } * SCALE as f32).max(18.0);
+    let dest_w = dest_h * if is_pine { 0.80 } else { 1.02 };
+    let flip = ((seed >> 4) & 1) != 0;
+    let shift = (((seed >> 8) & 7) as f32 - 3.5) * 0.022;
+    let tint = if is_pine {
+        [0.95 + shift * 0.5, 1.02 + shift * 0.5, 0.95]
+    } else {
+        [1.02 + shift, 1.03 + shift * 0.6, 0.95]
+    };
+    art_pack::stamp_atlas_cell(
+        tile,
+        trees,
+        slot * 128,
+        128,
         x * SCALE as f32,
-        (y + 1.2) * SCALE as f32,
+        (y + 1.5) * SCALE as f32,
         dest_w,
         dest_h,
-        [1.0 + tint_shift, 1.02 + tint_shift * 0.6, 0.96],
+        tint,
         0.0,
         flip,
     );

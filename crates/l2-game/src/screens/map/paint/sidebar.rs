@@ -33,12 +33,26 @@ const CARD: u8 = SLATE + 1;
 const EDGE: u8 = SLATE + 2;
 const MUTED: u8 = SLATE + 6;
 const WATER: u8 = 64;
-const HOVER: u8 = WATER + 2;
-const TEAL: u8 = WATER + 6;
+const HOVER: u8 = 42;
+const TEAL: u8 = 38; // Warm burnished gold accent in medieval chrome
 const GOLD: u8 = 39;
 const CREAM: u8 = 127;
 const CORAL: u8 = 87;
 const LILAC: u8 = 102;
+
+use crate::original::ui_chrome::{self, Border, Surface};
+
+fn ink_rgb(colour: u8) -> [u8; 3] {
+    match colour {
+        INK => [26, 18, 12],
+        GOLD | TEAL => [236, 198, 110],
+        CREAM => [252, 242, 214],
+        CORAL => [238, 118, 92],
+        LILAC => [206, 152, 214],
+        MUTED => [168, 148, 118],
+        _ => [186, 156, 102],
+    }
+}
 
 const LEFT: i32 = PANEL.x + 10;
 const RIGHT: i32 = PANEL.x + PANEL.w - 10;
@@ -70,7 +84,13 @@ pub(super) fn draw(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ctx) {
         title: ctx.assets.shell.heading.as_ref(),
     };
     fill(canvas, PANEL, SLATE);
-    canvas.fill_rect(PANEL.x, PANEL.y, 1, PANEL.h, INK);
+    if canvas.has_detail() {
+        ui_chrome::panel(canvas, PANEL.x, PANEL.y, PANEL.w, PANEL.h, Surface::Stone, Border::None);
+        ui_chrome::rule(canvas, PANEL.x, PANEL.y, 1, PANEL.h, [28, 18, 11, 255]);
+        ui_chrome::rule(canvas, PANEL.x + 1, PANEL.y, 1, PANEL.h, [190, 152, 86, 235]);
+    } else {
+        canvas.fill_rect(PANEL.x, PANEL.y, 1, PANEL.h, INK);
+    }
     ui.minimap(screen, canvas, ctx);
     ui.county(canvas, ctx);
     ui.actions(canvas, ctx);
@@ -142,7 +162,11 @@ impl Dashboard<'_> {
             canvas.fill_rect(hit.x0, hit.y0, side, side, WATER);
             centre(canvas, self.body, hit.x0 + side / 2, 81, "Map unavailable", MUTED);
         }
-        canvas.fill_rect(hit.x0, hit.y1, side, 1, EDGE);
+        if canvas.has_detail() {
+            ui_chrome::frame(canvas, hit.x0, hit.y0, side, side + 1, true);
+        } else {
+            canvas.fill_rect(hit.x0, hit.y1, side, 1, EDGE);
+        }
 
         for (i, (label, symbol)) in [
             ("Work", WORK), ("Food", FOOD), ("Mood", MOOD),
@@ -170,7 +194,11 @@ impl Dashboard<'_> {
             Some(_) => ("FOREIGN COUNTY", MUTED),
             None => ("COUNTY ATLAS", TEAL),
         };
-        canvas.fill_rect(PANEL.x + 4, 159, 2, 19, colour);
+        if canvas.has_detail() {
+            ui_chrome::rule(canvas, PANEL.x + 5, 158, 2, 20, [218, 178, 96, 240]);
+        } else {
+            canvas.fill_rect(PANEL.x + 4, 159, 2, 19, colour);
+        }
         label(canvas, self.small, LEFT, 154, kicker, colour);
         let mut buf = [0; 24];
         let name = if county.is_some() {
@@ -220,7 +248,12 @@ impl Dashboard<'_> {
             if c.ration_achieved < c.ration_wanted { CORAL } else { CREAM });
         for i in 0..5 {
             let (x, y) = (555, 190 + (4 - i) * 9);
-            canvas.fill_rect(x, y, 6, 5, if i <= i32::from(c.health_band) { TEAL } else { EDGE });
+            if canvas.has_detail() {
+                let c = if i <= i32::from(c.health_band) { [228, 186, 98, 255] } else { [54, 42, 32, 230] };
+                ui_chrome::rule(canvas, x, y, 6, 5, c);
+            } else {
+                canvas.fill_rect(x, y, 6, 5, if i <= i32::from(c.health_band) { TEAL } else { EDGE });
+            }
         }
         self.workforce(canvas, c);
     }
@@ -255,9 +288,15 @@ impl Dashboard<'_> {
         }
         // The endpoints agree with split_from_click: x 531 represents 0%, x 581 100%.
         let thumb = 531 + share / 2;
-        canvas.fill_rect(531, slider.y + 12, 51, 3, EDGE);
-        canvas.fill_rect(531, slider.y + 12, thumb - 531, 3, TEAL);
-        tile(canvas, Rect::new(thumb - 3, slider.y + 8, 7, 11), GOLD, CREAM);
+        if canvas.has_detail() {
+            ui_chrome::rule(canvas, 531, slider.y + 12, 51, 3, [34, 24, 16, 245]);
+            ui_chrome::rule(canvas, 531, slider.y + 12, (thumb - 531).max(0), 3, [218, 174, 88, 255]);
+            ui_chrome::card(canvas, thumb - 3, slider.y + 8, 7, 11, Surface::Gold, true, None);
+        } else {
+            canvas.fill_rect(531, slider.y + 12, 51, 3, EDGE);
+            canvas.fill_rect(531, slider.y + 12, thumb - 531, 3, TEAL);
+            tile(canvas, Rect::new(thumb - 3, slider.y + 8, 7, 11), GOLD, CREAM);
+        }
         label(canvas, self.small, slider.x + 5, slider.y + 26,
             formatted(&mut buf, format_args!("Farm {}%", 100 - share)), CREAM);
         right(canvas, self.small, slider.x + slider.w - 5, slider.y + 26,
@@ -291,14 +330,23 @@ impl Dashboard<'_> {
             let bg = if over { HOVER } else { CARD };
             if hit.h < 12 {
                 // Only the fifth industry job can land in the original's 8px final row.
-                fill(canvas, Rect::new(x, y, col.w - 12, hit.h), bg);
+                if canvas.has_detail() {
+                    ui_chrome::card(canvas, x, y, col.w - 12, hit.h, Surface::DarkOak, over, Some(ink_rgb(accent)));
+                } else {
+                    fill(canvas, Rect::new(x, y, col.w - 12, hit.h), bg);
+                }
                 label(canvas, self.small, x + 5, y - 1, JOB_NAMES[slot], CREAM);
                 icon(canvas, x + col.w - 19, y + 4, CHEVRON, accent);
             } else {
                 let r = Rect::new(x, y + 5, col.w - 12, (hit.h - 7).min(34));
                 tile(canvas, r, bg, if over { TEAL } else { EDGE });
                 let mid = r.y + r.h / 2;
-                canvas.fill_rect(r.x + 2, mid - 5, 2, 11, accent);
+                if canvas.has_detail() {
+                    let [cr, cg, cb] = ink_rgb(accent);
+                    ui_chrome::rule(canvas, r.x + 2, mid - 5, 2, 11, [cr, cg, cb, 240]);
+                } else {
+                    canvas.fill_rect(r.x + 2, mid - 5, 2, 11, accent);
+                }
                 label(canvas, self.body, r.x + 7, mid - 11, JOB_NAMES[slot], CREAM);
                 fit(canvas, self.small, Rect::new(r.x + 7, mid + 1, r.w - 13, 10),
                     formatted(&mut buf, format_args!("{workers} staff")), MUTED);
@@ -395,6 +443,17 @@ fn fill(canvas: &mut Canvas, r: Rect, ink: u8) {
 }
 
 fn tile(canvas: &mut Canvas, r: Rect, bg: u8, edge: u8) {
+    if canvas.has_detail() {
+        let surface = match bg {
+            GOLD => Surface::Gold,
+            HOVER => Surface::Bronze,
+            SLATE => Surface::DarkOak,
+            _ => Surface::Oak,
+        };
+        let hot = bg == HOVER || edge == TEAL || edge == CREAM || bg == GOLD;
+        ui_chrome::card(canvas, r.x, r.y, r.w, r.h, surface, hot, None);
+        return;
+    }
     canvas.fill_rect(r.x + 1, r.y, r.w - 2, 1, edge);
     canvas.fill_rect(r.x + 1, r.y + r.h - 1, r.w - 2, 1, edge);
     canvas.fill_rect(r.x, r.y + 1, 1, r.h - 2, edge);
@@ -419,6 +478,10 @@ const CHEVRON: Icon = &[(-1, -2, 1, 0), (1, 0, -1, 2)];
 const ARROW: Icon = &[(-4, 0, 4, 0), (1, -3, 4, 0), (4, 0, 1, 3)];
 
 fn icon(canvas: &mut Canvas, ox: i32, oy: i32, segments: Icon, colour: u8) {
+    if canvas.has_detail() {
+        ui_chrome::icon_lines(canvas, ox, oy, segments, ink_rgb(colour));
+        return;
+    }
     for &(mut x, mut y, x1, y1) in segments {
         let (dx, dy) = ((x1 - x).abs(), -(y1 - y).abs());
         let (sx, sy) = ((x1 - x).signum(), (y1 - y).signum());

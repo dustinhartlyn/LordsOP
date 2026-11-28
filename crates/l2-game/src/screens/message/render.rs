@@ -59,13 +59,24 @@ pub(crate) fn message_pen<'a>(ctx: &'a Ctx) -> Pen<'a> {
 const INK: u8 = 128;
 const SLATE: u8 = 9;
 const RIM: u8 = 11;
-const TEAL: u8 = 70;
+const TEAL: u8 = 38;
 const GOLD: u8 = 39;
 const CREAM: u8 = 127;
 
 pub(crate) fn draw_surface(pen: &Pen, ctx: &Ctx, canvas: &mut Canvas, f: message::Frame, record: &Record) {
     if !ctx.assets.is_original() {
         pen.window(canvas, f.x, f.y, f.w / 16, f.h / 16, BOX_SET);
+        return;
+    }
+    if canvas.has_detail() {
+        use crate::original::ui_chrome::{self, Border, Surface};
+        ui_chrome::shadow(canvas, f.x, f.y, f.w, f.h);
+        ui_chrome::panel(canvas, f.x, f.y, f.w, f.h, Surface::DarkOak, Border::RivetedGold);
+        let stripe = match record.shape() {
+            Shape::Capture | Shape::Ending | Shape::Prompt | Shape::Garrison => [236, 192, 92, 255],
+            _ => [186, 146, 82, 240],
+        };
+        ui_chrome::rule(canvas, f.x + 3, f.y + 3, f.w - 6, 2, stripe);
         return;
     }
     let accent = match record.shape() {
@@ -81,7 +92,20 @@ pub(crate) fn draw_surface(pen: &Pen, ctx: &Ctx, canvas: &mut Canvas, f: message
 pub(crate) fn draw_ok(pen: &Pen, ctx: &Ctx, canvas: &mut Canvas, f: message::Frame) {
     let (x, y) = f.ok_button();
     if ctx.assets.is_original() {
-        canvas.fill_rect(x - 8, y - 2, 40, 28, GOLD);
+        if canvas.has_detail() {
+            crate::original::ui_chrome::card(
+                canvas,
+                x - 8,
+                y - 2,
+                40,
+                28,
+                crate::original::ui_chrome::Surface::Gold,
+                true,
+                None,
+            );
+        } else {
+            canvas.fill_rect(x - 8, y - 2, 40, 28, GOLD);
+        }
         pen.body_centred(canvas, x - 8, y + 5, 40, "OK", INK);
     } else {
         pen.ok_button(canvas, x, y, 0);

@@ -56,7 +56,29 @@ pub(crate) fn draw_troop(
         _ => fighter.facing_drawn,
     } & 7;
     let key = Key { troop: fighter.troop, team, facing, motion, step };
-    draw_cached(canvas, key, x - 8, y - 14);
+    draw_cached_clipped(canvas, key, x - 8, y - 14, FIELD_CLIP);
+}
+
+/// Draw a high-res troop sprite clipped to a custom viewport (used for campaign map armies).
+pub(crate) fn draw_map_troop(
+    canvas: &mut Canvas,
+    troop: Troop,
+    shield: u8,
+    facing: u8,
+    step: u8,
+    (x, y): (i32, i32),
+    clip: l2_view::Clip,
+) {
+    let team = match shield {
+        1 => Colour::Red,
+        2 => Colour::Yellow,
+        3 => Colour::Black,
+        4 => Colour::Purple,
+        5 => Colour::Blue,
+        _ => Colour::White,
+    };
+    let key = Key { troop, team, facing: facing & 7, motion: 1, step: step % 6 };
+    draw_cached_clipped(canvas, key, x - 24, y - 34, clip);
 }
 
 pub(crate) fn draw_siege_engine(
@@ -75,10 +97,10 @@ pub(crate) fn draw_siege_engine(
     };
     let facing = fighter.facing & 7;
     let key = Key { troop: fighter.troop, team, facing, motion, step };
-    draw_cached(canvas, key, x - 8, y - 14);
+    draw_cached_clipped(canvas, key, x - 8, y - 14, FIELD_CLIP);
 }
 
-fn draw_cached(canvas: &mut Canvas, key: Key, ox: i32, oy: i32) {
+fn draw_cached_clipped(canvas: &mut Canvas, key: Key, ox: i32, oy: i32, clip: l2_view::Clip) {
     let slot = (key.troop as usize * 2459
         ^ key.team as usize * 6791
         ^ key.facing as usize * 17
@@ -98,7 +120,7 @@ fn draw_cached(canvas: &mut Canvas, key: Key, ox: i32, oy: i32) {
             paint(&mut pic, key);
             *entry = Some(Entry { key, pic });
         }
-        canvas.blit_detail(entry.as_ref().unwrap().pic.data(), W * SCALE, ox, oy, FIELD_CLIP);
+        canvas.blit_detail(entry.as_ref().unwrap().pic.data(), W * SCALE, ox, oy, clip);
     });
 }
 

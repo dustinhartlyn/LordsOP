@@ -115,8 +115,124 @@ fn paint(cam: Camera, stone: bool, cells: Surface, plan: Option<Plan>) -> Scene 
     }
     if !stone {
         timber_fort(&mut layer, &cells, cam, plan.as_ref());
+    } else {
+        stone_fort(&mut layer, &cells, cam, plan.as_ref());
     }
     Scene { cam, stone, cells, layer }
+}
+
+/// High-overhead 3D AoE2 stone fortress architecture pass: casts wall & tower shadows,
+/// stamps 3D round & square crenelated corner bastion towers, frames the main gatehouse,
+/// and crowns the keep tiles with a towering 3D limestone keep!
+fn stone_fort(p: &mut Pixmap, cells: &Surface, cam: Camera, plan: Option<&Plan>) {
+    let local = |(x, y): Point2| (x - cam.x as f32 * TILE as f32, y - cam.y as f32 * TILE as f32);
+    let parts = art_pack::prop_siege_parts();
+    let keep_sprite = art_pack::prop_castle_keep();
+    let s = SCALE as f32;
+
+    let Some(plan) = plan else { return };
+    let ((l, n), (r, s_wall)) = plan.bounds;
+
+    // 1. Soft directional sun-cast shadows along the outer fortress walls and corners
+    for &(ax, ay, bx, by) in &[
+        (l, n, r, n),
+        (l, s_wall, r, s_wall),
+        (l, n, l, s_wall),
+        (r, n, r, s_wall),
+    ] {
+        let a = local((ax, ay));
+        let b = local((bx, by));
+        if in_view(a, 160.0) || in_view(b, 160.0) {
+            cast_band(p, a, b, 24.0);
+        }
+    }
+
+    // 2. Corner bastion towers (4 outer fortress corners) — 3D round crenelated stone towers!
+    let corners = [(l, n), (r, n), (l, s_wall), (r, s_wall)];
+    for (idx, &pt) in corners.iter().enumerate() {
+        let at = local(pt);
+        if !in_view(at, 90.0) {
+            continue;
+        }
+        oval(p, (at.0 + 10.0, at.1 + 10.0), (24.0, 14.0), [24, 34, 22, 105]);
+        oval(p, (at.0 + 5.0, at.1 + 7.0), (19.0, 11.0), [22, 30, 20, 130]);
+        let slot = if idx >= 2 { 0 } else { 1 };
+        let dest_w = 48.0 * s;
+        let dest_h = dest_w * (parts.height as f32 / 128.0);
+        art_pack::stamp_atlas_cell(
+            p,
+            parts,
+            slot * 128,
+            128,
+            at.0 * s,
+            (at.1 + 17.0) * s,
+            dest_w,
+            dest_h,
+            [1.0, 0.99, 0.96],
+            0.0,
+            false,
+        );
+    }
+
+    // 3. Fortified twin-turret gatehouse flanking the south wall gate/drawbridge
+    if plan.entrance {
+        let gate_at = local(plan.gate);
+        if in_view(gate_at, 90.0) {
+            // Arched dark iron portcullis recess at the entrance
+            rect(p, (gate_at.0 - 12.0, gate_at.1 - 14.0, 24.0, 18.0), [36, 31, 26, 230]);
+            for bar in -3..=3 {
+                stroke(
+                    p,
+                    (gate_at.0 + bar as f32 * 3.0, gate_at.1 - 13.0),
+                    (gate_at.0 + bar as f32 * 3.0, gate_at.1 + 2.0),
+                    0.9,
+                    [74, 68, 58, 240],
+                );
+            }
+            for dx in [-26.0, 26.0] {
+                let t_at = (gate_at.0 + dx, gate_at.1);
+                oval(p, (t_at.0 + 8.0, t_at.1 + 9.0), (21.0, 12.0), [24, 34, 22, 110]);
+                let dest_w = 42.0 * s;
+                let dest_h = dest_w * (parts.height as f32 / 128.0);
+                art_pack::stamp_atlas_cell(
+                    p,
+                    parts,
+                    0,
+                    128,
+                    t_at.0 * s,
+                    (t_at.1 + 16.0) * s,
+                    dest_w,
+                    dest_h,
+                    [1.02, 1.0, 0.97],
+                    0.0,
+                    dx > 0.0,
+                );
+            }
+        }
+    }
+
+    // 4. Inner Keep: stamp our towering 3D 4-towered AoE2 limestone keep over the keep tiles!
+    let keep_at = local(plan.keep);
+    if in_view(keep_at, 110.0) {
+        oval(p, (keep_at.0 + 14.0, keep_at.1 + 14.0), (54.0, 28.0), [24, 34, 22, 82]);
+        oval(p, (keep_at.0 + 6.0, keep_at.1 + 10.0), (46.0, 23.0), [20, 28, 18, 115]);
+        let dest_w = 108.0 * s;
+        let dest_h = dest_w * (keep_sprite.height as f32 / keep_sprite.width as f32);
+        art_pack::stamp_sprite(
+            p,
+            keep_sprite,
+            keep_at.0 * s,
+            (keep_at.1 + 26.0) * s,
+            dest_w,
+            dest_h,
+            [1.0, 0.99, 0.97],
+            0.0,
+            false,
+        );
+    }
+
+    // Suppress unused parameter lint cleanly
+    let _ = cells;
 }
 
 fn ground_tile(tile: &mut Pixmap, (x, y): (usize, usize), of_wall: bool, plan: Option<&Plan>) {
@@ -815,38 +931,24 @@ fn platform(p: &mut Pixmap, (x, y): Point2, seed: u32) {
     rect(p, (x - 14.7, y - 16.0, 29.3, 0.9), SAPWOOD);
 }
 
-fn guardhouse(p: &mut Pixmap, (x, y): Point2, jamb: bool, seed: u32) {
-    let at = (x, y);
-    let w = if jamb { 12.8 } else { 13.9 };
-    let eave = if jamb { -26.0 } else { -21.0 };
-    rect(p, (x - 15.95, y - 1.0, 31.9, 11.5), [90, 74, 51, 255]);
-    rect(p, (x - 15.95, y - 1.0, 31.9, 2.4), [136, 106, 69, 255]);
-    timber_front(p, at, w, eave + 1.0, 8.5, seed);
-    for side in [-1.0, 1.0] {
-        stroke(p, (x + side * 1.9, y + 5.9), (x + side * (w - 1.4), y - 10.9), 2.0, BEAM);
-        stroke(p, (x + side * 1.9, y + 4.7), (x + side * (w - 1.4), y - 12.1), 0.55, SAPWOOD);
-    }
-    rect(p, (x - w - 1.0, y - 12.4, w * 2.0 + 2.0, 2.4), TARRED);
-    rect(p, (x - w - 1.0, y - 13.0, w * 2.0 + 2.0, 0.9), SAPWOOD);
-    for dx in [-6.1, 5.0] {
-        rect(p, (x + dx - 0.85, y + eave + 6.0, 2.5, 6.2), [58, 40, 28, 255]);
-        rect(p, (x + dx - 1.3, y + eave + 12.0, 3.4, 0.85), SAPWOOD);
-    }
-    if jamb {
-        gable(p, (x, y + eave), w + 2.0, 13.8, [122, 88, 58], seed);
-    } else {
-        let a = offset(at, -15.65, eave + 1.0);
-        let b = offset(at, 15.65, eave - 0.3);
-        let c = offset(at, 10.1, eave - 13.0);
-        let d = offset(at, -11.7, eave - 12.0);
-        let ridge = [offset(at, -5.2, eave - 17.0), offset(at, 4.8, eave - 17.4)];
-        poly(p, &[d, c, ridge[1], ridge[0]], [115, 93, 65, 255]);
-        shingles(p, [a, b, ridge[1], ridge[0]], [125, 89, 60], seed);
-        poly(p, &[b, c, ridge[1]], [88, 62, 44, 255]);
-        poly(p, &[a, ridge[0], d], [153, 117, 75, 255]);
-        stroke(p, ridge[0], ridge[1], 1.05, [171, 130, 86, 255]);
-        stroke(p, a, b, 1.4, TARRED);
-    }
+fn guardhouse(p: &mut Pixmap, (x, y): Point2, jamb: bool, _seed: u32) {
+    let parts = art_pack::prop_siege_parts();
+    let s = SCALE as f32;
+    let dest_w = (if jamb { 42.0 } else { 46.0 }) * s;
+    let dest_h = dest_w * (parts.height as f32 / 128.0);
+    art_pack::stamp_atlas_cell(
+        p,
+        parts,
+        2 * 128,
+        128,
+        x * s,
+        (y + 14.0) * s,
+        dest_w,
+        dest_h,
+        [1.0, 0.98, 0.95],
+        0.0,
+        jamb,
+    );
 }
 
 fn timber_front(p: &mut Pixmap, (x, y): Point2, w: f32, top: f32, bottom: f32, seed: u32) {
@@ -871,81 +973,24 @@ fn timber_front(p: &mut Pixmap, (x, y): Point2, w: f32, top: f32, bottom: f32, s
     rect(p, (x0, b - 1.7, x1 - x0, 1.7), BEAM);
 }
 
-fn longhouse(p: &mut Pixmap, (x, y): Point2, seed: u32) {
-    let at = (x, y);
-    // A stone plinth fixes the timber hall to its objective cell. Only its
-    // upper walls and eaves overhang the surrounding flat forecourt.
-    poly(p, &[(x - 16.3, y + 8.5), (x + 11.9, y + 8.5), (x + 16.5, y + 4.7),
-        (x + 16.5, y + 10.9), (x + 11.9, y + 15.8), (x - 16.3, y + 15.8)], [99, 93, 78, 255]);
-    for row in 0..2 {
-        for i in 0..7 {
-            let left = x - 16.15 + i as f32 * 4.0 + row as f32 * 1.75;
-            let shade = (noise(i, row, seed) % 19) as i16 - 8;
-            rect(p, (left, y + 10.6 + row as f32 * 2.55, (x + 11.8 - left).min(3.7), 2.05),
-                timber_tone([146, 136, 106], shade));
-        }
-    }
-    timber_front(p, at, 15.4, -13.2, 10.9, seed);
-    for dx in [-10.1, 7.2] {
-        rect(p, (x + dx - 0.3, y - 4.1, 3.7, 5.4), [71, 47, 33, 255]);
-        rect(p, (x + dx - 0.65, y + 0.75, 4.4, 0.8), SAPWOOD);
-    }
-    poly(p, &[(x - 5.4, y + 13.3), (x - 5.4, y + 1.7), (x - 2.7, y - 1.7),
-        (x + 1.2, y - 1.7), (x + 4.0, y + 1.8), (x + 4.0, y + 13.3)], [54, 42, 31, 255]);
-    stroke(p, (x - 5.45, y + 11.0), (x - 5.45, y + 1.55), 1.1, SAPWOOD);
-    for i in 0..3 {
-        let t = i as f32;
-        rect(p, (x - 6.2 - t * 0.51, y + 12.9 + t * 2.55, 11.3 + t * 1.1, 2.7),
-            timber_tone([163, 150, 121], -9 * i));
-        rect(p, (x - 6.2 - t * 0.51, y + 12.9 + t * 2.55, 11.3 + t * 1.1, 0.55), [202, 184, 148, 255]);
-    }
-    gable(p, offset(at, 0.0, -11.2), 19.4, 23.6, [104, 83, 67], seed);
-}
-
-fn gable(p: &mut Pixmap, at: Point2, w: f32, height: f32, tone: [u8; 3], seed: u32) {
-    let a = offset(at, -w, 1.9);
-    let b = offset(at, w * 0.76, 0.0);
-    let c = offset(at, w, -height * 0.63);
-    let d = offset(at, -w * 0.75, -height * 0.48);
-    let ridge = [offset(at, -w * 0.87, -height * 0.85), offset(at, w * 0.9, -height)];
-    poly(p, &[d, c, ridge[1], ridge[0]], timber_tone(tone, -13));
-    poly(p, &[b, c, ridge[1]], timber_tone(tone, -23));
-    for k in 1..7 {
-        let t = k as f32 / 7.0;
-        stroke(p, lerp(b, ridge[1], t), lerp(c, ridge[1], t), 0.45, timber_tone(tone, -6));
-    }
-    shingles(p, [a, b, ridge[1], ridge[0]], tone, seed);
-    stroke(p, a, ridge[0], 1.6, timber_tone(tone, 44));
-    stroke(p, ridge[0], ridge[1], 1.4, timber_tone(tone, 41));
-    stroke(p, b, ridge[1], 1.6, timber_tone(tone, 26));
-    stroke(p, a, b, 1.5, TARRED);
-}
-
-fn lerp((x, y): Point2, (u, v): Point2, t: f32) -> Point2 {
-    (x + (u - x) * t, y + (v - y) * t)
-}
-
-fn shingles(p: &mut Pixmap, [a, b, c, d]: [Point2; 4], tone: [u8; 3], seed: u32) {
-    poly(p, &[a, b, c, d], timber_tone(tone, -22));
-    let rows = ((d.1 - a.1).abs() / 2.3).round() as i32;
-    let cols = ((b.0 - a.0).abs() / 3.9).round() as i32;
-    for row in 0..rows {
-        let t0 = row as f32 / rows as f32;
-        let t1 = (row as f32 + 0.87) / rows as f32;
-        let (nw, ne) = (lerp(a, d, t1), lerp(b, c, t1));
-        let (sw, se) = (lerp(a, d, t0), lerp(b, c, t0));
-        for col in 0..=cols {
-            let u = col as f32 - (row % 2) as f32 * 0.5;
-            let u0 = (u / cols as f32).max(0.0);
-            let u1 = ((u + 0.94) / cols as f32).min(1.0);
-            if u0 >= u1 { continue; }
-            let n = noise(col, row, seed);
-            let shade = ((n >> 4) % 29) as i16 - 9 + row as i16 - col as i16;
-            let (nw, ne, sw, se) = (lerp(nw, ne, u0), lerp(nw, ne, u1), lerp(sw, se, u0), lerp(sw, se, u1));
-            poly(p, &[nw, ne, se, sw], timber_tone(tone, shade));
-            stroke(p, sw, se, 0.36, timber_tone(tone, shade + 15));
-        }
-    }
+fn longhouse(p: &mut Pixmap, (x, y): Point2, _seed: u32) {
+    let parts = art_pack::prop_siege_parts();
+    let s = SCALE as f32;
+    let dest_w = 56.0 * s;
+    let dest_h = dest_w * (parts.height as f32 / 128.0);
+    art_pack::stamp_atlas_cell(
+        p,
+        parts,
+        3 * 128,
+        128,
+        x * s,
+        (y + 18.0) * s,
+        dest_w,
+        dest_h,
+        [1.02, 0.99, 0.95],
+        0.0,
+        false,
+    );
 }
 
 fn breach(p: &mut Pixmap, (x, y): Point2, seed: u32) {
@@ -1087,22 +1132,35 @@ fn building(n: usize, stone: bool) -> Pixmap {
         rect(&mut p, (0., 25., 32., 1.4), [82, 59, 41, 217]);
     } else if stone && kind == code::WALL {
         if n == 173 {
-            rect(&mut p, (12., 0., 15., 32.), [40, 49, 36, 113]);
-            deck(&mut p, (7.5, 0., 16., 32.), true, n);
-            for y in [0.5, 11.0, 21.5] {
-                rect(&mut p, (6.2, y, 3.2, 6.), [199, 188, 162, 255]);
+            // Vertical (north-south) crenelated stone curtain wall with 3D sunlit parapet & east shadow
+            rect(&mut p, (14., 0., 16., 32.), [34, 42, 28, 128]);
+            deck(&mut p, (5.0, 0., 19., 32.), true, n);
+            rect(&mut p, (21.5, 0., 3.5, 32.), [88, 82, 70, 210]);
+            for y in [1.0, 11.5, 22.0] {
+                deck(&mut p, (3.8, y, 5.2, 6.8), true, n + y as usize);
+                rect(&mut p, (3.8, y, 5.2, 1.4), [224, 214, 188, 240]);
+                rect(&mut p, (3.8, y + 6.4, 5.2, 1.2), [58, 52, 42, 195]);
             }
         } else {
-            rect(&mut p, (0., 25., 32., 7.), [38, 47, 37, 124]);
-            deck(&mut p, (0., 8.4, 32., 20.), true, n);
-            for x in [0., 11., 22.] {
-                deck(&mut p, (x, 5.5, 7.3, 6.8), true, n);
+            // Horizontal (east-west) 3D crenelated stone wall: upper walkway + tall vertical front masonry + merlons
+            rect(&mut p, (0., 26., 32., 6.), [34, 42, 28, 138]);
+            // Tall vertical south-facing dressed stone face
+            deck(&mut p, (0., 12.0, 32., 16.5), true, n + 7);
+            rect(&mut p, (0., 12.0, 32., 16.5), [38, 34, 28, 62]);
+            // Sunlit top rampart wall-walk
+            deck(&mut p, (0., 3.5, 32., 9.0), true, n);
+            rect(&mut p, (0., 11.5, 32., 1.2), [52, 46, 38, 215]);
+            // Crisp 3D battlement merlons along the front parapet
+            for x in [1.0, 11.5, 22.0] {
+                deck(&mut p, (x, 1.5, 7.6, 5.6), true, n + x as usize);
+                rect(&mut p, (x, 1.5, 7.6, 1.3), [226, 216, 190, 245]);
+                rect(&mut p, (x, 6.8, 7.6, 1.2), [52, 46, 38, 200]);
             }
         }
     } else if stone && kind == code::KEEP {
-        rect(&mut p, (3.8, 13., 28.2, 17.6), [35, 48, 39, 132]);
-        deck(&mut p, (2., 5., 27., 22.), true, n);
-        rect(&mut p, (12., 18., 6., 9.), [48, 42, 37, 255]);
+        // Stone plinth beneath the towering 3D keep stamped in stone_fort()
+        rect(&mut p, (2., 4., 28., 26.), [44, 48, 36, 118]);
+        deck(&mut p, (1., 2., 30., 28.), true, n);
     } else if kind == 1 || stone && (204..=207).contains(&n) {
         rect(&mut p, (-1., 0., 34., 32.), [150, 136, 101, 179]);
         for k in 0..9 {
@@ -1111,9 +1169,12 @@ fn building(n: usize, stone: bool) -> Pixmap {
             rect(&mut p, (x, y, 1.4, 0.73), [193, 177, 142, 176]);
         }
     } else if kind != 0 {
+        // Inner stone rampart deck / cobblestone gallery with warm courtyard contrast
         deck(&mut p, (0., 0., 32., 32.), stone, n);
         if kind == code::TEN {
-            rect(&mut p, (1., 1., 30., 24.), [84, 102, 104, 211]);
+            rect(&mut p, (0., 0., 32., 32.), [62, 54, 42, 95]);
+            rect(&mut p, (1., 1., 30., 2.), [216, 202, 172, 135]);
+            rect(&mut p, (1., 29., 30., 2.), [44, 38, 30, 165]);
         }
     }
     p

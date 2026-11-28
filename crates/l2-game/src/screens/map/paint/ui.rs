@@ -64,6 +64,29 @@ pub(crate) fn draw_menu_bar(canvas: &mut Canvas, ctx: &Ctx, battle: bool) {
     let k = &game.kingdom;
 
     match &ctx.assets.chrome {
+        Some(c) if ctx.assets.is_original() && canvas.has_detail() => {
+            crate::original::ui_chrome::bar_chrome(canvas, canvas.width as i32, TOP_BAR);
+            let mut slot = 0;
+            for id in 1..k.realms.len() {
+                if battle {
+                    break;
+                }
+                if turn::realm_turn_ended(game, id) {
+                    continue;
+                }
+                let raw = game.realm_colour.get(id).copied().unwrap_or(0);
+                let colour = chrome::realm_colour(raw);
+                crate::original::ui_chrome::mini_shield(
+                    canvas,
+                    270 + 16 * slot as i32,
+                    3,
+                    15,
+                    17,
+                    usize::from(colour.saturating_sub(1)),
+                );
+                slot += 1;
+            }
+        }
         Some(c) => {
             c.draw_menu_bar_background(canvas);
             // `Screen_DrawMenuBar`: `Ui_DrawBevelRect(0, 0, 0x280, 0x18)` after the strips.

@@ -22,6 +22,62 @@ pub(super) fn cart(canvas: &mut Canvas, (x,y): (i32,i32), left: bool, clip: Clip
     canvas.blit_detail(image.data(), CART * SCALE, x - CART as i32 / 2, y - 25, clip);
 }
 
+/// High-res AoE2 marching army / peasant mob miniature on the campaign map.
+pub(super) fn army(
+    canvas: &mut Canvas,
+    (cx, cy): (i32, i32),
+    shield: u8,
+    peasant_mob: bool,
+    facing: u8,
+    phase: u8,
+    clip: Clip,
+) {
+    use l2_sim::Troop;
+    let left = facing >= 5;
+    if peasant_mob {
+        for (i, (dx, dy)) in [(-8, -3), (7, -2), (0, 3)].into_iter().enumerate() {
+            crate::original::draw_map_troop(
+                canvas,
+                Troop::Peasants,
+                shield,
+                facing,
+                phase.wrapping_add(i as u8 * 2),
+                (cx + dx, cy + dy),
+                clip,
+            );
+        }
+    } else {
+        // Armored mounted Knight flanked by a Pikeman and Swordsman in faction livery
+        crate::original::draw_map_troop(
+            canvas,
+            Troop::Pikemen,
+            shield,
+            facing,
+            phase.wrapping_add(1),
+            (cx + if left { 8 } else { -10 }, cy - 4),
+            clip,
+        );
+        crate::original::draw_map_troop(
+            canvas,
+            Troop::Swordsmen,
+            shield,
+            facing,
+            phase.wrapping_add(3),
+            (cx + if left { -8 } else { 8 }, cy + 1),
+            clip,
+        );
+        crate::original::draw_map_troop(
+            canvas,
+            Troop::Knights,
+            shield,
+            facing,
+            phase,
+            (cx, cy),
+            clip,
+        );
+    }
+}
+
 fn scale() -> Transform { Transform::from_scale(SCALE as f32, SCALE as f32) }
 fn canvas(w: usize, h: usize) -> Pixmap { Pixmap::new((w*SCALE) as u32,(h*SCALE) as u32).unwrap() }
 fn rgb([r,g,b]:Rgb) -> Color { Color::from_rgba8(r,g,b,255) }

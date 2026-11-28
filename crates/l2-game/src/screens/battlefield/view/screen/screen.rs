@@ -412,11 +412,19 @@ impl Screen for BattlefieldScreen {
         );
         let have_selected = draw_banner_plates(canvas, &p, ctx.assets.chrome.as_ref(), live, ink);
         if canvas.has_detail() && art_column && !have_selected {
-            canvas.fill_rect(484, 296, 152, 107, 129);
-            p.body_centred(canvas, 484, 311, 152, "No troops selected", font::TEXT);
-            p.body_centred(canvas, 484, 334, 152, "Drag on the field to", font::TEXT);
-            p.body_centred(canvas, 484, 349, 152, "select a formation.", font::TEXT);
-            p.body_centred(canvas, 484, 381, 152, "Click the map to look.", font::TEXT);
+            crate::original::ui_chrome::panel(
+                canvas,
+                486,
+                294,
+                148,
+                110,
+                crate::original::ui_chrome::Surface::DarkOak,
+                crate::original::ui_chrome::Border::Bevel,
+            );
+            p.body_centred(canvas, 486, 310, 148, "No troops selected", font::HIGHLIGHT);
+            p.body_centred(canvas, 486, 334, 148, "Drag on the field to", font::TEXT);
+            p.body_centred(canvas, 486, 349, 148, "select a formation.", font::TEXT);
+            p.body_centred(canvas, 486, 380, 148, "Click the map to look.", font::TEXT);
         }
         if !art_column {
             for b in Button::ALL {

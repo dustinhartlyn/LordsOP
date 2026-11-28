@@ -70,6 +70,16 @@ pub(super) fn draw_overview(
             OVERVIEW.y,
             1,
         );
+        if canvas.has_detail() {
+            crate::original::ui_chrome::frame(
+                canvas,
+                OVERVIEW.x,
+                OVERVIEW.y,
+                l2_view::scene::OVERVIEW_SIDE as i32,
+                l2_view::scene::OVERVIEW_SIDE as i32,
+                true,
+            );
+        }
         return;
     }
     canvas.fill_rect(OVERVIEW.x, OVERVIEW.y, OVERVIEW.w, OVERVIEW.h, ink.background);
@@ -131,16 +141,36 @@ pub(super) fn draw_column_chrome(
 ) -> bool {
     use l2_view::chrome::misc_bat as mb;
     let Some(c) = chrome.filter(|c| c.misc_bat().is_some()) else { return false };
+    if canvas.has_detail() {
+        use crate::original::ui_chrome::{self, Border, Surface};
+        // Full 3x carved medieval stone & aged oak Battle Command column
+        ui_chrome::panel(canvas, 0x1E0, 0xB8, 160, 228, Surface::Stone, Border::Bevel);
+        ui_chrome::panel(canvas, 0x1E0, 0x19C, 160, 36, Surface::DarkOak, Border::Bevel);
+        ui_chrome::panel(canvas, 0x1E0, 0x1C0, 160, 32, Surface::Oak, Border::Bevel);
+        // Header plaque
+        ui_chrome::panel(canvas, 486, 256, 148, 24, Surface::DarkOak, Border::Gold);
+        p.body_centred(canvas, 486, 261, 148, "BATTLE COMMAND", font::HIGHLIGHT);
+        // Army strength boxes + real metallic heraldic shields
+        ui_chrome::panel(canvas, 506, 416, 48, 28, Surface::Oak, Border::Bevel);
+        ui_chrome::panel(canvas, 584, 416, 48, 28, Surface::Oak, Border::Bevel);
+        ui_chrome::mini_shield(canvas, 0x1E2, 0x19E, 24, 30, usize::from(shields.0));
+        ui_chrome::mini_shield(canvas, 0x230, 0x19E, 24, 30, usize::from(shields.1));
+        // Pause and Retreat beveled bronze/gold medieval buttons
+        ui_chrome::card(canvas, 0x1E2, 0x1C2, 28, 28, if paused { Surface::Gold } else { Surface::Bronze }, paused, None);
+        ui_chrome::rule(canvas, 0x1E2 + 9, 0x1C2 + 7, 4, 14, if paused { [32, 20, 10, 255] } else { [248, 236, 204, 255] });
+        ui_chrome::rule(canvas, 0x1E2 + 16, 0x1C2 + 7, 4, 14, if paused { [32, 20, 10, 255] } else { [248, 236, 204, 255] });
+        ui_chrome::card(canvas, 0x202, 0x1C2, 28, 28, Surface::Bronze, false, None);
+        ui_chrome::icon_lines(canvas, 0x202 + 14, 0x1C2 + 14, &[(-6, 0, 6, 0), (-6, 0, -1, -4), (-6, 0, -1, 4)], [248, 236, 204]);
+        // Status pill
+        ui_chrome::panel(canvas, 550, 452, 86, 22, Surface::DarkOak, Border::Bevel);
+        p.body_centred(canvas, 550, 456, 86, if paused { "Paused" } else { "In battle" }, font::TEXT);
+        p.body_centred(canvas, 0x1FA, 0x1A6, 0x38, &men.0.to_string(), font::HIGHLIGHT);
+        p.body_centred(canvas, 0x24A, 0x1A6, 0x38, &men.1.to_string(), font::HIGHLIGHT);
+        return true;
+    }
     c.draw_misc_bat(canvas, mb::COLUMN, 0x1E0, 0xB8);
     c.draw_misc_bat(canvas, mb::BUTTONS, 0x1E0, 0x1C0);
     c.draw_misc_bat(canvas, mb::COUNTS, 0x1E0, 0x19C);
-    if canvas.has_detail() {
-        canvas.fill_rect(481, 259, 159, 22, 129);
-        canvas.fill_rect(506, 279, 109, 1, 128);
-        p.body_centred(canvas, 481, 260, 159, "BATTLE COMMAND", font::TEXT);
-        canvas.fill_rect(551, 453, 88, 21, 129);
-        p.body_centred(canvas, 551, 455, 88, if paused { "Paused" } else { "In battle" }, font::TEXT);
-    }
     c.draw_misc_bat(canvas, mb::SHIELD + shields.0 as usize, 0x1E2, 0x19D);
     c.draw_misc_bat(canvas, mb::SHIELD + shields.1 as usize, 0x230, 0x19D);
     if paused {

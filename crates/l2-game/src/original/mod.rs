@@ -2,6 +2,7 @@
 //! Indexed resource fallbacks use the legacy file layouts, not publisher art.
 
 pub(crate) mod art_pack;
+pub(crate) mod ui_chrome;
 mod battle;
 mod campaign;
 mod cover;
@@ -17,7 +18,7 @@ mod world;
 pub(crate) use world::{minimaps, COUNTY_NAMES, MAP_NAMES};
 pub(crate) use cursors::pictures;
 pub(crate) use field_detail::draw_field_detail;
-pub(crate) use figures_detail::{draw_siege_engine, draw_troop};
+pub(crate) use figures_detail::{draw_map_troop, draw_siege_engine, draw_troop};
 pub(crate) use gateway_detail::{
     draw_gateway, draw_gateway_button, draw_gateway_mark, draw_menu_frame, draw_shield,
 };
@@ -64,23 +65,23 @@ fn palette() -> Vec<u8> {
         rgb.fill((i / 4) as u8);
     }
     let ramps = [
-        (SLATE, [12, 22, 34], [145, 177, 188]),
-        (STONE, [28, 29, 30], [190, 187, 163]),
-        (PARCHMENT, [65, 48, 33], [244, 224, 173]),
-        (GOLD, [65, 38, 15], [255, 216, 112]),
-        (WOOD, [29, 15, 12], [162, 109, 63]),
-        (GRASS, [22, 47, 36], [146, 165, 86]),
-        (PINE, [9, 29, 28], [95, 140, 95]),
-        (WATER, [8, 31, 49], [125, 195, 191]),
-        (ICE, [40, 70, 87], [234, 244, 240]),
-        (RED, [48, 14, 21], [239, 112, 87]),
-        (BLUE, [15, 30, 55], [100, 167, 239]),
-        (VIOLET, [30, 19, 49], [191, 125, 196]),
-        (COPPER, [61, 24, 21], [235, 153, 91]),
-        (IRON, [24, 33, 41], [220, 224, 215]),
-        (CREAM, [77, 55, 43], [255, 245, 215]),
-        (INK, [8, 11, 16], [69, 74, 77]),
-        (MOSS, [29, 37, 25], [168, 175, 102]),
+        (SLATE, [32, 24, 18], [176, 158, 128]),
+        (STONE, [34, 30, 26], [196, 188, 162]),
+        (PARCHMENT, [72, 54, 34], [246, 228, 180]),
+        (GOLD, [72, 42, 14], [255, 218, 114]),
+        (WOOD, [34, 18, 11], [170, 116, 66]),
+        (GRASS, [26, 52, 32], [150, 170, 82]),
+        (PINE, [12, 34, 24], [96, 142, 88]),
+        (WATER, [16, 38, 58], [122, 174, 192]),
+        (ICE, [48, 72, 86], [236, 244, 240]),
+        (RED, [56, 14, 18], [238, 108, 82]),
+        (BLUE, [18, 34, 62], [104, 168, 238]),
+        (VIOLET, [38, 20, 52], [194, 126, 198]),
+        (COPPER, [68, 28, 18], [238, 158, 92]),
+        (IRON, [32, 28, 24], [222, 216, 202]),
+        (CREAM, [84, 62, 42], [255, 246, 216]),
+        (INK, [14, 10, 7], [76, 64, 52]),
+        (MOSS, [32, 42, 24], [172, 178, 98]),
     ];
     for (base, low, high) in ramps {
         for shade in 0..8 {
