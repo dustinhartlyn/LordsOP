@@ -509,6 +509,24 @@ fn paint_scene(
     let structures = cells_in(clip, zoom, (4 * zoom.half_pitch, 5 * zoom.row_step));
     for (x, y, t, (px, py)) in structures.filter_map(cell) {
         let f = map.flags[t];
+        let g = land.grounds[t];
+        // Stamp dramatic jagged coastal cliff crags along rocky/hill sea headlands!
+        if f & (flags::CASTLE | flags::SETTLEMENT | flags::ROAD | flags::FARMLAND) == 0
+            && matches!(g, Ground::Hill | Ground::Meadow)
+        {
+            let touches_water = SIDES.iter().any(|&(dx, dy)| {
+                index(x as i32 + dx, y as i32 + dy)
+                    .is_some_and(|n| land.grounds[n] == Ground::Water)
+            });
+            if touches_water {
+                let seed = hash(x as i32, y as i32, key.slot as u32 ^ 0x5c31);
+                let is_cliff = g == Ground::Hill || (seed & 7) < 2;
+                if is_cliff {
+                    let mut painter = art::Painter::new(&mut image, zoom, (px - clip.x0, py - clip.y0), key.season);
+                    painter.coast_cliff(seed);
+                }
+            }
+        }
         if f & (flags::CASTLE | flags::SETTLEMENT) == 0 {
             continue;
         }
@@ -584,14 +602,14 @@ struct Pigments {
 }
 
 const PALETTES: [Pigments; 4] = [
-    Pigments { turf: [89, 110, 54], rock: [129, 128, 117], pine: [44, 77, 51],
-        shallows: [67, 138, 132], sea: [33, 76, 103], sand: [171, 147, 100] },
-    Pigments { turf: [99, 124, 53], rock: [136, 128, 110], pine: [43, 76, 49],
-        shallows: [66, 141, 124], sea: [25, 76, 103], sand: [182, 155, 101] },
-    Pigments { turf: [116, 119, 60], rock: [136, 121, 103], pine: [59, 77, 52],
-        shallows: [74, 127, 129], sea: [34, 72, 100], sand: [174, 147, 98] },
-    Pigments { turf: [130, 125, 98], rock: [103, 113, 113], pine: [45, 69, 63],
-        shallows: [87, 143, 156], sea: [43, 76, 106], sand: [156, 174, 168] },
+    Pigments { turf: [94, 122, 54], rock: [138, 134, 118], pine: [44, 77, 51],
+        shallows: [62, 148, 146], sea: [26, 74, 112], sand: [198, 174, 122] },
+    Pigments { turf: [104, 134, 54], rock: [144, 134, 114], pine: [43, 76, 49],
+        shallows: [64, 152, 138], sea: [22, 76, 114], sand: [208, 182, 124] },
+    Pigments { turf: [120, 124, 62], rock: [140, 126, 106], pine: [59, 77, 52],
+        shallows: [72, 134, 138], sea: [30, 72, 108], sand: [194, 166, 114] },
+    Pigments { turf: [132, 128, 100], rock: [108, 118, 118], pine: [45, 69, 63],
+        shallows: [86, 148, 162], sea: [40, 76, 110], sand: [168, 184, 178] },
 ];
 
 #[derive(Clone, Copy)]
@@ -959,14 +977,14 @@ fn ground_color(
         let tex_w = crate::original::art_pack::water().sample_f32(wx * 62.0, wy * 62.0);
         let crest = ramp(swell * 0.62 + wave * 0.38, 0.61, 0.87);
         let glint = crest * (18.0 + weather * 10.0) + (wave - 0.5) * 6.0;
-        let breaker = (1.0 - ((shore + 0.051 + (swell - 0.5) * 0.033) * 63.0).abs()).max(0.0);
-        let base_w = mix(colors.sea, colors.shallows, depth * 0.82);
+        let breaker = (1.0 - ((shore + 0.048 + (swell - 0.5) * 0.030) * 56.0).abs()).max(0.0);
+        let base_w = mix(colors.sea, colors.shallows, depth * 0.86);
         let rippled = [
-            (f32::from(base_w[0]) * 0.28 + tex_w[0] * 0.72 + (weather - 0.5) * 10.0 + glint).clamp(0.0, 255.0) as u8,
-            (f32::from(base_w[1]) * 0.28 + tex_w[1] * 0.72 + (weather - 0.5) * 10.0 + glint).clamp(0.0, 255.0) as u8,
-            (f32::from(base_w[2]) * 0.28 + tex_w[2] * 0.72 + (weather - 0.5) * 10.0 + glint).clamp(0.0, 255.0) as u8,
+            (f32::from(base_w[0]) * 0.34 + tex_w[0] * 0.66 + (weather - 0.5) * 10.0 + glint).clamp(0.0, 255.0) as u8,
+            (f32::from(base_w[1]) * 0.34 + tex_w[1] * 0.66 + (weather - 0.5) * 10.0 + glint).clamp(0.0, 255.0) as u8,
+            (f32::from(base_w[2]) * 0.34 + tex_w[2] * 0.66 + (weather - 0.5) * 10.0 + glint).clamp(0.0, 255.0) as u8,
         ];
-        mix(rippled, [232, 242, 238], breaker * ramp(wave, 0.25, 0.80) * 0.68)
+        mix(rippled, [242, 248, 246], breaker * ramp(wave, 0.18, 0.72) * 0.86)
     };
     let result = if shore <= -0.06 {
         water()

@@ -26,12 +26,36 @@ struct CachedTile {
     pixels: Option<Pixmap>,
 }
 
+struct PropLayer {
+    cam: Camera,
+    fingerprint: u64,
+    layer: Pixmap,
+}
+
 thread_local! {
     static TERRAIN: RefCell<[CachedTile; CACHE_COLS * CACHE_ROWS]> =
         const { RefCell::new([const { CachedTile { key: None, pixels: None } }; CACHE_COLS * CACHE_ROWS]) };
+    static PROPS: RefCell<Option<PropLayer>> = const { RefCell::new(None) };
+}
+
+fn terrain_fingerprint(field: &Battlefield, cam: Camera) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let y0 = cam.y.saturating_sub(2);
+    let y1 = (cam.y + VIEW_ROWS + 3).min(DIM);
+    let x0 = cam.x.saturating_sub(2);
+    let x1 = (cam.x + VIEW_COLS + 3).min(DIM);
+    for my in y0..y1 {
+        for mx in x0..x1 {
+            let c = field.at(mx, my);
+            h ^= u64::from(c.gfx) | (u64::from(c.terrain) << 8) | (u64::from(c.flags) << 16);
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    h
 }
 
 pub(crate) fn draw_field_detail(canvas: &mut Canvas, field: &Battlefield, cam: Camera) {
+    // Pass 1: seamless cached 96x96 ground & bridge tiles
     TERRAIN.with_borrow_mut(|cache| {
         for row in 0..VIEW_ROWS {
             for col in 0..VIEW_COLS {
@@ -55,6 +79,22 @@ pub(crate) fn draw_field_detail(canvas: &mut Canvas, field: &Battlefield, cam: C
             }
         }
     });
+
+    // Pass 2: unclipped overhanging 3D props (lush multi-tile oak/pine trees, mossy hillside
+    // boulder outcrops on ridges & rocks) rendered back-to-front across the whole viewport!
+    let fp = terrain_fingerprint(field, cam);
+    PROPS.with_borrow_mut(|slot| {
+        let needs_paint = slot.as_ref().is_none_or(|p| p.cam != cam || p.fingerprint != fp);
+        if needs_paint {
+            let pw = (VIEW_COLS * SIZE) as u32;
+            let ph = (VIEW_ROWS * SIZE) as u32;
+            let mut layer = Pixmap::new(pw, ph).unwrap();
+            paint_props_overlay(&mut layer, field, cam);
+            *slot = Some(PropLayer { cam, fingerprint: fp, layer });
+        }
+        let overlay = &slot.as_ref().unwrap().layer;
+        canvas.blit_detail(overlay.data(), overlay.width() as usize, ORIGIN_X, ORIGIN_Y, FIELD_CLIP);
+    });
 }
 
 fn scale() -> Transform { Transform::from_scale(SCALE as f32, SCALE as f32) }
@@ -62,41 +102,131 @@ fn scale() -> Transform { Transform::from_scale(SCALE as f32, SCALE as f32) }
 fn paint_tile(tile: &mut Pixmap, land: Land, mx: usize, my: usize) {
     let n = land.frame() as usize;
     let origin = ((mx * TILE as usize) as f32, (my * TILE as usize) as f32);
-    // Relief, road cuts, and the floodplain are continuous across cells.
-    // Only discrete features need another pass above the ground.
+    // Pass 1 paints only seamless ground surfaces & river bridges; overhanging trees
+    // and mossy ridge boulders are rendered unclipped in Pass 2 (`paint_props_overlay`).
     paint_surface(tile, land, origin);
-    match land.kind() {
-        Kind::Bridge => {
-            let column = (n - 0x8c) % 4;
-            let start = mx as i32 - column as i32;
-            let boards = noise(start, my as i32, 0x32aa_70f4);
-            let center = (2 - column as i32) as f32 * TILE as f32;
-            bridge(tile, boards, center, land.bridge_ends(), my % 2 == 0);
-            return;
-        }
-        Kind::Water => return,
-        Kind::Woodland => {
-            let seed = noise(mx as i32, my as i32, 0xf376_9d31);
-            let count = 2 + (seed & 1) as i32;
-            for k in 0..count {
-                let hash = noise(k, 11, seed);
-                let x = 5.8 + k as f32 * (25.0 / count as f32) + (hash & 7) as f32 * 0.56;
-                let y = 17.0 + ((hash >> 3) % 12) as f32;
-                tree(tile, x, y, 3.7 + ((hash >> 7) & 7) as f32 * 0.33);
-            }
-            return;
-        }
-        Kind::Slope => return,
-        Kind::Meadow => {}
+    if land.kind() == Kind::Bridge {
+        let column = (n - 0x8c) % 4;
+        let start = mx as i32 - column as i32;
+        let boards = noise(start, my as i32, 0x32aa_70f4);
+        let center = (2 - column as i32) as f32 * TILE as f32;
+        bridge(tile, boards, center, land.bridge_ends(), my % 2 == 0);
     }
-    if matches!(n, 0x20..=0x3f | 0x7c..=0x8b) {
-        let seed = noise(mx as i32, my as i32, 0xf376_9d31);
-        let x = 13.0 + (seed & 7) as f32 * 0.95;
-        let y = 13.0 + ((seed >> 3) & 7) as f32 * 1.22;
-        crag(tile, x, y, seed);
-        if n >= 0x80 {
-            tree(tile, 24.0 - (seed & 3) as f32, y + 7.2, 3.8);
+}
+
+fn paint_props_overlay(layer: &mut Pixmap, field: &Battlefield, cam: Camera) {
+    let row_start = -2_i32;
+    let row_end = VIEW_ROWS as i32 + 3;
+    let col_start = -2_i32;
+    let col_end = VIEW_COLS as i32 + 3;
+
+    // Back-to-front painter's order so southern tree canopies & ridge outcrops cleanly overlap northern ones
+    for row in row_start..row_end {
+        let my = cam.y as i32 + row;
+        if !(0..DIM as i32).contains(&my) {
+            continue;
         }
+        let my_u = my as usize;
+        for col in col_start..col_end {
+            let mx = cam.x as i32 + col;
+            if !(0..DIM as i32).contains(&mx) {
+                continue;
+            }
+            let mx_u = mx as usize;
+            let land = Land::at(field, mx_u, my_u);
+            let n = land.frame() as usize;
+            if n >= 252 {
+                continue;
+            }
+            let ox = (col * TILE) as f32;
+            let oy = (row * TILE) as f32;
+            match land.kind() {
+                Kind::Woodland => {
+                    let seed = noise(mx, my, 0xf376_9d31);
+                    let count = 2 + (seed & 1) as i32;
+                    for k in 0..count {
+                        let hash = noise(k, 11, seed);
+                        let x = ox + 5.0 + k as f32 * (26.0 / count as f32) + (hash & 7) as f32 * 0.7;
+                        let y = oy + 14.0 + ((hash >> 3) % 14) as f32;
+                        let radius = 5.4 + ((hash >> 7) & 7) as f32 * 0.42;
+                        tree(layer, x, y, radius);
+                    }
+                }
+                Kind::Slope => {
+                    // Organic scattered 3D mossy boulders & granite outcrops along ridge scarps
+                    let south_is_slope = (my_u + 1 < DIM)
+                        && Land::at(field, mx_u, my_u + 1).kind() == Kind::Slope;
+                    let north_is_slope = my_u > 0
+                        && Land::at(field, mx_u, my_u - 1).kind() == Kind::Slope;
+                    let seed = noise(mx, my, 0x8a41_5c2d);
+                    let scarp_edge = !south_is_slope && north_is_slope;
+                    let ridge_crest = !north_is_slope && south_is_slope;
+                    if (scarp_edge && (seed & 7) < 5) || (!ridge_crest && (seed % 9 == 0)) {
+                        let x = ox + 6.0 + (seed & 15) as f32 * 1.4;
+                        let y = oy + 10.0 + ((seed >> 4) & 15) as f32 * 1.1;
+                        let w = if scarp_edge { 24.0 } else { 20.0 } + ((seed >> 8) & 15) as f32 * 1.35;
+                        ridge_rock(layer, x, y, w, seed);
+                    }
+                    // Occasional gnarled oak/pine clinging to ridge shoulder
+                    if ridge_crest && (seed & 15) < 3 {
+                        tree(layer, ox + 16.0, oy + 18.0, 5.2);
+                    }
+                }
+                Kind::Meadow => {
+                    if matches!(n, 0x20..=0x3f | 0x7c..=0x8b) {
+                        let seed = noise(mx, my, 0xf376_9d31);
+                        let x = ox + 13.0 + (seed & 7) as f32 * 0.95;
+                        let y = oy + 16.0 + ((seed >> 3) & 7) as f32 * 1.1;
+                        let w = 22.0 + ((seed >> 6) & 7) as f32 * 1.7;
+                        ridge_rock(layer, x, y, w, seed);
+                        if n >= 0x80 {
+                            tree(layer, ox + 25.0 - (seed & 3) as f32, y + 6.5, 5.6);
+                        }
+                    }
+                }
+                Kind::Water | Kind::Bridge => {}
+            }
+        }
+    }
+}
+
+fn ridge_rock(layer: &mut Pixmap, x: f32, y: f32, w: f32, seed: u32) {
+    oval(layer, x + 2.5, y + 1.8, w * 0.48, w * 0.24, [24, 38, 22, 142], [24, 38, 22, 0]);
+    let flip = ((seed >> 15) & 1) != 0;
+    let dest = w * SCALE as f32;
+    let shift = (((seed >> 17) & 7) as f32 - 3.5) * 0.025;
+    let variety = ((seed >> 12) as usize) % 3;
+    if variety == 0 {
+        let props = art_pack::prop_world_props();
+        art_pack::stamp_atlas_cell(
+            layer,
+            props,
+            3 * 256,
+            256,
+            x * SCALE as f32,
+            (y + 5.0) * SCALE as f32,
+            dest,
+            dest,
+            [1.02 + shift, 1.04 + shift * 0.7, 0.96],
+            0.0,
+            flip,
+        );
+    } else {
+        let rocks = art_pack::prop_rock();
+        let slot = variety - 1;
+        art_pack::stamp_atlas_cell(
+            layer,
+            rocks,
+            slot * 128,
+            128,
+            x * SCALE as f32,
+            (y + 4.5) * SCALE as f32,
+            dest * 0.90,
+            dest * 0.90,
+            [1.0 + shift, 1.0 + shift * 0.6, 0.95],
+            0.0,
+            flip,
+        );
     }
 }
 
@@ -182,27 +312,31 @@ fn bridge(tile: &mut Pixmap, boards: u32, center: f32, [north, south]: [bool; 2]
         }
         let deck = Rect::from_xywh(left, 0.0, width, EDGE).unwrap();
         let _ = (COURSE, deck);
-        for (end, active) in [(0.0, north), (EDGE - 1.9, south)] {
+        for (end, active) in [(0.0, north), (EDGE - 3.6, south)] {
             if !active { continue; }
-            paint.set_color_rgba8(91, 78, 59, 255);
-            tile.fill_rect(Rect::from_xywh(left, end, width, 1.9).unwrap(), &paint, transform, None);
-            paint.set_color_rgba8(169, 150, 117, 255);
-            tile.fill_rect(Rect::from_xywh(left, end + 0.35, width, 0.80).unwrap(), &paint, transform, None);
+            // Dressed limestone bridge abutment lip & timber threshold beams
+            paint.set_color_rgba8(68, 62, 52, 255);
+            tile.fill_rect(Rect::from_xywh(left - 2.4, end, width + 4.8, 3.6).unwrap(), &paint, transform, None);
+            paint.set_color_rgba8(168, 158, 132, 255);
+            tile.fill_rect(Rect::from_xywh(left - 1.8, end + 0.4, width + 3.6, 2.3).unwrap(), &paint, transform, None);
+            paint.set_color_rgba8(212, 202, 174, 235);
+            tile.fill_rect(Rect::from_xywh(left - 1.4, end + 0.45, width + 2.8, 0.75).unwrap(), &paint, transform, None);
         }
     }
-    // The edge timbers and pinned joints connect the planked surface to
-    // the truss. They stay clear of the two traversable deck columns.
+    // Chunky stone-and-timber side parapets with heavy corner posts
     for rail in [left, left + width] {
-        if !(-2.0..=EDGE + 2.0).contains(&rail) { continue; }
-        paint.set_color_rgba8(70, 63, 50, 255);
-        tile.fill_rect(Rect::from_xywh(rail - 1.15, 0.0, 2.6, EDGE).unwrap(), &paint, transform, None);
-        paint.set_color_rgba8(138, 123, 96, 255);
-        tile.fill_rect(Rect::from_xywh(rail - 1.12, 0.0, 1.68, EDGE).unwrap(), &paint, transform, None);
-        paint.set_color_rgba8(169, 150, 117, 211);
-        tile.fill_rect(Rect::from_xywh(rail - 1.10, 0.0, 0.42, EDGE).unwrap(), &paint, transform, None);
-        for y in [6.7, 23.0] {
-            paint.set_color_rgba8(75, 72, 62, 255);
-            tile.fill_rect(Rect::from_xywh(rail - 0.55, y, 0.78, 0.86).unwrap(), &paint, transform, None);
+        if !(-2.4..=EDGE + 2.4).contains(&rail) { continue; }
+        paint.set_color_rgba8(58, 52, 42, 255);
+        tile.fill_rect(Rect::from_xywh(rail - 1.5, 0.0, 3.2, EDGE).unwrap(), &paint, transform, None);
+        paint.set_color_rgba8(152, 140, 114, 255);
+        tile.fill_rect(Rect::from_xywh(rail - 1.35, 0.0, 2.15, EDGE).unwrap(), &paint, transform, None);
+        paint.set_color_rgba8(204, 192, 160, 230);
+        tile.fill_rect(Rect::from_xywh(rail - 1.3, 0.0, 0.65, EDGE).unwrap(), &paint, transform, None);
+        for y in [5.5, 16.0, 25.5] {
+            paint.set_color_rgba8(64, 58, 48, 255);
+            tile.fill_rect(Rect::from_xywh(rail - 1.4, y, 2.8, 2.2).unwrap(), &paint, transform, None);
+            paint.set_color_rgba8(198, 188, 156, 240);
+            tile.fill_rect(Rect::from_xywh(rail - 1.1, y + 0.25, 1.9, 1.4).unwrap(), &paint, transform, None);
         }
     }
 }
@@ -217,29 +351,6 @@ fn oval(tile: &mut Pixmap, x: f32, y: f32, rx: f32, ry: f32, inner: [u8; 4], edg
         SpreadMode::Pad, Transform::identity()).unwrap();
     let transform = Transform::from_row(rx, 0.0, 0.0, ry, x, y).post_concat(scale());
     tile.fill_path(&path, &paint, FillRule::Winding, transform, None);
-}
-
-fn crag(tile: &mut Pixmap, x: f32, y: f32, seed: u32) {
-    let w = 14.0 + ((seed >> 6) & 7) as f32 * 0.9;
-    oval(tile, x + 2.0, y + 1.5, w * 0.52, w * 0.28, [30, 42, 26, 142], [30, 42, 26, 0]);
-    let rocks = art_pack::prop_rock();
-    let slot = ((seed >> 12) as usize) & 1;
-    let flip = ((seed >> 15) & 1) != 0;
-    let dest = w * SCALE as f32;
-    let shift = (((seed >> 17) & 7) as f32 - 3.5) * 0.02;
-    art_pack::stamp_atlas_cell(
-        tile,
-        rocks,
-        slot * 128,
-        128,
-        x * SCALE as f32,
-        (y + 4.0) * SCALE as f32,
-        dest,
-        dest,
-        [1.0 + shift, 1.0 + shift * 0.7, 0.98],
-        0.0,
-        flip,
-    );
 }
 
 fn tree(tile: &mut Pixmap, x: f32, y: f32, r: f32) {

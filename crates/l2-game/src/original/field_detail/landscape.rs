@@ -317,16 +317,18 @@ impl Surface {
         let mut color = bank.paint(ground, light, wx, wy);
         if road < 6.7 && bank.depth < 0.48 {
             let grit = value(wx / 2.6, wy / 2.0, 0xf73d_7a41);
-            let rut = 1.0 - smooth(0.25, 1.1, (road - 2.2).abs());
-            let cob = art_pack::cobble().sample_f32(wx * 3.0, wy * 3.0);
-            let dirt = art_pack::earth().sample_f32(wx * 2.8, wy * 2.8);
+            let rut = 1.0 - smooth(0.25, 1.15, (road - 2.3).abs());
+            let crown = 1.0 - smooth(0.0, 2.8, road);
+            let dirt = art_pack::earth().sample_f32(wx * 2.6, wy * 2.6);
+            let cob = art_pack::cobble().sample_f32(wx * 2.8, wy * 2.8);
+            // Warm sunlit sandy-ochre dirt road matching concept_battle_aoe2
             let paved = [
-                cob[0] * 0.58 + dirt[0] * 0.42 + rut * 8.0,
-                cob[1] * 0.58 + dirt[1] * 0.42 + rut * 6.0,
-                cob[2] * 0.58 + dirt[2] * 0.42 + rut * 4.0,
+                (dirt[0] * 0.86 + cob[0] * 0.16 + 34.0 + crown * 12.0 - rut * 18.0).clamp(0.0, 255.0),
+                (dirt[1] * 0.82 + cob[1] * 0.16 + 24.0 + crown * 9.0 - rut * 15.0).clamp(0.0, 255.0),
+                (dirt[2] * 0.72 + cob[2] * 0.14 + 12.0 + crown * 5.0 - rut * 11.0).clamp(0.0, 255.0),
             ];
-            let dust = blend_tex(tone([166., 139., 99.], grit * 10.0 - 5.0), paved, 0.84);
-            color = mix(color, dust, 1.0 - smooth(3.6, 5.8, road + (grit - 0.5) * 1.8));
+            let dust = blend_tex(tone([186., 156., 104.], grit * 12.0 - 6.0), paved, 0.78);
+            color = mix(color, dust, 1.0 - smooth(3.8, 6.2, road + (grit - 0.5) * 1.9));
         }
         for track in tracks.into_iter().flatten() {
             color = track.paint(wx, wy, bank.depth, color);
@@ -417,20 +419,20 @@ fn upland(ground: impl FnOnce() -> Rgb, x: f32, y: f32, nap: f32, ridge: &Ridge)
     let Profile { height, dx, dy } = ridge.surface;
     let cover = smooth(0.3, 6.0, height).max(ridge.talus * 0.88);
     if cover <= 0.0 { return ground(); }
-    let light = ((0.43 * dx + 0.83 * dy + 0.61) / (1.0 + dx * dx + dy * dy).sqrt()).max(0.0);
+    let light = ((0.46 * dx + 0.85 * dy + 0.61) / (1.0 + dx * dx + dy * dy).sqrt()).max(0.0);
     let drifts = value((x - y * 0.24) / 24.0, y / 34.0, 0xddec_2841);
-    let turf = tone(mix([89., 109., 63.], [110., 124., 75.], drifts * 0.57 + nap * 0.43),
-        (light - 0.61) * 61.0);
-    let crest = tone([147., 142., 101.], (nap - 0.5) * 31.0);
+    let turf = tone(mix([84., 122., 48.], [136., 158., 66.], drifts * 0.57 + nap * 0.43),
+        (light - 0.61) * 68.0);
+    let crest = tone([174., 162., 104.], (nap - 0.5) * 32.0);
     let rim = smooth(0.11, 0.63, drifts * 0.73 + nap * 0.27);
-    let mut material = mix(turf, crest, ridge.crown * (0.44 + rim * 0.51));
+    let mut material = mix(turf, crest, ridge.crown * (0.48 + rim * 0.46));
     let face = ridge.face.max(smooth(0.38, 1.21, dx.abs()) * smooth(6.0, 18.0, height) * 0.73);
     if face > 0.0 {
         let rock = bedrock(x, y, drifts);
-        material = mix(material, tone(rock, (light - 0.61) * 27.0), face);
+        material = mix(material, tone(rock, (light - 0.61) * 38.0), face);
     }
     if ridge.talus > 0.0 {
-        let gravel = tone(mix([91., 91., 67.], [130., 117., 81.], nap), (light - 0.61) * 16.0);
+        let gravel = tone(mix([104., 100., 70.], [152., 136., 92.], nap), (light - 0.61) * 20.0);
         let chips = scree(x, y, nap);
         material = mix(material, tone(gravel, chips), ridge.talus);
     }
@@ -439,17 +441,17 @@ fn upland(ground: impl FnOnce() -> Rgb, x: f32, y: f32, nap: f32, ridge: &Ridge)
 }
 
 fn bedrock(x: f32, y: f32, drifts: f32) -> Rgb {
-    // Real stratified granite rock texture combined with natural cliff ledges.
+    // Warm sunlit stratified limestone/granite rock ledges matching concept_battle_aoe2
     let warp = value((x + y * 0.36) / 41.0, y / 26.0, 0x4934_1ca7);
     let flake = value((x - y * 0.42) / 13.0, y / 10.0, 0x391f_d75c);
-    let bed = (y + x * 0.24 + warp * 29.0 + flake * 3.8) / (19.0 + warp * 8.5);
+    let bed = (y + x * 0.24 + warp * 29.0 + flake * 3.8) / (17.0 + warp * 8.0);
     let course = bed.rem_euclid(1.0);
-    let exposure = smooth(0.30, 0.64, flake * 0.57 + drifts * 0.43);
-    let overhang = (1.0 - smooth(0.014, 0.17, course)) * exposure;
-    let lip = smooth(0.03, 0.19, course) * (1.0 - smooth(0.25, 0.53, course)) * exposure;
+    let exposure = smooth(0.24, 0.62, flake * 0.57 + drifts * 0.43);
+    let overhang = (1.0 - smooth(0.014, 0.19, course)) * exposure;
+    let lip = smooth(0.03, 0.20, course) * (1.0 - smooth(0.26, 0.54, course)) * exposure;
     let sampled = art_pack::rock().sample_f32(x * 2.5, y * 2.5);
-    let base = mix([94., 91., 81.], sampled, 0.78);
-    tone(base, lip * 28.0 - overhang * 32.0 + (flake - 0.5) * 16.0)
+    let base = mix([122., 114., 94.], [sampled[0] * 1.08, sampled[1] * 1.04, sampled[2] * 0.94], 0.80);
+    tone(base, lip * 36.0 - overhang * 42.0 + (flake - 0.5) * 18.0)
 }
 
 fn scree(x: f32, y: f32, density: f32) -> f32 {
@@ -610,20 +612,45 @@ fn raster(tile: &mut Pixmap, surface: &Surface, (ox, oy): (f32, f32)) {
             let bottom = mix(lower[x], lower[x + 1], u);
             let c = mix(top, bottom, v);
             let wx = base_px + px as i32;
-            // Pick crisp 3x micro-detail matching the surface's material hue
-            let (tex, gain) = if c[2] > c[0] + 10.0 && c[2] > c[1] - 12.0 {
-                (water_tex, 0.55)
+            // Pick crisp 3x micro-detail matching the surface's material hue, using
+            // dual-scale offset blending on grass so 256x256 tiling seams vanish!
+            let (dr, dg, db) = if c[2] > c[0] + 10.0 && c[2] > c[1] - 12.0 {
+                let s = water_tex.sample_u8(wx, wy);
+                let g = 0.55;
+                (
+                    (f32::from(s[0]) - water_tex.mean[0]) * g,
+                    (f32::from(s[1]) - water_tex.mean[1]) * g,
+                    (f32::from(s[2]) - water_tex.mean[2]) * g,
+                )
             } else if c[0] > c[1] + 18.0 && c[1] > c[2] + 22.0 {
-                (wheat_tex, 0.58)
-            } else if c[0] > c[1] + 6.0 && (c[0] - c[2]) < 56.0 {
-                (cobble_tex, 0.48)
+                let s = wheat_tex.sample_u8(wx, wy);
+                let g = 0.60;
+                (
+                    (f32::from(s[0]) - wheat_tex.mean[0]) * g,
+                    (f32::from(s[1]) - wheat_tex.mean[1]) * g,
+                    (f32::from(s[2]) - wheat_tex.mean[2]) * g,
+                )
+            } else if c[0] > c[1] + 6.0 && (c[0] - c[2]) < 62.0 {
+                let s = cobble_tex.sample_u8(wx, wy);
+                let g = 0.42;
+                (
+                    (f32::from(s[0]) - cobble_tex.mean[0]) * g,
+                    (f32::from(s[1]) - cobble_tex.mean[1]) * g,
+                    (f32::from(s[2]) - cobble_tex.mean[2]) * g,
+                )
             } else {
-                (grass_tex, 0.62)
+                let s1 = grass_tex.sample_u8(wx, wy);
+                let s2 = grass_tex.sample_u8((wx >> 1) + 97, (wy >> 1) + 149);
+                let g = 0.56;
+                (
+                    (f32::from(s1[0]) * 0.65 + f32::from(s2[0]) * 0.35 - grass_tex.mean[0]) * g,
+                    (f32::from(s1[1]) * 0.65 + f32::from(s2[1]) * 0.35 - grass_tex.mean[1]) * g,
+                    (f32::from(s1[2]) * 0.65 + f32::from(s2[2]) * 0.35 - grass_tex.mean[2]) * g,
+                )
             };
-            let s = tex.sample_u8(wx, wy);
-            let r = (c[0] + (f32::from(s[0]) - tex.mean[0]) * gain).clamp(0.0, 255.0) as u8;
-            let g = (c[1] + (f32::from(s[1]) - tex.mean[1]) * gain).clamp(0.0, 255.0) as u8;
-            let b = (c[2] + (f32::from(s[2]) - tex.mean[2]) * gain).clamp(0.0, 255.0) as u8;
+            let r = (c[0] + dr).clamp(0.0, 255.0) as u8;
+            let g = (c[1] + dg).clamp(0.0, 255.0) as u8;
+            let b = (c[2] + db).clamp(0.0, 255.0) as u8;
             pixel.copy_from_slice(&[r, g, b, 255]);
         }
     }
@@ -634,10 +661,17 @@ pub(in crate::original) fn meadow_color(x: f32, y: f32) -> [u8; 3] { rgb8(meadow
 
 fn meadow(x: f32, y: f32) -> Rgb {
     let pasture = value(x / 96.0, y / 58.0, 0x46d3_3892);
-    let moss = smooth(0.18, 0.71, pasture);
-    let base = mix([74., 114., 42.], [116., 148., 56.], moss);
-    let sampled = art_pack::grass().sample_f32(x * 3.0, y * 3.0);
-    blend_tex(base, [sampled[0] * 1.06, sampled[1] * 1.08, sampled[2] * 0.96], 0.72)
+    let macro_sun = value(x / 210.0, y / 150.0, 0x9b21_7c43);
+    let moss = smooth(0.18, 0.72, pasture * 0.62 + macro_sun * 0.38);
+    let base = mix([76., 118., 42.], [132., 162., 58.], moss);
+    let s1 = art_pack::grass().sample_f32(x * 3.0, y * 3.0);
+    let s2 = art_pack::grass().sample_f32(x * 1.4 + 113.0, y * 1.4 + 67.0);
+    let sampled = [
+        (s1[0] * 0.62 + s2[0] * 0.38) * 1.08,
+        (s1[1] * 0.62 + s2[1] * 0.38) * 1.10,
+        (s1[2] * 0.62 + s2[2] * 0.38) * 0.94,
+    ];
+    blend_tex(base, sampled, 0.64)
 }
 
 fn sward_density(x: f32, y: f32) -> f32 {
@@ -646,13 +680,20 @@ fn sward_density(x: f32, y: f32) -> f32 {
 
 fn pasture(x: f32, y: f32, nap: f32, form: &MeadowForm) -> Rgb {
     let dry = value((x - y * 0.18) / 55.0, y / 38.0, 0x46d3_3892);
-    let sward = smooth(0.26, 0.73, dry * 0.56 + nap * 0.44);
-    let grass = mix([76., 118., 44.], [122., 152., 58.], sward);
-    let grass = mix(grass, [68., 104., 52.], form.damp * 0.28);
-    let straw = smooth(0.58, 0.84, dry) * smooth(0.45, 0.73, nap) * (1.0 - form.damp);
-    let base = tone(mix(grass, [148., 146., 74.], straw * 0.32), form.light * 0.42);
-    let sampled = art_pack::grass().sample_f32(x * 3.0, y * 3.0);
-    blend_tex(base, [sampled[0] * 1.05, sampled[1] * 1.08, sampled[2] * 0.94], 0.74)
+    let macro_sun = value(x / 220.0, y / 160.0, 0x9b21_7c43);
+    let sward = smooth(0.24, 0.74, dry * 0.44 + nap * 0.34 + macro_sun * 0.22);
+    let grass = mix([78., 122., 44.], [136., 164., 58.], sward);
+    let grass = mix(grass, [68., 106., 50.], form.damp * 0.28);
+    let straw = smooth(0.56, 0.84, dry) * smooth(0.44, 0.73, nap) * (1.0 - form.damp);
+    let base = tone(mix(grass, [164., 158., 78.], straw * 0.36), form.light * 0.46 + (macro_sun - 0.5) * 14.0);
+    let s1 = art_pack::grass().sample_f32(x * 3.0, y * 3.0);
+    let s2 = art_pack::grass().sample_f32(x * 1.4 + 113.0, y * 1.4 + 67.0);
+    let sampled = [
+        (s1[0] * 0.62 + s2[0] * 0.38) * 1.07,
+        (s1[1] * 0.62 + s2[1] * 0.38) * 1.10,
+        (s1[2] * 0.62 + s2[2] * 0.38) * 0.93,
+    ];
+    blend_tex(base, sampled, 0.66)
 }
 
 #[derive(Clone, Copy)]
@@ -1001,14 +1042,15 @@ fn growth(tile: &mut Pixmap, surface: &Surface, (ox, oy): (f32, f32)) {
         let form = meadow_form(wx, wy);
         if let Some(plot) = form.plot {
             let hedge = plot.hedge * smooth(0.5, 4.0, setback);
-            if hedge > 0.26 && tuft > 0.38 {
-                let r = 0.85 + hedge * 1.35 + choice * 0.034;
-                roots.move_to(x - r, y + 0.20);
-                roots.line_to(x + r + 0.46, y + 0.70);
-                brushwood.move_to(x - r, y - 0.35);
-                brushwood.quad_to(x - 0.25, y - r * 1.7, x + r, y - 0.6);
-                leaves.move_to(x - r * 0.82, y - r * 0.60);
-                leaves.quad_to(x - 0.50, y - r * 1.65, x + r * 0.66, y - r * 0.95);
+            if hedge > 0.18 && tuft > 0.28 {
+                // Lush 3D AoE2 green hedgerows with grounded shadow + rounded sunlit leafy crown puffs
+                let r = 1.65 + hedge * 2.35 + choice * 0.055;
+                roots.move_to(x - r * 0.9, y + 0.55);
+                roots.line_to(x + r * 1.35, y + 1.35);
+                brushwood.move_to(x - r, y - 0.55);
+                brushwood.quad_to(x - 0.15, y - r * 2.15, x + r, y - 0.75);
+                leaves.move_to(x - r * 0.86, y - r * 0.95);
+                leaves.quad_to(x - 0.35, y - r * 2.10, x + r * 0.76, y - r * 1.15);
                 continue;
             }
             if plot.distance.min(setback) > 1.2 { continue; }
@@ -1018,12 +1060,12 @@ fn growth(tile: &mut Pixmap, surface: &Surface, (ox, oy): (f32, f32)) {
         let _ = (form.damp, choice, ridge.surface.height, tuft);
     }
     for (brush, color, width) in [
-        (roots, [49, 59, 36, 115], 0.87),
-        (culms, [47, 69, 41, 235], 0.53),
-        (rushes, [120, 139, 73, 218], 0.66),
-        (seed_heads, [83, 70, 43, 231], 0.73),
-        (brushwood, [54, 76, 43, 209], 1.73),
-        (leaves, [114, 137, 69, 180], 0.91),
+        (roots, [34, 46, 26, 158], 1.45),
+        (culms, [47, 69, 41, 235], 0.58),
+        (rushes, [128, 148, 76, 224], 0.72),
+        (seed_heads, [88, 74, 44, 235], 0.78),
+        (brushwood, [42, 74, 34, 240], 2.95),
+        (leaves, [132, 162, 68, 225], 1.65),
     ] {
         if let Some(path) = brush.finish() { stroke(tile, &path, color, width); }
     }

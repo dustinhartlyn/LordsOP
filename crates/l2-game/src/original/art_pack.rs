@@ -239,20 +239,21 @@ pub(crate) fn stamp_sprite(
                 g = g + (235.0 - g) * frost;
                 b = b + (234.0 - b) * frost;
             }
-            let af = (a / 255.0).clamp(0.0, 1.0);
-            let sr = (r.clamp(0.0, 255.0) * af).round() as u8;
-            let sg = (g.clamp(0.0, 255.0) * af).round() as u8;
-            let sb = (b.clamp(0.0, 255.0) * af).round() as u8;
             let sa = a.round().clamp(0.0, 255.0) as u8;
+            let af = f32::from(sa) * (1.0 / 255.0);
+            let sr = (r.clamp(0.0, 255.0) * af).floor().min(f32::from(sa)) as u8;
+            let sg = (g.clamp(0.0, 255.0) * af).floor().min(f32::from(sa)) as u8;
+            let sb = (b.clamp(0.0, 255.0) * af).floor().min(f32::from(sa)) as u8;
             let di = (row_dst + px as usize) * 4;
             if sa == 255 {
                 data[di..di + 4].copy_from_slice(&[sr, sg, sb, 255]);
             } else {
                 let inv = 255 - u16::from(sa);
-                data[di] = sr.saturating_add(((u16::from(data[di]) * inv + 127) / 255) as u8);
-                data[di + 1] = sg.saturating_add(((u16::from(data[di + 1]) * inv + 127) / 255) as u8);
-                data[di + 2] = sb.saturating_add(((u16::from(data[di + 2]) * inv + 127) / 255) as u8);
-                data[di + 3] = sa.saturating_add(((u16::from(data[di + 3]) * inv + 127) / 255) as u8);
+                let na = sa.saturating_add(((u16::from(data[di + 3]) * inv + 127) / 255) as u8);
+                data[di] = sr.saturating_add(((u16::from(data[di]) * inv + 127) / 255) as u8).min(na);
+                data[di + 1] = sg.saturating_add(((u16::from(data[di + 1]) * inv + 127) / 255) as u8).min(na);
+                data[di + 2] = sb.saturating_add(((u16::from(data[di + 2]) * inv + 127) / 255) as u8).min(na);
+                data[di + 3] = na;
             }
         }
     }
@@ -337,20 +338,21 @@ pub(crate) fn stamp_atlas_cell(
                 g += (236.0 - g) * frost;
                 b += (235.0 - b) * frost;
             }
-            let af = (a / 255.0).clamp(0.0, 1.0);
-            let sr = (r.clamp(0.0, 255.0) * af).round() as u8;
-            let sg = (g.clamp(0.0, 255.0) * af).round() as u8;
-            let sb = (b.clamp(0.0, 255.0) * af).round() as u8;
             let sa = a.round().clamp(0.0, 255.0) as u8;
+            let af = f32::from(sa) * (1.0 / 255.0);
+            let sr = (r.clamp(0.0, 255.0) * af).floor().min(f32::from(sa)) as u8;
+            let sg = (g.clamp(0.0, 255.0) * af).floor().min(f32::from(sa)) as u8;
+            let sb = (b.clamp(0.0, 255.0) * af).floor().min(f32::from(sa)) as u8;
             let di = (row_dst + px as usize) * 4;
             if sa == 255 {
                 data[di..di + 4].copy_from_slice(&[sr, sg, sb, 255]);
             } else {
                 let inv = 255 - u16::from(sa);
-                data[di] = sr.saturating_add(((u16::from(data[di]) * inv + 127) / 255) as u8);
-                data[di + 1] = sg.saturating_add(((u16::from(data[di + 1]) * inv + 127) / 255) as u8);
-                data[di + 2] = sb.saturating_add(((u16::from(data[di + 2]) * inv + 127) / 255) as u8);
-                data[di + 3] = sa.saturating_add(((u16::from(data[di + 3]) * inv + 127) / 255) as u8);
+                let na = sa.saturating_add(((u16::from(data[di + 3]) * inv + 127) / 255) as u8);
+                data[di] = sr.saturating_add(((u16::from(data[di]) * inv + 127) / 255) as u8).min(na);
+                data[di + 1] = sg.saturating_add(((u16::from(data[di + 1]) * inv + 127) / 255) as u8).min(na);
+                data[di + 2] = sb.saturating_add(((u16::from(data[di + 2]) * inv + 127) / 255) as u8).min(na);
+                data[di + 3] = na;
             }
         }
     }
@@ -560,6 +562,8 @@ static PROP_BUILDINGS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-buildings.qoi")));
 static PROP_SIEGE_PARTS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-siege-parts.qoi")));
+static PROP_WORLD_PROPS: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-world-props.qoi")));
 
 pub(crate) fn grass() -> &'static Texture { &TEX_GRASS }
 pub(crate) fn rock() -> &'static Texture { &TEX_ROCK }
@@ -592,3 +596,4 @@ pub(crate) fn prop_trees() -> &'static RawImage { &PROP_TREES }
 pub(crate) fn prop_rock() -> &'static RawImage { &PROP_ROCK }
 pub(crate) fn prop_buildings() -> &'static RawImage { &PROP_BUILDINGS }
 pub(crate) fn prop_siege_parts() -> &'static RawImage { &PROP_SIEGE_PARTS }
+pub(crate) fn prop_world_props() -> &'static RawImage { &PROP_WORLD_PROPS }

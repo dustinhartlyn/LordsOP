@@ -136,7 +136,7 @@ impl Detail {
         } else {
             let back = 255 - src[3];
             for ch in 0..4 {
-                dest[ch] = src[ch] + mul(dest[ch], back);
+                dest[ch] = src[ch].saturating_add(mul(dest[ch], back));
             }
         }
     }

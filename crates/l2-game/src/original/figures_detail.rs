@@ -124,15 +124,15 @@ fn draw_cached_clipped(canvas: &mut Canvas, key: Key, ox: i32, oy: i32, clip: l2
     });
 }
 
-// Rich Age of Empires II / Empire Earth heraldic faction liveries:
-// 0 Cream/White, 1 Crimson Red, 2 Royal Gold, 3 Dark Slate, 4 Royal Purple, 5 Azure Blue
+// High-contrast Age of Empires II / Empire Earth heraldic faction liveries:
+// 0 Ivory White, 1 Crimson Red, 2 Royal Gold, 3 Iron Slate, 4 Royal Purple, 5 Royal Blue
 const LIVERY: [Rgb; 6] = [
-    [228, 218, 194],
-    [198, 56, 44],
-    [224, 174, 52],
-    [94, 108, 118],
-    [156, 86, 168],
-    [58, 122, 196],
+    [238, 232, 212],
+    [214, 48, 38],
+    [242, 188, 46],
+    [98, 120, 134],
+    [168, 76, 186],
+    [48, 118, 224],
 ];
 
 fn troop_slot(troop: Troop) -> Option<usize> {
@@ -217,12 +217,12 @@ fn paint(p: &mut Pixmap, k: Key) {
     };
     shadow(p, (cx + dx + 2.2, foot_y + 0.6), (srx, sry));
 
-    // Scale sprite cleanly to crisp battle-tile play size (higher-overhead compact footprint)
-    let target_size = if mounted { 39.5 } else if k.troop == Troop::Pikemen { 38.5 } else { 34.0 };
+    // Scale concept-art sprites cleanly to crisp high-contrast AoE2 battle presence
+    let target_size = if mounted { 43.0 } else if k.troop == Troop::Pikemen { 41.5 } else { 38.0 };
     let soldiers = art_pack::soldiers();
     let mask = art_pack::soldiers_mask();
     let livery = LIVERY[k.team as usize];
-    let shade = if north_back { 0.90 } else { 1.0 } * dim;
+    let shade = if north_back { 0.94 } else { 1.04 } * dim;
 
     blit_recolored_cell(
         p,
@@ -396,7 +396,7 @@ fn blit_recolored_cell(
 
             let mw = sample(&mask.rgba, 0) / 255.0;
             if mw > 0.01 {
-                let ml = sample(&mask.rgba, 1) / 178.0;
+                let ml = sample(&mask.rgba, 1) / 168.0;
                 r = r * (1.0 - mw) + (liv[0] * ml).clamp(0.0, 255.0) * mw;
                 g = g * (1.0 - mw) + (liv[1] * ml).clamp(0.0, 255.0) * mw;
                 b = b * (1.0 - mw) + (liv[2] * ml).clamp(0.0, 255.0) * mw;
@@ -418,10 +418,11 @@ fn blend_over(dst: &mut [u8], src: [u8; 4]) {
         dst[..4].copy_from_slice(&src);
     } else if src[3] > 0 {
         let inv = 255 - u16::from(src[3]);
-        dst[0] = src[0].saturating_add(((u16::from(dst[0]) * inv + 127) / 255) as u8);
-        dst[1] = src[1].saturating_add(((u16::from(dst[1]) * inv + 127) / 255) as u8);
-        dst[2] = src[2].saturating_add(((u16::from(dst[2]) * inv + 127) / 255) as u8);
-        dst[3] = src[3].saturating_add(((u16::from(dst[3]) * inv + 127) / 255) as u8);
+        let na = src[3].saturating_add(((u16::from(dst[3]) * inv + 127) / 255) as u8);
+        dst[0] = src[0].saturating_add(((u16::from(dst[0]) * inv + 127) / 255) as u8).min(na);
+        dst[1] = src[1].saturating_add(((u16::from(dst[1]) * inv + 127) / 255) as u8).min(na);
+        dst[2] = src[2].saturating_add(((u16::from(dst[2]) * inv + 127) / 255) as u8).min(na);
+        dst[3] = na;
     }
 }
 

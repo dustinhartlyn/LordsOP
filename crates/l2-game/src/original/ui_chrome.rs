@@ -352,15 +352,16 @@ pub(crate) fn mini_shield(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32, i
     canvas.blit_detail(pix.data(), pw, x, y, Clip::new(x, y, x + w, y + h));
 }
 
-/// Stamp one of the 12 gilded medieval emblem icons from `ui-icons.qoi` (`0..12`):
+/// Stamp one of the 13 gilded medieval emblem icons from `ui-icons.qoi` (`0..13`):
 /// 0=wheat, 1=cattle, 2=timber, 3=stone, 4=iron, 5=anvil/forge, 6=gold crowns,
-/// 7=swords/shield, 8=castle, 9=peasant, 10=helmet/crossbow, 11=bread/cheese.
+/// 7=swords/shield, 8=castle, 9=peasant, 10=helmet/crossbow, 11=bread/cheese,
+/// 12=fallow plowed dark soil.
 pub(crate) fn icon_badge(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32, idx: usize) {
     if !canvas.has_detail() || w <= 0 || h <= 0 {
         return;
     }
     let icons = art_pack::ui_icons();
-    let slot = idx % 12;
+    let slot = idx % 13;
     art_pack::blit_region_to_canvas(canvas, icons, slot * 84, 0, 84, 84, x, y, w, h, true);
 }
 
@@ -826,12 +827,14 @@ pub(crate) fn info_medallion(canvas: &mut Canvas, frame: usize, x: i32, y: i32) 
         return;
     }
     let idx = match frame {
-        // Farmland / Wheat / Grain brush
-        0x01..=0x0E => 0,
+        // Abandon / Fallow / Reclaim plowed resting soil (BRUSH_ABANDON=0x00, BRUSH_FALLOW=0x01, BRUSH_RECLAIM=0x11)
+        0x00 | 0x01 | 0x11 => 12,
+        // Growing Wheat / Grain brush (0x02..=0x0E, BRUSH_GRAIN=0x0D)
+        0x02..=0x0E => 0,
         // Blacksmith / Forge
         0x12 => 5,
-        // Pasture / Cattle
-        0x0F..=0x11 | 0x13..=0x16 => 1,
+        // Pasture / Cattle brush (0x0F..=0x10, 0x13..=0x16, BRUSH_PASTURE=0x16)
+        0x0F..=0x10 | 0x13..=0x16 => 1,
         // Scrubland / Village / Ruined village
         0x17 | 0x1B => 9,
         // Road / Sea
