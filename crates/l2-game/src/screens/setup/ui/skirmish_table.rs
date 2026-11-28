@@ -33,9 +33,8 @@ use crate::screens::setup::skirmish::ROWS_SHOWN;
 /// one small box between the two stacks.
 impl SetupScreen {
     pub(super) fn skirmish_arms(&self, v: &mut Vec<(Rect, Action)>) {
-        // `FUN_0043D649` (*Back*), `FUN_0043DA9E` (*Cust.*) and
-        // `FUN_0043D5B7` (*Go*), records 0…2 of both tables.
-        for (i, x) in [461, 519, 577].iter().enumerate() {
+        // Modern menu arrangement: Go on the left (461), Cust. middle (519), Back on the right (577).
+        for (i, x) in [577, 519, 461].iter().enumerate() {
             v.push((Rect::new(*x, 422, 56, 52), Action::Item(i)));
         }
         // Page 11's own arms — the lobby list — are **out of scope**,

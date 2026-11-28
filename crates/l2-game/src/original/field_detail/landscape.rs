@@ -600,7 +600,6 @@ fn raster(tile: &mut Pixmap, surface: &Surface, (ox, oy): (f32, f32)) {
     let grass_tex = art_pack::grass();
     let wheat_tex = art_pack::wheat();
     let water_tex = art_pack::water();
-    let cobble_tex = art_pack::cobble();
     let base_px = (ox * (SIZE as f32 / EDGE)).round() as i32;
     let base_py = (oy * (SIZE as f32 / EDGE)).round() as i32;
     for (py, (out, &(y, v))) in tile.data_mut().chunks_exact_mut(SIZE * 4).zip(axis.iter()).enumerate() {
@@ -631,12 +630,12 @@ fn raster(tile: &mut Pixmap, surface: &Surface, (ox, oy): (f32, f32)) {
                     (f32::from(s[2]) - wheat_tex.mean[2]) * g,
                 )
             } else if c[0] > c[1] + 6.0 && (c[0] - c[2]) < 62.0 {
-                let s = cobble_tex.sample_u8(wx, wy);
-                let g = 0.42;
+                let s = art_pack::earth().sample_u8(wx, wy);
+                let g = 0.48;
                 (
-                    (f32::from(s[0]) - cobble_tex.mean[0]) * g,
-                    (f32::from(s[1]) - cobble_tex.mean[1]) * g,
-                    (f32::from(s[2]) - cobble_tex.mean[2]) * g,
+                    (f32::from(s[0]) - art_pack::earth().mean[0]) * g,
+                    (f32::from(s[1]) - art_pack::earth().mean[1]) * g,
+                    (f32::from(s[2]) - art_pack::earth().mean[2]) * g,
                 )
             } else {
                 let s1 = grass_tex.sample_u8(wx, wy);
@@ -978,13 +977,48 @@ pub(in crate::original) fn water(tile: &mut Pixmap, kind: usize) {
     raster(tile, &surface, (0., 0.));
 }
 
+/// Returns `Some(is_hedge)` when `(wx, wy)` lies directly on a cultivated field boundary
+/// suitable for stamping a painted 3D hedgerow or wooden split-rail farm fence.
+pub(super) fn field_border_at(land: Land, lx: f32, ly: f32, wx: f32, wy: f32) -> Option<bool> {
+    let surface = Surface::new(land);
+    let weights = Weights::new(lx, ly);
+    let wet = surface.coast(lx, ly, &weights).0;
+    if wet > 0.20 {
+        return None;
+    }
+    let bank = Bank::new(wet, wx, wy);
+    if bank.depth > 0.24 {
+        return None;
+    }
+    let tracks = surface.tracks(lx, ly);
+    let road = surface.road_distance(lx, ly);
+    if road < 11.0 || tracks.into_iter().flatten().any(Track::clears_growth) {
+        return None;
+    }
+    let ridge = surface.ridge(lx, ly, (wx, wy), &weights);
+    if ridge.face > 0.35 || ridge.talus > 0.45 {
+        return None;
+    }
+    let setback = field_setback(&tracks, road, &ridge, weights.sample(&surface.wood), &bank);
+    if setback < 3.5 {
+        return None;
+    }
+    let form = meadow_form(wx, wy);
+    let plot = form.plot?;
+    if plot.hedge > 0.14 {
+        Some(true) // Lush 3D painted farm hedgerow
+    } else if plot.distance.abs() < 4.0 && plot.edge_light.abs() > 0.65 {
+        Some(false) // Weathered wooden split-rail farm fence along top/bottom field borders
+    } else {
+        None
+    }
+}
+
 fn growth(tile: &mut Pixmap, surface: &Surface, (ox, oy): (f32, f32)) {
     let mut roots = PathBuilder::new();
     let mut culms = PathBuilder::new();
     let mut rushes = PathBuilder::new();
     let mut seed_heads = PathBuilder::new();
-    let mut brushwood = PathBuilder::new();
-    let mut leaves = PathBuilder::new();
     // Stable world roots and a halo keep the fronds and their cast
     // shadows intact as the bank, or the camera, crosses a tile edge.
     const SPACING: i32 = 4;
@@ -1040,32 +1074,15 @@ fn growth(tile: &mut Pixmap, surface: &Surface, (ox, oy): (f32, f32)) {
         let setback = field_setback(&tracks, road, &ridge, weights.sample(&surface.wood), &bank);
         let tuft = sward_density(wx, wy);
         let form = meadow_form(wx, wy);
-        if let Some(plot) = form.plot {
-            let hedge = plot.hedge * smooth(0.5, 4.0, setback);
-            if hedge > 0.18 && tuft > 0.28 {
-                // Lush 3D AoE2 green hedgerows with grounded shadow + rounded sunlit leafy crown puffs
-                let r = 1.65 + hedge * 2.35 + choice * 0.055;
-                roots.move_to(x - r * 0.9, y + 0.55);
-                roots.line_to(x + r * 1.35, y + 1.35);
-                brushwood.move_to(x - r, y - 0.55);
-                brushwood.quad_to(x - 0.15, y - r * 2.15, x + r, y - 0.75);
-                leaves.move_to(x - r * 0.86, y - r * 0.95);
-                leaves.quad_to(x - 0.35, y - r * 2.10, x + r * 0.76, y - r * 1.15);
-                continue;
-            }
-            if plot.distance.min(setback) > 1.2 { continue; }
-        }
-
-        // Meadow grass detail now comes from our native 3x AoE2 turf texture; skip noisy procedural V-blades!
-        let _ = (form.damp, choice, ridge.surface.height, tuft);
+        // Meadow grass, hedgerows, and fences are rendered with native 3x painted textures
+        // and high-res 3D props in paint_props_overlay (zero procedural green cartoon blobs!).
+        let _ = (ridge.surface.height, setback, tuft, form.damp);
     }
     for (brush, color, width) in [
         (roots, [34, 46, 26, 158], 1.45),
         (culms, [47, 69, 41, 235], 0.58),
         (rushes, [128, 148, 76, 224], 0.72),
         (seed_heads, [88, 74, 44, 235], 0.78),
-        (brushwood, [42, 74, 34, 240], 2.95),
-        (leaves, [132, 162, 68, 225], 1.65),
     ] {
         if let Some(path) = brush.finish() { stroke(tile, &path, color, width); }
     }

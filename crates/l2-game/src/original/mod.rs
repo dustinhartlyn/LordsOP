@@ -8,6 +8,7 @@ mod data_sheets;
 mod field_detail;
 mod figures_detail;
 mod gateway_detail;
+mod missiles_detail;
 mod siege_detail;
 mod world;
 
@@ -18,6 +19,7 @@ pub(crate) use figures_detail::{draw_map_troop, draw_siege_engine, draw_troop};
 pub(crate) use gateway_detail::{
     draw_gateway, draw_gateway_button, draw_gateway_mark, draw_menu_frame, draw_shield,
 };
+pub(crate) use missiles_detail::draw_missile;
 pub(crate) use siege_detail::draw_siege_detail;
 pub(crate) use world::{minimaps, COUNTY_NAMES, MAP_NAMES};
 

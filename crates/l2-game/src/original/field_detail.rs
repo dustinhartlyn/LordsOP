@@ -6,11 +6,10 @@ use std::cell::RefCell;
 
 use l2_sim::terrain::{Battlefield, DIM};
 use l2_view::{Canvas, detail::SCALE, scene::*};
-use tiny_skia::{Color, FillRule, GradientStop, LinearGradient, Paint, Path, PathBuilder, Pixmap,
-    Point, RadialGradient, Rect, SpreadMode, Stroke, Transform};
+use tiny_skia::{Color, FillRule, GradientStop, Paint, Path, PathBuilder, Pixmap, Point, RadialGradient, SpreadMode, Stroke, Transform};
 
 use super::{art_pack, noise};
-use landscape::{DECK_HALF, Kind, Land, paint_surface};
+use landscape::{Kind, Land, field_border_at, paint_surface};
 
 pub(super) use landscape::{meadow_color, water};
 
@@ -100,27 +99,88 @@ pub(crate) fn draw_field_detail(canvas: &mut Canvas, field: &Battlefield, cam: C
 fn scale() -> Transform { Transform::from_scale(SCALE as f32, SCALE as f32) }
 
 fn paint_tile(tile: &mut Pixmap, land: Land, mx: usize, my: usize) {
-    let n = land.frame() as usize;
     let origin = ((mx * TILE as usize) as f32, (my * TILE as usize) as f32);
-    // Pass 1 paints only seamless ground surfaces & river bridges; overhanging trees
-    // and mossy ridge boulders are rendered unclipped in Pass 2 (`paint_props_overlay`).
+    // Pass 1 paints only seamless 3x ground & river surfaces; overhanging grand painted bridges,
+    // 3D sunlit hedgerows, split-rail fences, oaks, pines, and ridge boulders are stamped unclipped
+    // in back-to-front order in Pass 2 (`paint_props_overlay`).
     paint_surface(tile, land, origin);
-    if land.kind() == Kind::Bridge {
-        let column = (n - 0x8c) % 4;
-        let start = mx as i32 - column as i32;
-        let boards = noise(start, my as i32, 0x32aa_70f4);
-        let center = (2 - column as i32) as f32 * TILE as f32;
-        bridge(tile, boards, center, land.bridge_ends(), my % 2 == 0);
-    }
 }
 
 fn paint_props_overlay(layer: &mut Pixmap, field: &Battlefield, cam: Camera) {
     let row_start = -2_i32;
     let row_end = VIEW_ROWS as i32 + 3;
-    let col_start = -2_i32;
-    let col_end = VIEW_COLS as i32 + 3;
+    let col_start = -3_i32;
+    let col_end = VIEW_COLS as i32 + 4;
+    let s = SCALE as f32;
+    let bprops = art_pack::prop_battle_props();
 
-    // Back-to-front painter's order so southern tree canopies & ridge outcrops cleanly overlap northern ones
+    // Pass 2a: Grand oil-painted Stone-and-Timber River Bridges (replaces old flat procedural decks!)
+    let mut drawn_bridges: Vec<(usize, usize)> = Vec::new();
+    for row in row_start..row_end {
+        let my = cam.y as i32 + row;
+        if !(0..DIM as i32).contains(&my) {
+            continue;
+        }
+        let my_u = my as usize;
+        for col in col_start..col_end {
+            let mx = cam.x as i32 + col;
+            if !(0..DIM as i32).contains(&mx) {
+                continue;
+            }
+            let mx_u = mx as usize;
+            let land = Land::at(field, mx_u, my_u);
+            if land.kind() != Kind::Bridge {
+                continue;
+            }
+            let column = (land.frame() as usize - 0x8c) % 4;
+            let start_x = mx_u.saturating_sub(column);
+            // Walk north and south to find the exact full span of this bridge crossing
+            let mut top_y = my_u;
+            while top_y > 0 && Land::at(field, mx_u, top_y - 1).kind() == Kind::Bridge {
+                top_y -= 1;
+            }
+            let mut bot_y = my_u;
+            while bot_y + 1 < DIM && Land::at(field, mx_u, bot_y + 1).kind() == Kind::Bridge {
+                bot_y += 1;
+            }
+            if drawn_bridges.contains(&(start_x, top_y)) {
+                continue;
+            }
+            drawn_bridges.push((start_x, top_y));
+
+            let cx_logical = ((start_x as i32 + 2 - cam.x as i32) * TILE) as f32;
+            let y0_logical = ((top_y as i32 - cam.y as i32) * TILE) as f32 - 14.0;
+            let y1_logical = ((bot_y as i32 + 1 - cam.y as i32) * TILE) as f32 + 14.0;
+            let span_h = (y1_logical - y0_logical).max(76.0);
+            let bridge_w = (span_h * 0.94).clamp(112.0, 152.0);
+            // Soft cast water shadow beneath the eastern side of the stone-and-timber span
+            oval(
+                layer,
+                cx_logical + 14.0,
+                (y0_logical + y1_logical) * 0.5 + 4.0,
+                bridge_w * 0.44,
+                span_h * 0.46,
+                [14, 28, 30, 145],
+                [14, 28, 30, 0],
+            );
+            art_pack::stamp_atlas_cell(
+                layer,
+                bprops,
+                0,
+                256,
+                cx_logical * s,
+                y1_logical * s,
+                bridge_w * s,
+                span_h * s,
+                [1.02, 1.0, 0.96],
+                0.0,
+                false,
+            );
+        }
+    }
+
+    // Pass 2b: Back-to-front painter's order for 3D farm hedgerows, split-rail wooden fences,
+    // multi-tile AoE2 oaks/pines, and mossy limestone ridge outcrops!
     for row in row_start..row_end {
         let my = cam.y as i32 + row;
         if !(0..DIM as i32).contains(&my) {
@@ -148,7 +208,7 @@ fn paint_props_overlay(layer: &mut Pixmap, field: &Battlefield, cam: Camera) {
                         let hash = noise(k, 11, seed);
                         let x = ox + 5.0 + k as f32 * (26.0 / count as f32) + (hash & 7) as f32 * 0.7;
                         let y = oy + 14.0 + ((hash >> 3) % 14) as f32;
-                        let radius = 5.4 + ((hash >> 7) & 7) as f32 * 0.42;
+                        let radius = 5.6 + ((hash >> 7) & 7) as f32 * 0.44;
                         tree(layer, x, y, radius);
                     }
                 }
@@ -169,10 +229,58 @@ fn paint_props_overlay(layer: &mut Pixmap, field: &Battlefield, cam: Camera) {
                     }
                     // Occasional gnarled oak/pine clinging to ridge shoulder
                     if ridge_crest && (seed & 15) < 3 {
-                        tree(layer, ox + 16.0, oy + 18.0, 5.2);
+                        tree(layer, ox + 16.0, oy + 18.0, 5.4);
                     }
                 }
                 Kind::Meadow => {
+                    // Stamp continuous painted 3D sunlit farm hedgerows & wooden split-rail fences along field edges
+                    let world_ox = (mx_u * TILE as usize) as f32;
+                    let world_oy = (my_u * TILE as usize) as f32;
+                    for &ly in &[6.0_f32, 16.0, 26.0] {
+                        for &lx in &[6.0_f32, 18.0, 30.0] {
+                            let Some(is_hedge) = field_border_at(land, lx, ly, world_ox + lx, world_oy + ly) else {
+                                continue;
+                            };
+                            let sx = ox + lx;
+                            let sy = oy + ly;
+                            let hseed = noise(mx * 3 + (lx as i32 / 10), my * 3 + (ly as i32 / 10), 0x7b1d_4a29);
+                            let flip = (hseed & 1) != 0;
+                            if is_hedge {
+                                oval(layer, sx + 1.5, sy + 2.5, 13.5, 4.8, [22, 36, 18, 124], [22, 36, 18, 0]);
+                                let w = (26.0 + ((hseed >> 2) & 3) as f32 * 1.4) * s;
+                                art_pack::stamp_atlas_cell(
+                                    layer,
+                                    bprops,
+                                    1 * 256,
+                                    256,
+                                    sx * s,
+                                    (sy + 4.0) * s,
+                                    w,
+                                    w,
+                                    [1.02, 1.04, 0.96],
+                                    0.0,
+                                    flip,
+                                );
+                            } else {
+                                oval(layer, sx + 1.2, sy + 2.0, 11.5, 2.8, [26, 36, 20, 88], [26, 36, 20, 0]);
+                                let w = 24.0 * s;
+                                art_pack::stamp_atlas_cell(
+                                    layer,
+                                    bprops,
+                                    2 * 256,
+                                    256,
+                                    sx * s,
+                                    (sy + 3.0) * s,
+                                    w,
+                                    w,
+                                    [1.02, 1.0, 0.96],
+                                    0.0,
+                                    flip,
+                                );
+                            }
+                        }
+                    }
+
                     if matches!(n, 0x20..=0x3f | 0x7c..=0x8b) {
                         let seed = noise(mx, my, 0xf376_9d31);
                         let x = ox + 13.0 + (seed & 7) as f32 * 0.95;
@@ -230,117 +338,6 @@ fn ridge_rock(layer: &mut Pixmap, x: f32, y: f32, w: f32, seed: u32) {
     }
 }
 
-fn bridge(tile: &mut Pixmap, boards: u32, center: f32, [north, south]: [bool; 2], bent: bool) {
-    const EDGE: f32 = TILE as f32;
-    const COURSE: f32 = EDGE / 7.0;
-    let mut paint = Paint::default();
-    let transform = scale();
-    let left = center - DECK_HALF;
-    let width = DECK_HALF * 2.0;
-    for (side, reach, shade) in [(-1.0, 3.2, 102), (1.0, 21.0, 211)] {
-        let edge = center + side * DECK_HALF;
-        let outside = edge + side * reach;
-        let (start, end) = (edge.min(outside), edge.max(outside));
-        if end <= 0.0 || start >= EDGE { continue; }
-        paint.shader = LinearGradient::new(Point::from_xy(edge, 0.0), Point::from_xy(outside, 0.0),
-            vec![GradientStop::new(0.0, rgba([22, 32, 31, shade])),
-                 GradientStop::new(0.47, rgba([22, 32, 31, shade - shade / 3])),
-                 GradientStop::new(1.0, rgba([22, 32, 31, 0]))],
-            SpreadMode::Pad, Transform::identity()).unwrap();
-        tile.fill_rect(Rect::from_xywh(start, 0.0, end - start, EDGE).unwrap(), &paint, transform, None);
-    }
-    // Side elevation of a pile-supported span. The truss is drawn outside
-    // the deck on the lee side, below the rail and above its river shadow.
-    let east = left + width;
-    if (-13.0..=EDGE + 1.0).contains(&east) {
-        paint.set_color_rgba8(64, 47, 32, 255);
-        tile.fill_rect(Rect::from_xywh(east - 0.8, 0.0, 4.9, EDGE).unwrap(), &paint, transform, None);
-        paint.set_color_rgba8(112, 82, 52, 255);
-        tile.fill_rect(Rect::from_xywh(east + 0.5, 0.0, 1.5, EDGE).unwrap(), &paint, transform, None);
-        let mut timber = PathBuilder::new();
-        for (a, b) in [(0.5, 8.0), (10.0, 17.5), (20.0, 27.5)] {
-            timber.move_to(east + 1.24, a);
-            timber.line_to(east + 3.48, b);
-        }
-        stroke(tile, &timber.finish().unwrap(), [152, 111, 66, 158], 0.92);
-        if bent && !north && !south {
-            // A cutwater throws an elongated shadow and splits surface
-            // flow before the dark pile meets the deck's stringer.
-            oval(tile, east + 7.0, 16.0, 8.0, 6.1, [17, 29, 32, 165], [17, 29, 32, 0]);
-            for (offset, pigment) in [(0.0, [119, 117, 93, 255]), (2.0, [92, 91, 73, 255])] {
-                let mut point = PathBuilder::new();
-                point.move_to(east, 11.4 + offset);
-                point.line_to(east + 4.7, 9.7 + offset);
-                point.line_to(east + 7.1, 14.5 + offset);
-                point.line_to(east + 6.9, 19.1 + offset);
-                point.line_to(east, 20.5 + offset);
-                point.close();
-                paint.set_color(rgba(pigment));
-                tile.fill_path(&point.finish().unwrap(), &paint, FillRule::Winding, transform, None);
-            }
-            let mut wake = PathBuilder::new();
-            wake.move_to(east + 6.4, 9.1);
-            wake.quad_to(east + 10.3, 10.2, east + 15.5, 11.2);
-            wake.move_to(east + 7.9, 20.6);
-            wake.quad_to(east + 11.9, 22.7, east + 19.7, 21.9);
-            stroke(tile, &wake.finish().unwrap(), [132, 172, 166, 127], 0.65);
-        }
-    }
-    if left < EDGE && left + width > 0.0 {
-        // Fill bridge deck directly from our real weathered oak timber planks texture!
-        let planks = art_pack::planks();
-        let x0 = (left.max(0.0) * SCALE as f32).floor() as usize;
-        let x1 = ((left + width).min(EDGE) * SCALE as f32).ceil() as usize;
-        let data = tile.data_mut();
-        let offset_y = (boards & 255) as i32;
-        for py in 0..SIZE {
-            let row = py * SIZE;
-            for px in x0..x1.min(SIZE) {
-                let lx = px as f32 / SCALE as f32;
-                let norm = ((lx - left) / width).clamp(0.0, 1.0);
-                // Subtle wheel-rut dust streaks along the deck + sunlit west rail edge
-                let rut = (1.0 - ((norm - 0.30).abs() / 0.12).min(1.0))
-                    .max(1.0 - ((norm - 0.70).abs() / 0.12).min(1.0));
-                let edge_shade = if norm < 0.06 { 1.12 } else if norm > 0.94 { 0.80 } else { 1.0 };
-                let s = planks.sample_u8(px as i32 * 2, py as i32 * 2 + offset_y);
-                let r = (f32::from(s[0]) * edge_shade + rut * 22.0).clamp(0.0, 255.0) as u8;
-                let g = (f32::from(s[1]) * edge_shade + rut * 19.0).clamp(0.0, 255.0) as u8;
-                let b = (f32::from(s[2]) * edge_shade + rut * 13.0).clamp(0.0, 255.0) as u8;
-                let di = (row + px) * 4;
-                data[di..di + 4].copy_from_slice(&[r, g, b, 255]);
-            }
-        }
-        let deck = Rect::from_xywh(left, 0.0, width, EDGE).unwrap();
-        let _ = (COURSE, deck);
-        for (end, active) in [(0.0, north), (EDGE - 3.6, south)] {
-            if !active { continue; }
-            // Dressed limestone bridge abutment lip & timber threshold beams
-            paint.set_color_rgba8(68, 62, 52, 255);
-            tile.fill_rect(Rect::from_xywh(left - 2.4, end, width + 4.8, 3.6).unwrap(), &paint, transform, None);
-            paint.set_color_rgba8(168, 158, 132, 255);
-            tile.fill_rect(Rect::from_xywh(left - 1.8, end + 0.4, width + 3.6, 2.3).unwrap(), &paint, transform, None);
-            paint.set_color_rgba8(212, 202, 174, 235);
-            tile.fill_rect(Rect::from_xywh(left - 1.4, end + 0.45, width + 2.8, 0.75).unwrap(), &paint, transform, None);
-        }
-    }
-    // Chunky stone-and-timber side parapets with heavy corner posts
-    for rail in [left, left + width] {
-        if !(-2.4..=EDGE + 2.4).contains(&rail) { continue; }
-        paint.set_color_rgba8(58, 52, 42, 255);
-        tile.fill_rect(Rect::from_xywh(rail - 1.5, 0.0, 3.2, EDGE).unwrap(), &paint, transform, None);
-        paint.set_color_rgba8(152, 140, 114, 255);
-        tile.fill_rect(Rect::from_xywh(rail - 1.35, 0.0, 2.15, EDGE).unwrap(), &paint, transform, None);
-        paint.set_color_rgba8(204, 192, 160, 230);
-        tile.fill_rect(Rect::from_xywh(rail - 1.3, 0.0, 0.65, EDGE).unwrap(), &paint, transform, None);
-        for y in [5.5, 16.0, 25.5] {
-            paint.set_color_rgba8(64, 58, 48, 255);
-            tile.fill_rect(Rect::from_xywh(rail - 1.4, y, 2.8, 2.2).unwrap(), &paint, transform, None);
-            paint.set_color_rgba8(198, 188, 156, 240);
-            tile.fill_rect(Rect::from_xywh(rail - 1.1, y + 0.25, 1.9, 1.4).unwrap(), &paint, transform, None);
-        }
-    }
-}
-
 fn rgba(c: [u8; 4]) -> Color { Color::from_rgba8(c[0], c[1], c[2], c[3]) }
 
 fn oval(tile: &mut Pixmap, x: f32, y: f32, rx: f32, ry: f32, inner: [u8; 4], edge: [u8; 4]) {
@@ -392,7 +389,7 @@ fn tree(tile: &mut Pixmap, x: f32, y: f32, r: f32) {
     );
 }
 
-fn stroke(tile: &mut Pixmap, path: &Path, colour: [u8;4], width: f32) {
+fn stroke(tile: &mut Pixmap, path: &Path, colour: [u8; 4], width: f32) {
     let mut paint = Paint::default();
     paint.set_color(rgba(colour));
     let stroke = Stroke { width, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() };

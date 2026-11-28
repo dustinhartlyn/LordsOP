@@ -115,6 +115,24 @@ pub fn draw(ctx: &Ctx, tips: &Tooltips, canvas: &mut Canvas) {
         }
     });
     let (rect, lines) = layout(ctx, tip);
+    if canvas.has_detail() {
+        crate::original::ui_chrome::shadow(canvas, rect.x, rect.y, rect.w, rect.h);
+        crate::original::ui_chrome::panel(
+            canvas,
+            rect.x,
+            rect.y,
+            rect.w,
+            rect.h,
+            crate::original::ui_chrome::Surface::DarkOak,
+            crate::original::ui_chrome::Border::Gold,
+        );
+        l2_net::trace_leaf!("text", 0x0040328E, "FUN_0040328E", s = text.as_str(), x = tx, y = ty, width = 0xb0; {
+            for (k, line) in lines.iter().enumerate() {
+                pen.body(canvas, tx, ty + LINE * k as i32, line, font::HIGHLIGHT);
+            }
+        });
+        return;
+    }
     canvas.fill_rect(rect.x, rect.y, rect.w, rect.h, FILL);
     l2_net::trace_leaf!("text", 0x0040328E, "FUN_0040328E", s = text.as_str(), x = tx, y = ty, width = 0xb0; {
         for (k, line) in lines.iter().enumerate() {

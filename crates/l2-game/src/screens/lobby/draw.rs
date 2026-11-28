@@ -123,8 +123,12 @@ pub(super) fn plate(canvas: &mut Canvas, pen: &Pen, r: Rect, field: &TextField, 
     }
 }
 
-/// `FUN_0041F1DD`'s shield frame; `false` without the sheet.
+/// `FUN_0041F1DD`'s shield frame; uses crisp 3x painted heraldic shields in standalone mode.
 pub(super) fn shield(canvas: &mut Canvas, pen: &Pen, shield: u8, x: i32, y: i32) -> bool {
+    if canvas.has_detail() {
+        crate::original::draw_shield(canvas, x, y, usize::from(shield.clamp(1, 5) - 1), false);
+        return true;
+    }
     let frame = shield.clamp(1, 5) as usize * 2 + 0xCB;
     match pen.assets.sheet(BOX_SHEET).and_then(|s| s.frame(frame)) {
         Some(f) => {
@@ -138,6 +142,10 @@ pub(super) fn shield(canvas: &mut Canvas, pen: &Pen, shield: u8, x: i32, y: i32)
 /// `[V]` the realm pen `Realms_AssignLords` (`0x0049CAAA`) writes from the shield,
 /// `g_realmColour` table at `0x004DC1D0`; same indices under `Custom.256`. C266.
 pub(super) fn plaque(canvas: &mut Canvas, pen: &Pen, shield: u8, x: i32, y: i32) {
+    if canvas.has_detail() && (1..=5).contains(&shield) {
+        crate::original::ui_chrome::mini_shield(canvas, x - 2, y - 1, 18, 20, usize::from(shield));
+        return;
+    }
     match l2_view::chrome::realm_pen(shield) {
         Some(ink) => {
             canvas.fill_rect(x, y, 14, 16, ink);
@@ -150,6 +158,11 @@ pub(super) fn plaque(canvas: &mut Canvas, pen: &Pen, shield: u8, x: i32, y: i32)
 }
 
 pub(super) fn tick(canvas: &mut Canvas, x: i32, y: i32) {
+    if canvas.has_detail() {
+        crate::original::ui_chrome::rule(canvas, x + 1, y + 6, 4, 3, [96, 224, 112, 255]);
+        crate::original::ui_chrome::rule(canvas, x + 4, y + 4, 8, 3, [96, 224, 112, 255]);
+        return;
+    }
     for i in 0..4 {
         canvas.fill_rect(x + i, y + 6 + i, 2, 3, TICK);
     }

@@ -366,23 +366,18 @@ impl Screen for BattlefieldScreen {
                 if figure.troop.is_siege() {
                     crate::original::draw_siege_engine(canvas, figure, team, pose, at);
                 } else {
-                    crate::original::draw_troop(canvas, figure, team, pose, at);
+                    crate::original::draw_troop(canvas, figure, team, pose, live.runner.tick, at);
                 }
             }
-            // Draw flying arrows, bolts, and catapult stones crisply on the 3x detail layer
+            // Draw flying arrows, crossbow bolts, fire arrows, catapult boulders, debris, fire & oil at full 3x detail!
             for (_, m) in live.runner.missiles.iter() {
                 if !m.is_live() {
                     continue;
                 }
                 let sx = VIEW.x + (m.x as i32 - cam.x as i32 * 32);
                 let sy = VIEW.y + (m.y as i32 - cam.y as i32 * 32);
-                if VIEW.contains(sx, sy) {
-                    let rgba = if m.fire_arrow != 0 {
-                        [252, 134, 48, 250]
-                    } else {
-                        [252, 232, 148, 245]
-                    };
-                    crate::original::ui_chrome::rule(canvas, sx - 1, sy - 1, 3, 3, rgba);
+                if sx >= VIEW.x - 28 && sx < VIEW.x + VIEW.w + 28 && sy >= VIEW.y - 28 && sy < VIEW.y + VIEW.h + 28 {
+                    crate::original::draw_missile(canvas, m, sx, sy);
                 }
             }
         } else {
@@ -442,6 +437,16 @@ impl Screen for BattlefieldScreen {
         );
         let have_selected = draw_banner_plates(canvas, &p, ctx.assets.chrome.as_ref(), live, ink);
         if canvas.has_detail() && art_column && !have_selected {
+            crate::original::ui_chrome::panel(
+                canvas,
+                486,
+                256,
+                148,
+                24,
+                crate::original::ui_chrome::Surface::DarkOak,
+                crate::original::ui_chrome::Border::Gold,
+            );
+            p.body_centred(canvas, 486, 261, 148, "BATTLE COMMAND", font::HIGHLIGHT);
             crate::original::ui_chrome::panel(
                 canvas,
                 486,

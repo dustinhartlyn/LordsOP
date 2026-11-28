@@ -44,7 +44,7 @@ const TIMBER: Rgb = [107, 79, 52];
 const CLAY: Rgb = [155, 62, 38];
 const SLATE: Rgb = [57, 85, 107];
 const SNOW: Rgb = [228, 237, 231];
-pub(super) const CROWN_MARGIN: i32 = 10;
+pub(super) const CROWN_MARGIN: i32 = 20;
 
 const GRASS: [[Rgb; 3]; 4] = [
     [[70, 114, 42], [126, 158, 58], [170, 166, 74]],
@@ -137,17 +137,30 @@ pub(super) fn terrain(
         0.0
     };
     if season == 3 {
-        // Broad drifts collect between wind-scoured banks and under the lee
-        // of the woodland. Fine grass only breaks their exposed fringe.
-        let drift = noise(x * 0.80 + y * 0.45, y * 1.67 + reach, seed ^ 0x2e7);
+        // Crisp sunlit winter snowfields with sculpted sastrugi drift ridges,
+        // cool blue-violet leeward shadows, and sharp frosty turf/rock transitions.
+        let drift = noise(x * 0.86 + y * 0.48, y * 1.72 + reach, seed ^ 0x2e7);
+        let micro_edge = if near { noise(x * 8.4 - y * 3.1, y * 9.2 + sod, seed ^ 0x91e3) } else { sod };
         let lee = ramp(stand, 0.05, 0.31) * (1.0 - ramp(stand, 0.36, 0.64));
-        let weather = drift * 0.65 + sod * 0.26 + grain * 0.09 + lee * 0.14
-            - rock * (0.12 + (1.0 - shelf) * 0.17) - tended * 0.13;
-        let cover = ramp(weather, 0.31, 0.48);
-        let crust = mix([195, 207, 208], [226, 234, 225], ramp(weather, 0.35, 0.64));
-        let wind = if near { noise(x * 1.6 + y * 3.6, y * 19.0, seed ^ 0xed29) - 0.5 } else { 0.0 };
-        let lip = ramp(cover, 0.18, 0.55) * (1.0 - ramp(cover, 0.62, 1.0));
-        pigment = mix(pigment, shade(crust, wind * 19.0 - lip * 23.0 + (grain - 0.5) * 5.0), cover);
+        let weather = drift * 0.60 + sod * 0.24 + micro_edge * 0.16 + lee * 0.14
+            - rock * (0.14 + (1.0 - shelf) * 0.20) - tended * 0.12;
+        // Tighter ramp so snowdrift edges look crisp & sculpted instead of blurry grey blobs!
+        let cover = ramp(weather, 0.34, 0.43);
+        let sunlit_snow = [242, 246, 250];
+        let shadow_snow = [174, 192, 212];
+        let crest = ramp(weather + (landform - 0.5) * 0.28, 0.36, 0.66);
+        let mut crust = mix(shadow_snow, sunlit_snow, crest);
+        if near {
+            let sastrugi = noise(x * 4.2 + y * 9.8, y * 24.0, seed ^ 0xed29) - 0.5;
+            let rock_g = art_pack::rock().detail(x * 74.0, y * 74.0);
+            let lip = ramp(cover, 0.12, 0.48) * (1.0 - ramp(cover, 0.56, 1.0));
+            crust = add_detail(
+                shade(crust, sastrugi * 24.0 - lip * 32.0),
+                rock_g,
+                0.28,
+            );
+        }
+        pigment = mix(pigment, crust, cover);
     }
     let litter = mix(LEAVES[season][0], shade(colors.pine, 17.0), ramp(sod, 0.24, 0.73));
     pigment = mix(pigment, litter, stand * if near { 0.76 } else { 0.94 });
@@ -298,8 +311,8 @@ pub(super) fn woodland(
     let x1 = x0 + width;
     let y0 = band.along;
     let y1 = y0 + band.stride as i32;
-    const DX: i32 = 13;
-    const DY: i32 = 9;
+    const DX: i32 = 26;
+    const DY: i32 = 18;
     let trees = art_pack::prop_trees();
     let base_tint = match season {
         0 => [1.04, 1.08, 0.94],
@@ -307,15 +320,15 @@ pub(super) fn woodland(
         2 => [1.24, 0.94, 0.66],
         _ => [0.92, 0.97, 1.05],
     };
-    let snow = if season == 3 { 0.72 } else { 0.0 };
+    let snow = if season == 3 { 0.78 } else { 0.0 };
 
     for shadow in [true, false] {
-        for row in (y0 - 12).div_euclid(DY)..=(end_y - 1).div_euclid(DY) {
-            for col in (x0 - 20).div_euclid(DX)..=(x1 + CROWN_MARGIN - 1).div_euclid(DX) {
+        for row in (y0 - 24).div_euclid(DY)..=(end_y - 1).div_euclid(DY) {
+            for col in (x0 - 40).div_euclid(DX)..=(x1 + CROWN_MARGIN - 1).div_euclid(DX) {
                 let key = hash(col, row, seed ^ 0x31b);
-                let d = col * DX + (key as i32 & 7) + (row & 1) * 4;
-                let k = row * DY + ((key >> 4) as i32 & 7);
-                if !(x0 - 20..x1 + CROWN_MARGIN).contains(&d) || !(y0 - 12..end_y).contains(&k) {
+                let d = col * DX + ((key as i32 & 7) * 2) + (row & 1) * 8;
+                let k = row * DY + (((key >> 4) as i32 & 7) * 2);
+                if !(x0 - 40..x1 + CROWN_MARGIN).contains(&d) || !(y0 - 24..end_y).contains(&k) {
                     continue;
                 }
                 let ground = surface[samples.index(d, k)];
@@ -327,17 +340,17 @@ pub(super) fn woodland(
                 let sapling = ground.canopy < 0.28;
                 let spruce = !sapling && ((key >> 28) & 7) < 3 + ((grove >> 6) & 3);
                 let height = if sapling {
-                    14.0 + ((key >> 20) as i32 & 3) as f32 * 1.6
+                    28.0 + ((key >> 20) as i32 & 3) as f32 * 3.2
                 } else if spruce {
-                    24.0 + ((key >> 20) as i32 & 7) as f32 * 2.0 + ground.canopy * 6.0
+                    48.0 + ((key >> 20) as i32 & 7) as f32 * 4.0 + ground.canopy * 12.0
                 } else {
-                    21.0 + ((key >> 20) as i32 & 7) as f32 * 1.9 + ground.canopy * 5.5
+                    42.0 + ((key >> 20) as i32 & 7) as f32 * 3.8 + ground.canopy * 11.0
                 };
                 if shadow {
-                    for y in root_y.max(y0)..(root_y + 8).min(y1) {
-                        let a = (y - root_y) as f32 / 8.0;
-                        let tip = (height * 0.62 * a + 5.0) as i32;
-                        for x in (d - 5).max(x0)..(d + tip).min(x1) {
+                    for y in root_y.max(y0)..(root_y + 16).min(y1) {
+                        let a = (y - root_y) as f32 / 16.0;
+                        let tip = (height * 0.62 * a + 10.0) as i32;
+                        for x in (d - 10).max(x0)..(d + tip).min(x1) {
                             let p = band.index(x, y);
                             let taper = 1.0 - ramp((x - d) as f32, tip as f32 * 0.36, tip as f32);
                             pixels[p] = mix(pixels[p], [24, 34, 20], (1.0 - a) * taper * 0.54);
@@ -373,7 +386,7 @@ pub(super) fn woodland(
                     slot * 128,
                     128,
                     d as f32,
-                    root_y as f32 + 1.5,
+                    root_y as f32 + 3.0,
                     dest_w,
                     height,
                     tint,
@@ -423,29 +436,40 @@ pub(super) fn field(
         else { ridge * lerp(0.63, 1.0, quality) };
     let wear = if pasture || fallow { 0.0 } else { ramp(row, 0.53, 0.83) * (1.0 - ramp(row, 0.91, 1.0)) };
     let mut bed = shade(mix(soil, leaf, cover), (quality - 0.5) * 10.0 + variation - wear * 6.0);
-    if !winter {
-        let (tx, ty) = ((u - v) * 88.0, (u + v) * 88.0);
-        let k = if near { 0.82 } else { 0.60 };
+    let (tx, ty) = ((u - v) * 88.0, (u + v) * 88.0);
+    let k = if near { 0.82 } else { 0.60 };
+    if winter {
+        // Crisp frost-dusted winter fields with textured furrow ridges instead of flat grey blobs
         if pasture {
-            let g = tint_sample(art_pack::grass().sample_f32(tx, ty), [1.08, 1.14, 0.94]);
-            bed = blend_rgb(bed, g, k);
-        } else if parcel.state == 1 {
-            // Freshly plowed warm soil with subtle natural furrow shading (not harsh zebra stripes)
-            let e = art_pack::earth().sample_f32(tx, ty);
-            let furrow = (ridge - 0.5) * 18.0;
-            let e_lit = [e[0] + furrow, e[1] + furrow * 0.85, e[2] + furrow * 0.65];
-            bed = blend_rgb(bed, e_lit, k);
+            let g = tint_sample(art_pack::grass().sample_f32(tx, ty), [0.96, 1.00, 1.02]);
+            let frost_grass = blend_rgb(bed, g, k * 0.58);
+            let frost_cap = ramp(quality, 0.44, 0.78);
+            bed = mix(frost_grass, [224, 232, 238], frost_cap * 0.65);
         } else if !fallow {
-            // Sunlit golden AoE2 wheat field!
-            let w = art_pack::wheat().sample_f32(tx * 1.15, ty * 1.15);
-            let ripeness = (f32::from(campaign::field_variant(parcel.state)) / 3.0).clamp(0.0, 1.0);
-            let w_tint = [
-                0.88 + ripeness * 0.20,
-                0.96 + ripeness * 0.06,
-                0.76 + ripeness * 0.14,
-            ];
-            bed = blend_rgb(bed, tint_sample(w, w_tint), k);
+            let e = art_pack::earth().sample_f32(tx, ty);
+            let furrow_snow = ramp(ridge, 0.30, 0.78);
+            let dark_loam = blend_rgb([102, 88, 76], e, k * 0.68);
+            bed = mix(dark_loam, [232, 238, 244], furrow_snow * 0.76);
         }
+    } else if pasture {
+        let g = tint_sample(art_pack::grass().sample_f32(tx, ty), [1.08, 1.14, 0.94]);
+        bed = blend_rgb(bed, g, k);
+    } else if parcel.state == 1 {
+        // Freshly plowed warm soil with subtle natural furrow shading (not harsh zebra stripes)
+        let e = art_pack::earth().sample_f32(tx, ty);
+        let furrow = (ridge - 0.5) * 18.0;
+        let e_lit = [e[0] + furrow, e[1] + furrow * 0.85, e[2] + furrow * 0.65];
+        bed = blend_rgb(bed, e_lit, k);
+    } else if !fallow {
+        // Sunlit golden AoE2 wheat field!
+        let w = art_pack::wheat().sample_f32(tx * 1.15, ty * 1.15);
+        let ripeness = (f32::from(campaign::field_variant(parcel.state)) / 3.0).clamp(0.0, 1.0);
+        let w_tint = [
+            0.88 + ripeness * 0.20,
+            0.96 + ripeness * 0.06,
+            0.76 + ripeness * 0.14,
+        ];
+        bed = blend_rgb(bed, tint_sample(w, w_tint), k);
     }
     let exposure = if fallow { 0.30 } else if winter { 0.46 + damp * 0.45 } else { 0.97 };
     surface.pigment = mix(surface.pigment, bed, worked * exposure);

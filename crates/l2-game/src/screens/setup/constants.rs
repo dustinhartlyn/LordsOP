@@ -58,9 +58,9 @@ pub const TITLE_W: i32 = 0x180;
 pub const SUBTITLE_Y: i32 = 0x3A;
 pub const OPTION_ITEMS: [usize; 5] = [6, 7, 19, 8, 9];
 
-/// Page 4's two buttons, from `FUN_0041F01F`: *"Back"* at `(0x70, 0xD7)` and
-/// *"Continue"* at `(0x150, 0xD7)`, both 192 × 24.
-pub const SHIELD_BUTTONS: [(i32, i32, usize); 2] = [(0x70, 0xD7, 9), (0x150, 0xD7, 11)];
+/// Page 4's two buttons (modern arrangement: *"Continue"* on the left at `(0x70, 0xD7)`,
+/// *"Back"* on the right at `(0x150, 0xD7)`, both 192 × 24).
+pub const SHIELD_BUTTONS: [(i32, i32, usize); 2] = [(0x150, 0xD7, 9), (0x70, 0xD7, 11)];
 
 /// The five shields: `x = 0x70 + 0x58 i`, `y = 0x8C`, from `FUN_0041F1DD`.
 pub const NAME_PLATE_X: i32 = 0xD0;
@@ -143,7 +143,8 @@ pub(super) const OPTION_BOX_W: i32 = 6 * 16;
 pub(super) const OPTION_BOX_H: i32 = 3 * 16;
 pub(super) const OPTION_LABEL_W: i32 = 100;
 
-pub const CUSTOM_BUTTONS: [(i32, usize); 4] = [(0xA5, 12), (0xF3, 13), (0x141, 14), (399, 15)];
+/// Custom game buttons (modern arrangement: Start on the left, Defaults middle, Back on the right).
+pub const CUSTOM_BUTTONS: [(i32, usize); 4] = [(0x141, 12), (0xA5, 13), (0xF3, 14), (399, 15)];
 pub const CUSTOM_BUTTON_Y: i32 = 0xC6;
 pub(super) const CUSTOM_BUTTON_W: i32 = 0x4C;
 

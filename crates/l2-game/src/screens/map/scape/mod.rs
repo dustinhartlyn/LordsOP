@@ -17,7 +17,7 @@ use tiny_skia::Pixmap;
 const FOG: Rgb = [24, 35, 40];
 const SIDES: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
 const EDGE: [(f32, f32); 4] = [(15.0, -7.5), (15.0, 7.5), (-15.0, 7.5), (-15.0, -7.5)];
-const NEAR_STEPS: i32 = 32;
+const NEAR_STEPS: i32 = 64;
 type Rgb = [u8; 3];
 type Point = (f32, f32);
 
@@ -928,7 +928,17 @@ fn paint_ground(
                     let base = row * physical_width;
                     fog_runs.push((base + start) * 4..(base + col) * 4);
                 }
-                ground_color(colors, (x, y), (s, t), corners, center, seed, relief.get_or_insert_with(setup_relief))
+                ground_color(
+                    colors,
+                    (x, y),
+                    (s, t),
+                    corners,
+                    center,
+                    seed,
+                    season,
+                    zoom.id == campaign::NEAR.id,
+                    relief.get_or_insert_with(setup_relief),
+                )
             };
             pixel.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
         }
@@ -947,6 +957,8 @@ fn ground_color(
     corners: [Ground; 4],
     center: Ground,
     seed: u32,
+    season: usize,
+    near: bool,
     relief: &Relief,
 ) -> Rgb {
     let (mut wet, mut dark) = (0.0, 0.0);
@@ -989,7 +1001,32 @@ fn ground_color(
     let result = if shore <= -0.06 {
         water()
     } else {
-        let base = relief.color((x, y), (s, t));
+        let mut base = relief.color((x, y), (s, t));
+        if near {
+            // Native 3x per-physical-pixel painterly micro-grain so every grass blade,
+            // snow crystal, dirt pebble, and rock facet is razor-sharp at 1920x1440.
+            let (wx, wy) = (u - v, u + v);
+            let lum = (f32::from(base[0]) + f32::from(base[1]) + f32::from(base[2])) * (1.0 / 765.0);
+            if season == 3 && lum > 0.62 {
+                // Crisp sunlit snow-crust micro-relief & subtle sparkling frost grain
+                let sc = crate::original::art_pack::rock().detail(wx * 96.0, wy * 96.0);
+                let sastrugi = (noise(wx * 14.0 + wy * 5.0, wy * 26.0, seed ^ 0x51a7) - 0.5) * 14.0;
+                let frost = ((sc[0] + sc[1] + sc[2]) * 0.14 + sastrugi) * ((lum - 0.55) * 1.4).clamp(0.0, 1.0);
+                base = [
+                    (f32::from(base[0]) + frost * 0.92).clamp(0.0, 255.0) as u8,
+                    (f32::from(base[1]) + frost * 0.96).clamp(0.0, 255.0) as u8,
+                    (f32::from(base[2]) + frost * 1.08).clamp(0.0, 255.0) as u8,
+                ];
+            } else {
+                let d = crate::original::art_pack::grass().detail(wx * 112.0, wy * 112.0);
+                let s_gain = if season == 3 { 0.34 } else { 0.42 };
+                base = [
+                    (f32::from(base[0]) + d[0] * s_gain).clamp(0.0, 255.0) as u8,
+                    (f32::from(base[1]) + d[1] * s_gain).clamp(0.0, 255.0) as u8,
+                    (f32::from(base[2]) + d[2] * s_gain).clamp(0.0, 255.0) as u8,
+                ];
+            }
+        }
         if shore < 0.28 {
             let basin = noise(u * 1.44 + 4.0, v * 1.69 + 7.0, seed + 92);
             let wrack = noise(u * 5.8, v * 4.1, seed + 43);

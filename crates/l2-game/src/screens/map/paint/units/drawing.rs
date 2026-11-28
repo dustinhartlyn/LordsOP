@@ -349,10 +349,13 @@ pub(crate) fn draw_damage(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ctx, cl
         let (x, y) = l2_kingdom::map::coords(tile);
         if canvas.has_detail() {
             if let Some((cx, cy)) = campaign::tile_centre(screen.view, &screen.zoom, x as usize, y as usize) {
-                let flicker = ((screen.damage_counter as i32 + x as i32) & 3) - 1;
-                crate::original::ui_chrome::rule(canvas, cx - 5, cy - 6 + flicker, 10, 8, [62, 52, 46, 165]);
-                crate::original::ui_chrome::rule(canvas, cx - 3, cy - 3, 6, 5, [236, 118, 42, 225]);
-                crate::original::ui_chrome::rule(canvas, cx - 1, cy - 2, 3, 3, [252, 214, 92, 240]);
+                crate::original::ui_chrome::map_fire_plume(
+                    canvas,
+                    cx,
+                    cy,
+                    (screen.damage_counter as u32).wrapping_add(x as u32 * 7),
+                    clip,
+                );
             }
             continue;
         }
@@ -401,14 +404,13 @@ pub(crate) fn draw_path_preview(screen: &MapScreen, canvas: &mut Canvas, ctx: &C
         if canvas.has_detail() {
             if let Some((cx, cy)) = campaign::tile_centre(screen.view, &screen.zoom, x as usize, y as usize) {
                 let rgba = if action {
-                    [236, 76, 62, 245]
+                    [236, 68, 52, 250]
                 } else if in_range {
-                    [246, 206, 86, 245]
+                    [246, 206, 82, 250]
                 } else {
-                    [156, 152, 142, 210]
+                    [156, 152, 142, 215]
                 };
-                crate::original::ui_chrome::rule(canvas, cx - 4, cy - 4, 8, 8, [26, 18, 12, 220]);
-                crate::original::ui_chrome::rule(canvas, cx - 3, cy - 3, 6, 6, rgba);
+                crate::original::ui_chrome::path_orb(canvas, cx, cy, rgba, action, clip);
             }
             continue;
         }

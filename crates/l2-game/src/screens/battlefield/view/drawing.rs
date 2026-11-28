@@ -140,23 +140,44 @@ pub(super) fn draw_column_chrome(
         ui_chrome::panel(canvas, 0x1E0, 0xB8, 160, 228, Surface::Stone, Border::Bevel);
         ui_chrome::panel(canvas, 0x1E0, 0x19C, 160, 36, Surface::DarkOak, Border::Bevel);
         ui_chrome::panel(canvas, 0x1E0, 0x1C0, 160, 32, Surface::Oak, Border::Bevel);
-        // Header plaque
-        ui_chrome::panel(canvas, 486, 256, 148, 24, Surface::DarkOak, Border::Gold);
-        p.body_centred(canvas, 486, 261, 148, "BATTLE COMMAND", font::HIGHLIGHT);
         // Army strength boxes + real metallic heraldic shields
         ui_chrome::panel(canvas, 506, 416, 48, 28, Surface::Oak, Border::Bevel);
         ui_chrome::panel(canvas, 584, 416, 48, 28, Surface::Oak, Border::Bevel);
         ui_chrome::mini_shield(canvas, 0x1E2, 0x19E, 24, 30, usize::from(shields.0));
         ui_chrome::mini_shield(canvas, 0x230, 0x19E, 24, 30, usize::from(shields.1));
-        // Pause and Retreat beveled bronze/gold medieval buttons
-        ui_chrome::card(canvas, 0x1E2, 0x1C2, 28, 28, if paused { Surface::Gold } else { Surface::Bronze }, paused, None);
-        ui_chrome::rule(canvas, 0x1E2 + 9, 0x1C2 + 7, 4, 14, if paused { [32, 20, 10, 255] } else { [248, 236, 204, 255] });
-        ui_chrome::rule(canvas, 0x1E2 + 16, 0x1C2 + 7, 4, 14, if paused { [32, 20, 10, 255] } else { [248, 236, 204, 255] });
-        ui_chrome::card(canvas, 0x202, 0x1C2, 28, 28, Surface::Bronze, false, None);
-        ui_chrome::icon_lines(canvas, 0x202 + 14, 0x1C2 + 14, &[(-6, 0, 6, 0), (-6, 0, -1, -4), (-6, 0, -1, 4)], [248, 236, 204]);
-        // Status pill
-        ui_chrome::panel(canvas, 550, 452, 86, 22, Surface::DarkOak, Border::Bevel);
-        p.body_centred(canvas, 550, 456, 86, if paused { "Paused" } else { "In battle" }, font::TEXT);
+        // All 5 clickable 32x32 battle command buttons aligned to exact Button::ALL hitboxes:
+        // [0] Pause (480), [1] Retreat (512), [2] Sally/Gate (544), [3] Charge (576), [4] Autocalc (608)
+        let bx = |i: i32| 0x1E0 + i * 32 + 2;
+        let by = 0x1C0 + 2;
+        // 0: Pause
+        ui_chrome::card(canvas, bx(0), by, 28, 28, if paused { Surface::Gold } else { Surface::Bronze }, paused, None);
+        let p_ink = if paused { [32, 20, 10, 255] } else { [248, 236, 204, 255] };
+        ui_chrome::rule(canvas, bx(0) + 8, by + 7, 4, 14, p_ink);
+        ui_chrome::rule(canvas, bx(0) + 16, by + 7, 4, 14, p_ink);
+        // 1: Retreat
+        ui_chrome::card(canvas, bx(1), by, 28, 28, Surface::Bronze, false, None);
+        ui_chrome::icon_lines(
+            canvas,
+            bx(1) + 14,
+            by + 14,
+            &[(-6, 0, 6, 0), (-6, 0, -1, -5), (-6, 0, -1, 5), (6, -4, 6, 4)],
+            [248, 236, 204],
+        );
+        // 2: Sally / Drawbridge Gate
+        ui_chrome::card(canvas, bx(2), by, 28, 28, Surface::Bronze, false, None);
+        ui_chrome::icon_badge(canvas, bx(2) + 5, by + 5, 18, 18, 8);
+        // 3: Charge!
+        ui_chrome::card(canvas, bx(3), by, 28, 28, Surface::Bronze, false, None);
+        ui_chrome::icon_badge(canvas, bx(3) + 5, by + 5, 18, 18, 7);
+        // 4: Autocalc (fast-forward double chevrons)
+        ui_chrome::card(canvas, bx(4), by, 28, 28, Surface::Bronze, false, None);
+        ui_chrome::icon_lines(
+            canvas,
+            bx(4) + 14,
+            by + 14,
+            &[(-6, -5, 0, 0), (-6, 5, 0, 0), (1, -5, 7, 0), (1, 5, 7, 0)],
+            [248, 236, 204],
+        );
         p.body_centred(canvas, 0x1FA, 0x1A6, 0x38, &men.0.to_string(), font::HIGHLIGHT);
         p.body_centred(canvas, 0x24A, 0x1A6, 0x38, &men.1.to_string(), font::HIGHLIGHT);
         return true;
@@ -292,13 +313,29 @@ pub(super) fn draw_selection_markers(
         }
         let men = live.runner.sim.figures[fig.sim].men;
         if canvas.has_detail() {
+            // Crisp AoE2 golden oval ground selection ring + beveled bronze health bar
             let (frame, dx, dy) = selection_marker(class, men, fig.troop.index());
             let fill = ((frame.saturating_sub(0x2E)) as i32).clamp(2, 16);
+            crate::original::ui_chrome::selection_ring(
+                canvas,
+                sx + 16,
+                sy + 24,
+                if fig.troop == l2_sim::Troop::Knights { 15.0 } else { 11.5 },
+                if fig.troop == l2_sim::Troop::Knights { 7.5 } else { 5.8 },
+                [248, 214, 92, 235],
+            );
             let bx = sx + dx;
             let by = (sy + dy).max(VIEW.y + 2);
             crate::original::ui_chrome::rule(canvas, bx - 1, by - 1, 18, 5, [22, 14, 8, 235]);
-            crate::original::ui_chrome::rule(canvas, bx, by, 16, 3, [64, 48, 34, 220]);
-            crate::original::ui_chrome::rule(canvas, bx, by, fill, 3, [244, 206, 92, 255]);
+            crate::original::ui_chrome::rule(canvas, bx, by, 16, 3, [58, 36, 28, 225]);
+            let bar_col = if fill >= 10 {
+                [124, 218, 86, 255]
+            } else if fill >= 5 {
+                [244, 196, 72, 255]
+            } else {
+                [234, 78, 58, 255]
+            };
+            crate::original::ui_chrome::rule(canvas, bx, by, fill, 3, bar_col);
             continue;
         }
         let (frame, dx, dy) = selection_marker(class, men, fig.troop.index());
@@ -320,13 +357,8 @@ pub(super) fn draw_order_mark(canvas: &mut Canvas, chrome: Option<&l2_view::chro
     let y = (live.order_mark.1 as i32 - cam.y as i32) * TILE + VIEW.y + 9;
     if VIEW.contains(x, y) {
         if canvas.has_detail() {
-            crate::original::ui_chrome::icon_lines(
-                canvas,
-                x + 12,
-                y + 6,
-                &[(-6, -4, 6, 4), (6, -4, -6, 4)],
-                [248, 212, 102],
-            );
+            crate::original::ui_chrome::selection_ring(canvas, x + 14, y + 8, 12.0, 6.2, [248, 212, 92, 240]);
+            crate::original::ui_chrome::selection_ring(canvas, x + 14, y + 8, 5.5, 2.8, [255, 244, 188, 230]);
             return;
         }
         if let Some(c) = chrome {

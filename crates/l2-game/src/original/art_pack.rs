@@ -542,10 +542,10 @@ static EVENTS_QUAD: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_
 
 static VILLAGE_PANORAMA: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/village-panorama.qoi")));
-static SOLDIERS: LazyLock<RawImage> =
-    LazyLock::new(|| RawImage::qoi(include_bytes!("art/soldiers.qoi")));
-static SOLDIERS_MASK: LazyLock<RawImage> =
-    LazyLock::new(|| RawImage::qoi(include_bytes!("art/soldiers-mask.qoi")));
+static SOLDIERS_PARTS: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/soldiers-parts.qoi")));
+static SOLDIERS_PARTS_MASK: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/soldiers-parts-mask.qoi")));
 static SIEGE_ENGINES: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/siege-engines.qoi")));
 static SHIELDS_RAW: LazyLock<RawImage> =
@@ -562,6 +562,12 @@ static PROP_BUILDINGS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-buildings.qoi")));
 static PROP_SIEGE_PARTS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-siege-parts.qoi")));
+static PROP_SIEGE_WOOD: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-siege-wood.qoi")));
+static PROP_SIEGE_STONE: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-siege-stone.qoi")));
+static PROP_BATTLE_PROPS: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-battle-props.qoi")));
 static PROP_WORLD_PROPS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-world-props.qoi")));
 
@@ -586,8 +592,8 @@ pub(crate) fn room_merchant() -> &'static RawImage { &ROOM_MERCHANT }
 pub(crate) fn events_quad() -> &'static RawImage { &EVENTS_QUAD }
 
 pub(crate) fn village_panorama() -> &'static RawImage { &VILLAGE_PANORAMA }
-pub(crate) fn soldiers() -> &'static RawImage { &SOLDIERS }
-pub(crate) fn soldiers_mask() -> &'static RawImage { &SOLDIERS_MASK }
+pub(crate) fn soldiers_parts() -> &'static RawImage { &SOLDIERS_PARTS }
+pub(crate) fn soldiers_parts_mask() -> &'static RawImage { &SOLDIERS_PARTS_MASK }
 pub(crate) fn siege_engines() -> &'static RawImage { &SIEGE_ENGINES }
 pub(crate) fn shields_raw() -> &'static RawImage { &SHIELDS_RAW }
 pub(crate) fn prop_castles() -> &'static RawImage { &PROP_CASTLES }
@@ -596,4 +602,7 @@ pub(crate) fn prop_trees() -> &'static RawImage { &PROP_TREES }
 pub(crate) fn prop_rock() -> &'static RawImage { &PROP_ROCK }
 pub(crate) fn prop_buildings() -> &'static RawImage { &PROP_BUILDINGS }
 pub(crate) fn prop_siege_parts() -> &'static RawImage { &PROP_SIEGE_PARTS }
+pub(crate) fn prop_siege_wood() -> &'static RawImage { &PROP_SIEGE_WOOD }
+pub(crate) fn prop_siege_stone() -> &'static RawImage { &PROP_SIEGE_STONE }
+pub(crate) fn prop_battle_props() -> &'static RawImage { &PROP_BATTLE_PROPS }
 pub(crate) fn prop_world_props() -> &'static RawImage { &PROP_WORLD_PROPS }

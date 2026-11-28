@@ -144,7 +144,7 @@ impl SetupScreen {
             SetupPage::Shield => {
                 if native {
                     crate::original::draw_menu_frame(canvas, 80, 10, 480, 244);
-                    canvas.fill_rect(98, 115, 444, 1, 0x22);
+                    crate::original::ui_chrome::rule(canvas, 98, 115, 444, 1, [196, 158, 92, 220]);
                 } else {
                     pen.window_from(canvas, BOX_SHEET, 0x50, 10, 0x1E, 0x10);
                 }
@@ -549,7 +549,8 @@ impl SetupScreen {
             SetupPage::SkirmishFile => [0x24, 0x25, 0x26],
             _ => [0x25, 0x26, 0x24],
         };
-        for (i, x) in [0x1CD, 0x207, 0x241].iter().enumerate() {
+        // Modern menu arrangement: Go on the left (0x1CD), Cust. middle (0x207), Back on the right (0x241).
+        for (i, x) in [0x241, 0x207, 0x1CD].iter().enumerate() {
             pen.eng_centred(canvas, GROUP, items[i], *x, 0x1B8, 0x38, self.colour(i));
         }
         if page == SetupPage::Skirmish {

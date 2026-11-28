@@ -298,6 +298,84 @@ pub(crate) fn icon_lines(
     canvas.blit_detail(pix.data(), side, ox - R, oy - R, Clip::WHOLE);
 }
 
+/// Crisp anti-aliased 3x oval selection halo / waypoint ring on the battlefield ground plane.
+pub(crate) fn selection_ring(canvas: &mut Canvas, cx: i32, cy: i32, rx: f32, ry: f32, rgba: [u8; 4]) {
+    if !canvas.has_detail() {
+        return;
+    }
+    let pad = (rx.ceil() as i32 + 4).max(16);
+    let w = (pad * 2) as usize * SCALE;
+    let Some(mut pix) = Pixmap::new(w as u32, w as u32) else { return };
+    let t = Transform::from_scale(SCALE as f32, SCALE as f32);
+    let mid = pad as f32;
+    if let Some(path) = Rect::from_xywh(mid - rx, mid - ry, rx * 2.0, ry * 2.0)
+        .and_then(PathBuilder::from_oval)
+    {
+        let mut p = Paint { anti_alias: true, ..Paint::default() };
+        p.set_color_rgba8(18, 12, 8, 195);
+        pix.stroke_path(&path, &p, &Stroke { width: 2.3, ..Stroke::default() }, t, None);
+        p.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
+        pix.stroke_path(&path, &p, &Stroke { width: 1.25, ..Stroke::default() }, t, None);
+    }
+    canvas.blit_detail(pix.data(), w, cx - pad, cy - pad, l2_view::scene::FIELD_CLIP);
+}
+
+/// Crisp 3x flickering fire & rising smoke plume for damaged campaign buildings.
+pub(crate) fn map_fire_plume(canvas: &mut Canvas, cx: i32, cy: i32, tick: u32, clip: Clip) {
+    if !canvas.has_detail() {
+        return;
+    }
+    const R: i32 = 14;
+    let side = (R * 2) as usize * SCALE;
+    let Some(mut pix) = Pixmap::new(side as u32, side as u32) else { return };
+    let t = Transform::from_scale(SCALE as f32, SCALE as f32);
+    let m = R as f32;
+    let sway = ((tick as f32 * 0.65).sin()) * 1.4;
+    let mut fill_c = |x: f32, y: f32, rad: f32, c: [u8; 4]| {
+        if let Some(path) = PathBuilder::from_circle(x, y, rad) {
+            let mut p = Paint { anti_alias: true, ..Paint::default() };
+            p.set_color_rgba8(c[0], c[1], c[2], c[3]);
+            pix.fill_path(&path, &p, FillRule::Winding, t, None);
+        }
+    };
+    fill_c(m + sway * 0.7, m - 7.5, 5.2, [46, 40, 36, 115]);
+    fill_c(m + sway * 0.4, m - 4.0, 4.4, [62, 50, 42, 145]);
+    fill_c(m, m - 1.0, 4.6, [238, 108, 28, 210]);
+    fill_c(m + sway * 0.3, m - 2.2, 2.7, [254, 214, 86, 240]);
+    canvas.blit_detail(pix.data(), side, cx - R, cy - R, clip);
+}
+
+/// Crisp 3x metallic beveled medallion waypoint dot for campaign army move preview.
+pub(crate) fn path_orb(canvas: &mut Canvas, cx: i32, cy: i32, rgba: [u8; 4], action: bool, clip: Clip) {
+    if !canvas.has_detail() {
+        return;
+    }
+    const R: i32 = 10;
+    let side = (R * 2) as usize * SCALE;
+    let Some(mut pix) = Pixmap::new(side as u32, side as u32) else { return };
+    let t = Transform::from_scale(SCALE as f32, SCALE as f32);
+    let m = R as f32;
+    let rad = if action { 5.2 } else { 3.8 };
+    let mut p = Paint { anti_alias: true, ..Paint::default() };
+    if let Some(sh) = PathBuilder::from_circle(m + 0.8, m + 1.0, rad + 1.2) {
+        p.set_color_rgba8(18, 14, 10, 150);
+        pix.fill_path(&sh, &p, FillRule::Winding, t, None);
+    }
+    if let Some(rim) = PathBuilder::from_circle(m, m, rad + 0.9) {
+        p.set_color_rgba8(32, 22, 12, 235);
+        pix.fill_path(&rim, &p, FillRule::Winding, t, None);
+    }
+    if let Some(body) = PathBuilder::from_circle(m, m, rad) {
+        p.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
+        pix.fill_path(&body, &p, FillRule::Winding, t, None);
+    }
+    if let Some(hi) = PathBuilder::from_circle(m - rad * 0.3, m - rad * 0.3, rad * 0.36) {
+        p.set_color_rgba8(255, 250, 226, 215);
+        pix.fill_path(&hi, &p, FillRule::Winding, t, None);
+    }
+    canvas.blit_detail(pix.data(), side, cx - R, cy - R, clip);
+}
+
 /// Draw one of our metallic heraldic shields (`shields.qoi`) scaled crisply into `(x, y, w, h)`.
 pub(crate) fn mini_shield(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32, index: usize) {
     if !canvas.has_detail() || w <= 0 || h <= 0 {
@@ -601,66 +679,103 @@ pub(crate) fn campaign_minimap(
     let ph = side * SCALE;
     let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
     let water_tex = art_pack::water();
+    let parch_tex = art_pack::ui_parchment();
     let mut palette_rgb = [[124u8, 114, 92]; 256];
     for id in 1..256usize {
         palette_rgb[id] = county_rgb(id as u8);
     }
-    let data = pix.data_mut();
-    for y in 0..side {
-        for x in 0..side {
-            let idx = y * side + x;
-            let county = map.counties[idx];
-            let shade = map.shades[idx];
-            let is_land = county != 0
-                && (l2_view::chrome::MINIMAP_SHADE_LO..=l2_view::chrome::MINIMAP_SHADE_HI).contains(&shade);
-            let is_selected = selected != 0 && county == selected;
-            let is_border = is_land && {
-                let n = if y > 0 { map.counties[(y - 1) * side + x] } else { 0 };
-                let s = if y + 1 < side { map.counties[(y + 1) * side + x] } else { 0 };
-                let w = if x > 0 { map.counties[y * side + (x - 1)] } else { 0 };
-                let e = if x + 1 < side { map.counties[y * side + (x + 1)] } else { 0 };
-                n != county || s != county || w != county || e != county
-            };
-            let shade_f = match shade {
+    // Precompute smooth land mask & elevation shade per 128x128 cell for anti-aliased 3x rendering
+    let mut is_land_grid = vec![0.0f32; side * side];
+    let mut shade_grid = vec![1.0f32; side * side];
+    for i in 0..side * side {
+        let c = map.counties[i];
+        let sh = map.shades[i];
+        if c != 0 && (l2_view::chrome::MINIMAP_SHADE_LO..=l2_view::chrome::MINIMAP_SHADE_HI).contains(&sh) {
+            is_land_grid[i] = 1.0;
+            shade_grid[i] = match sh {
                 68 => 0.80,
                 69 => 0.94,
-                70 => 1.07,
-                71 => 1.20,
+                70 => 1.08,
+                71 => 1.22,
                 _ => 1.0,
             };
-            for sy in 0..SCALE {
-                let py = y * SCALE + sy;
-                let row = py * pw;
-                for sx in 0..SCALE {
-                    let px = x * SCALE + sx;
-                    let [r, g, b] = if !is_land {
-                        let wt = water_tex.sample_u8(px as i32, py as i32);
-                        let coast_glow = if matches!(shade, 66 | 67) { 1.18 } else { 0.84 };
-                        [
-                            (f32::from(wt[0]) * coast_glow * 0.78).clamp(0.0, 255.0) as u8,
-                            (f32::from(wt[1]) * coast_glow * 0.92).clamp(0.0, 255.0) as u8,
-                            (f32::from(wt[2]) * coast_glow * 1.08).clamp(0.0, 255.0) as u8,
-                        ]
-                    } else if is_border {
-                        if is_selected {
-                            [248, 214, 114]
-                        } else {
-                            [38, 28, 18]
-                        }
+        }
+    }
+    let sample_f = |grid: &[f32], fx: f32, fy: f32| -> f32 {
+        let x0 = (fx.floor() as i32).clamp(0, side as i32 - 1) as usize;
+        let y0 = (fy.floor() as i32).clamp(0, side as i32 - 1) as usize;
+        let x1 = (x0 + 1).min(side - 1);
+        let y1 = (y0 + 1).min(side - 1);
+        let u = (fx - fx.floor()).clamp(0.0, 1.0);
+        let v = (fy - fy.floor()).clamp(0.0, 1.0);
+        let a = grid[y0 * side + x0];
+        let b = grid[y0 * side + x1];
+        let c = grid[y1 * side + x0];
+        let d = grid[y1 * side + x1];
+        (a + (b - a) * u) * (1.0 - v) + (c + (d - c) * u) * v
+    };
+    let data = pix.data_mut();
+    let inv = 1.0 / SCALE as f32;
+    for py in 0..ph {
+        let fy = (py as f32 + 0.5) * inv - 0.5;
+        let cy = (py / SCALE).min(side - 1);
+        let row = py * pw;
+        for px in 0..pw {
+            let fx = (px as f32 + 0.5) * inv - 0.5;
+            let cx = (px / SCALE).min(side - 1);
+            let land_cov = sample_f(&is_land_grid, fx, fy);
+            let county = map.counties[cy * side + cx];
+            let sh_smooth = sample_f(&shade_grid, fx, fy);
+            // Smooth water color with turquoise coastal shoals & subtle sea ripples
+            let wt = water_tex.sample_u8(px as i32, py as i32);
+            let shoal = (land_cov * 1.8).clamp(0.0, 1.0);
+            let sea_rgb = [
+                (f32::from(wt[0]) * (0.68 + shoal * 0.42)).clamp(0.0, 255.0),
+                (f32::from(wt[1]) * (0.86 + shoal * 0.34)).clamp(0.0, 255.0),
+                (f32::from(wt[2]) * (1.06 + shoal * 0.16)).clamp(0.0, 255.0),
+            ];
+            let [r, g, b] = if land_cov < 0.42 || county == 0 {
+                // Soft sea-foam rim right along the smooth coastline
+                let foam = ((land_cov - 0.28) / 0.14).clamp(0.0, 1.0) * 0.32;
+                [
+                    (sea_rgb[0] * (1.0 - foam) + 230.0 * foam) as u8,
+                    (sea_rgb[1] * (1.0 - foam) + 240.0 * foam) as u8,
+                    (sea_rgb[2] * (1.0 - foam) + 238.0 * foam) as u8,
+                ]
+            } else {
+                let is_selected = selected != 0 && county == selected;
+                // Sub-pixel crisp county border detection (smooth 1.5 physical-px ink border!)
+                let n_c = map.counties[(cy.saturating_sub(1)) * side + cx];
+                let s_c = map.counties[((cy + 1).min(side - 1)) * side + cx];
+                let w_c = map.counties[cy * side + cx.saturating_sub(1)];
+                let e_c = map.counties[cy * side + (cx + 1).min(side - 1)];
+                let local_x = px % SCALE;
+                let local_y = py % SCALE;
+                let edge_border = (local_y == 0 && n_c != county)
+                    || (local_y == SCALE - 1 && s_c != county)
+                    || (local_x == 0 && w_c != county)
+                    || (local_x == SCALE - 1 && e_c != county);
+                let coast_edge = land_cov < 0.56;
+                if edge_border || coast_edge {
+                    if is_selected {
+                        [248, 214, 114]
                     } else {
-                        let base = palette_rgb[county as usize];
-                        let boost = if is_selected { 1.18 } else { 1.0 };
-                        let tex_var = (((px * 7 + py * 13) & 7) as f32 - 3.5) * 1.8;
-                        [
-                            (f32::from(base[0]) * shade_f * boost + tex_var).clamp(0.0, 255.0) as u8,
-                            (f32::from(base[1]) * shade_f * boost + tex_var).clamp(0.0, 255.0) as u8,
-                            (f32::from(base[2]) * shade_f * boost + tex_var).clamp(0.0, 255.0) as u8,
-                        ]
-                    };
-                    let di = (row + px) * 4;
-                    data[di..di + 4].copy_from_slice(&[r, g, b, 255]);
+                        [44, 34, 24]
+                    }
+                } else {
+                    let base = palette_rgb[county as usize];
+                    let pt = parch_tex.sample_u8(px as i32, py as i32);
+                    let grain = (f32::from(pt[0]) - parch_tex.mean[0]) * 0.18;
+                    let boost = if is_selected { 1.16 } else { 1.0 };
+                    [
+                        (f32::from(base[0]) * sh_smooth * boost + grain).clamp(0.0, 255.0) as u8,
+                        (f32::from(base[1]) * sh_smooth * boost + grain).clamp(0.0, 255.0) as u8,
+                        (f32::from(base[2]) * sh_smooth * boost + grain).clamp(0.0, 255.0) as u8,
+                    ]
                 }
-            }
+            };
+            let di = (row + px) * 4;
+            data[di..di + 4].copy_from_slice(&[r, g, b, 255]);
         }
     }
     canvas.blit_detail_opaque(
@@ -685,7 +800,8 @@ pub(crate) fn realm_minimap_rgb(colour: u8) -> [u8; 3] {
     }
 }
 
-/// True-color 3x tactical battlefield overview minimap (80x80 field at 2 logical px/cell = 160x160).
+/// High-resolution native 3x tactical battlefield overview minimap (480x480 physical pixels,
+/// smooth bilinear terrain contours, shaded relief, crisp architecture, anti-aliased unit markers).
 pub(crate) fn battle_overview(
     canvas: &mut Canvas,
     live: &crate::battlefield::LiveBattle,
@@ -696,65 +812,178 @@ pub(crate) fn battle_overview(
         return;
     }
     use l2_sim::terrain::{id, DIM};
-    let side = (DIM * 2) as usize; // 160 logical px
+    let side = (DIM * 2) as usize; // 160 logical px -> 480x480 physical px
     let pw = side * SCALE;
     let ph = side * SCALE;
     let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
-    let data = pix.data_mut();
     let grass = art_pack::grass();
     let water = art_pack::water();
 
+    // Build continuous scalar terrain channels on the 80x80 grid for smooth 480x480 interpolation
+    let mut water_g = vec![0.0f32; DIM * DIM];
+    let mut wood_g = vec![0.0f32; DIM * DIM];
+    let mut rock_g = vec![0.0f32; DIM * DIM];
+    let mut elev_g = vec![0.0f32; DIM * DIM];
+    let mut struct_g = vec![0u8; DIM * DIM]; // 1=bridge, 2=wall, 3=keep, 4=courtyard/road
     for cy in 0..DIM {
         for cx in 0..DIM {
             let cell = live.runner.field.at(cx, cy);
-            let rgb = if cell.terrain == id::WATER || (cell.surface == 1 && cell.impassable()) {
-                let s = water.sample_u8(cx as i32 * 4, cy as i32 * 4);
-                [s[0].saturating_sub(14), s[1], s[2].saturating_add(16)]
+            let idx = cy * DIM + cx;
+            if cell.terrain == id::WATER || (cell.surface == 1 && cell.impassable()) {
+                water_g[idx] = 1.0;
             } else if cell.terrain == id::WOODLAND {
-                [44, 82, 42]
-            } else if matches!(cell.terrain, id::BRIDGE_NEAR | id::BRIDGE_SPAN | id::BRIDGE_FAR) {
-                [164, 134, 88]
+                wood_g[idx] = 1.0;
             } else if cell.terrain == id::ROCKS || cell.terrain == id::OBSTACLE {
-                [124, 114, 98]
+                rock_g[idx] = 1.0;
+                elev_g[idx] = 1.0;
+            }
+            if matches!(cell.terrain, id::BRIDGE_NEAR | id::BRIDGE_SPAN | id::BRIDGE_FAR) {
+                struct_g[idx] = 1;
+                water_g[idx] = 0.0;
             } else if cell.elevation >= 4 {
-                [206, 178, 116]
+                struct_g[idx] = 3;
+                elev_g[idx] = 2.0;
             } else if cell.elevation >= 2 || (cell.impassable() && cell.surface >= 2) {
-                [158, 148, 132]
-            } else if cell.elevation == 1 {
-                [132, 124, 96]
-            } else {
-                grass.sample_u8(cx as i32 * 4, cy as i32 * 4)
-            };
-            let bx = cx * 2 * SCALE;
-            let by = cy * 2 * SCALE;
-            for dy in 0..(2 * SCALE) {
-                let row = (by + dy) * pw;
-                for dx in 0..(2 * SCALE) {
-                    let di = (row + bx + dx) * 4;
-                    data[di..di + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
-                }
+                struct_g[idx] = 2;
+                elev_g[idx] = 1.4;
+            } else if cell.elevation == 1 || (0xe6..=0xf8).contains(&cell.gfx) {
+                struct_g[idx] = 4;
             }
         }
     }
-    // Paint living fighters as crisp glowing faction pips
+
+    let bilerp = |grid: &[f32], fx: f32, fy: f32| -> f32 {
+        let x0 = (fx.floor() as i32).clamp(0, DIM as i32 - 1) as usize;
+        let y0 = (fy.floor() as i32).clamp(0, DIM as i32 - 1) as usize;
+        let x1 = (x0 + 1).min(DIM - 1);
+        let y1 = (y0 + 1).min(DIM - 1);
+        let u = (fx - fx.floor()).clamp(0.0, 1.0);
+        let v = (fy - fy.floor()).clamp(0.0, 1.0);
+        let a = grid[y0 * DIM + x0];
+        let b = grid[y0 * DIM + x1];
+        let c = grid[y1 * DIM + x0];
+        let d = grid[y1 * DIM + x1];
+        (a + (b - a) * u) * (1.0 - v) + (c + (d - c) * u) * v
+    };
+
+    let data = pix.data_mut();
+    let inv = DIM as f32 / pw as f32;
+    for py in 0..ph {
+        let fy = (py as f32 + 0.5) * inv - 0.5;
+        let cy = ((py * DIM) / ph).min(DIM - 1);
+        let row = py * pw;
+        for px in 0..pw {
+            let fx = (px as f32 + 0.5) * inv - 0.5;
+            let cx = ((px * DIM) / pw).min(DIM - 1);
+            let w_val = bilerp(&water_g, fx, fy);
+            let wd_val = bilerp(&wood_g, fx, fy);
+            let rk_val = bilerp(&rock_g, fx, fy);
+            let el_dx = bilerp(&elev_g, fx + 0.4, fy) - bilerp(&elev_g, fx - 0.4, fy);
+            let el_dy = bilerp(&elev_g, fx, fy + 0.4) - bilerp(&elev_g, fx, fy - 0.4);
+            let relief = (-el_dx * 22.0 - el_dy * 26.0).clamp(-34.0, 34.0);
+
+            // Base smooth meadow with subtle high-res grass texture (zero blocky tiles!)
+            let gt = grass.sample_u8(px as i32, py as i32);
+            let gd = (f32::from(gt[1]) - grass.mean[1]) * 0.25;
+            let mut r = 84.0 + gd * 0.7 + relief * 0.8;
+            let mut g = 128.0 + gd + relief * 0.9;
+            let mut b = 52.0 + gd * 0.5 + relief * 0.5;
+
+            // Smooth shaded woodland canopy clumps
+            if wd_val > 0.08 {
+                let k = ((wd_val - 0.08) / 0.52).clamp(0.0, 1.0);
+                let canopy_bump = ((px as f32 * 0.28).sin() * (py as f32 * 0.28).cos()) * 12.0;
+                r = r * (1.0 - k) + (38.0 + canopy_bump * 0.6) * k;
+                g = g * (1.0 - k) + (78.0 + canopy_bump) * k;
+                b = b * (1.0 - k) + (36.0 + canopy_bump * 0.4) * k;
+            }
+
+            // Smooth sculpted rocky hills & ridges
+            if rk_val > 0.10 {
+                let k = ((rk_val - 0.10) / 0.45).clamp(0.0, 1.0);
+                r = r * (1.0 - k) + (136.0 + relief) * k;
+                g = g * (1.0 - k) + (126.0 + relief * 0.9) * k;
+                b = b * (1.0 - k) + (104.0 + relief * 0.7) * k;
+            }
+
+            // Smooth winding blue river with sandy shore edge
+            if w_val > 0.14 {
+                let bank = (1.0 - ((w_val - 0.34).abs() / 0.22).min(1.0)) * 0.75;
+                r = r * (1.0 - bank) + 178.0 * bank;
+                g = g * (1.0 - bank) + 156.0 * bank;
+                b = b * (1.0 - bank) + 112.0 * bank;
+                if w_val > 0.42 {
+                    let wk = ((w_val - 0.42) / 0.24).clamp(0.0, 1.0);
+                    let wt = water.sample_u8(px as i32, py as i32);
+                    let wr = f32::from(wt[0]) * 0.55 + 22.0;
+                    let wg = f32::from(wt[1]) * 0.78 + 30.0;
+                    let wb = f32::from(wt[2]) * 0.95 + 42.0;
+                    r = r * (1.0 - wk) + wr * wk;
+                    g = g * (1.0 - wk) + wg * wk;
+                    b = b * (1.0 - wk) + wb * wk;
+                }
+            }
+
+            // Crisp architectural roads, bridges, fortress walls & keeps
+            match struct_g[cy * DIM + cx] {
+                4 => {
+                    r = r * 0.40 + 178.0 * 0.60;
+                    g = g * 0.40 + 152.0 * 0.60;
+                    b = b * 0.40 + 106.0 * 0.60;
+                }
+                1 => {
+                    r = 186.0;
+                    g = 148.0;
+                    b = 94.0;
+                }
+                2 => {
+                    r = 188.0 + relief * 0.5;
+                    g = 180.0 + relief * 0.5;
+                    b = 158.0 + relief * 0.4;
+                }
+                3 => {
+                    r = 228.0 + relief * 0.4;
+                    g = 204.0 + relief * 0.4;
+                    b = 148.0 + relief * 0.3;
+                }
+                _ => {}
+            }
+
+            let di = (row + px) * 4;
+            data[di..di + 4].copy_from_slice(&[
+                r.clamp(0.0, 255.0) as u8,
+                g.clamp(0.0, 255.0) as u8,
+                b.clamp(0.0, 255.0) as u8,
+                255,
+            ]);
+        }
+    }
+
+    // Paint living fighters as crisp anti-aliased circular tactical pips with dark rims!
+    let mut paint = Paint { anti_alias: true, ..Paint::default() };
+    let cell_px = pw as f32 / DIM as f32;
     for i in 0..live.runner.fighters.len() {
         if !live.runner.is_alive(i) {
             continue;
         }
         let f = &live.runner.fighters[i];
-        let fx = (f.x as usize).min(DIM - 1);
-        let fy = (f.y as usize).min(DIM - 1);
-        let c = if f.side == l2_sim::SIDE_A { [248, 224, 110] } else { [238, 78, 66] };
-        let bx = fx * 2 * SCALE;
-        let by = fy * 2 * SCALE;
-        for dy in 0..(2 * SCALE) {
-            let row = (by + dy) * pw;
-            for dx in 0..(2 * SCALE) {
-                let di = (row + bx + dx) * 4;
-                data[di..di + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
-            }
+        let cx = ((f.x as f32 + 0.5) * cell_px).clamp(4.0, pw as f32 - 4.0);
+        let cy = ((f.y as f32 + 0.5) * cell_px).clamp(4.0, ph as f32 - 4.0);
+        let [cr, cg, cb] = if f.side == l2_sim::SIDE_A {
+            [250, 214, 72]
+        } else {
+            [236, 68, 56]
+        };
+        if let Some(outer) = PathBuilder::from_circle(cx, cy, 4.6) {
+            paint.set_color_rgba8(20, 16, 12, 225);
+            pix.fill_path(&outer, &paint, FillRule::Winding, Transform::identity(), None);
+        }
+        if let Some(inner) = PathBuilder::from_circle(cx, cy, 3.2) {
+            paint.set_color_rgba8(cr, cg, cb, 255);
+            pix.fill_path(&inner, &paint, FillRule::Winding, Transform::identity(), None);
         }
     }
+
     canvas.blit_detail_opaque(
         pix.data(),
         pw,
