@@ -46,7 +46,7 @@ pub(crate) fn draw_units(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ctx, cli
             true
         } else if canvas.has_detail() && screen.zoom.set != 0 {
             if unit.kind == l2_kingdom::UnitKind::Merchant {
-                crate::original::ui_chrome::icon_badge(canvas, cx - 6, cy - 6, 12, 12, 6);
+                super::detail::cart_mini(canvas, (cx, cy), unit.facing >= 5, clip);
             } else {
                 crate::original::ui_chrome::mini_shield(
                     canvas,

@@ -23,9 +23,14 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
+        let (init_w, init_h) = if self.canvas.has_detail() {
+            (1152.0, 864.0)
+        } else {
+            (CANVAS_W as f64, CANVAS_H as f64)
+        };
         let attrs = Window::default_attributes()
             .with_title("Lords of the Realm II")
-            .with_inner_size(winit::dpi::LogicalSize::new(CANVAS_W as f64, CANVAS_H as f64))
+            .with_inner_size(winit::dpi::LogicalSize::new(init_w, init_h))
             .with_fullscreen(self.fullscreen());
         // [D] ours: app_id / WM_CLASS = `saves::APP_DIR`, so a desktop entry and a
         // compositor rule can name the window. The original has one WndClass.

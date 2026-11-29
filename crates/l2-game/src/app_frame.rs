@@ -30,12 +30,16 @@ impl App {
         }
     }
 
-    /// Standalone fills the 4:3 viewport at the nearest native detail density.
+    /// Standalone always presents at full native 3x detail density (`1920x1440`)
+    /// so crisp high-resolution artwork is never downscaled to 2x on 1080p monitors.
     /// Classic retains whole-pixel presentation and the optional sharp type.
     pub(super) fn buffer_scale(&self, w: u32, h: u32) -> u32 {
         if self.canvas.has_detail() {
-            let fit = (w as f32 / CANVAS_W as f32).min(h as f32 / CANVAS_H as f32);
-            fit.round().clamp(1.0, l2_view::detail::SCALE as f32) as u32
+            if w >= CANVAS_W && h >= CANVAS_H {
+                l2_view::detail::SCALE as u32
+            } else {
+                2
+            }
         } else if self.canvas.is_sharp() {
             window::scale(w.max(1), h.max(1))
         } else {
