@@ -904,68 +904,17 @@ fn blit_part(
     }
 }
 
-fn paint_engine(p: &mut Pixmap, k: Key, slot: usize) {
-    let (u, v) = FACING_DELTA[k.facing as usize];
-    let (uf, vf) = (u as f32, v as f32);
-    let flip_x = uf < 0.0;
-    let bob = if k.motion == 1 { [0.0, -0.7, 0.0, -0.7][k.step as usize % 4] } else { 0.0 };
-    let recoil = if k.motion == 3 { [0.0, -1.6, 2.4, 1.0, 0.0][k.step as usize % 5] } else { 0.0 };
-    let dim = if k.motion == 5 { 0.65 } else { 1.0 };
-
-    let cx = 32.0 + recoil * uf * 0.7;
-    let foot_y = 48.0 + bob + recoil * vf * 0.4;
-    shadow(p, (cx + 2.5, foot_y - 2.0), (18.0, 9.8));
-
-    let engines = art_pack::siege_engines();
-    let dest = 44.0 * SCALE as f32;
-    let cell_x0 = slot * CELL;
-    let dw = p.width() as i32;
-    let dh = p.height() as i32;
-    let left = cx * SCALE as f32 - dest * 0.5;
-    let top = foot_y * SCALE as f32 - dest;
-    let x0 = (left.floor() as i32).max(0);
-    let y0 = (top.floor() as i32).max(0);
-    let x1 = ((left + dest).ceil() as i32).min(dw);
-    let y1 = ((top + dest).ceil() as i32).min(dh);
-    let data = p.data_mut();
-    let inv = CELL as f32 / dest;
-
-    for py in y0..y1 {
-        let sv = ((py as f32 + 0.5) - top) * inv - 0.5;
-        let iy0 = (sv.floor() as i32).clamp(0, CELL as i32 - 1) as usize;
-        let iy1 = (iy0 + 1).min(CELL - 1);
-        let fy = (sv - sv.floor()).clamp(0.0, 1.0);
-        let row = py as usize * dw as usize;
-        for px in x0..x1 {
-            let mut su = ((px as f32 + 0.5) - left) * inv - 0.5;
-            if flip_x {
-                su = (CELL as f32 - 1.0) - su;
-            }
-            let ix0 = (su.floor() as i32).clamp(0, CELL as i32 - 1) as usize;
-            let ix1 = (ix0 + 1).min(CELL - 1);
-            let fx = (su - su.floor()).clamp(0.0, 1.0);
-
-            let p00 = (iy0 * engines.width + cell_x0 + ix0) * 4;
-            let p10 = (iy0 * engines.width + cell_x0 + ix1) * 4;
-            let p01 = (iy1 * engines.width + cell_x0 + ix0) * 4;
-            let p11 = (iy1 * engines.width + cell_x0 + ix1) * 4;
-            let bilerp = |ch: usize| {
-                let s = &engines.rgba;
-                let a = f32::from(s[p00 + ch]) + (f32::from(s[p10 + ch]) - f32::from(s[p00 + ch])) * fx;
-                let b = f32::from(s[p01 + ch]) + (f32::from(s[p11 + ch]) - f32::from(s[p01 + ch])) * fx;
-                a + (b - a) * fy
-            };
-            let a = bilerp(3);
-            if a < 1.5 {
-                continue;
-            }
-            let sa = a.round().clamp(0.0, 255.0) as u8;
-            let af = f32::from(sa) * (1.0 / 255.0);
-            let sr = ((bilerp(0) * dim).clamp(0.0, 255.0) * af).floor().min(f32::from(sa)) as u8;
-            let sg = ((bilerp(1) * dim).clamp(0.0, 255.0) * af).floor().min(f32::from(sa)) as u8;
-            let sb = ((bilerp(2) * dim).clamp(0.0, 255.0) * af).floor().min(f32::from(sa)) as u8;
-            blend_over(&mut data[(row + px as usize) * 4..], [sr, sg, sb, sa]);
-        }
+fn paint_engine(p: &mut Pixmap, k: Key, _slot: usize) {
+    // Old pre-overhaul siege-engines.qoi deleted; clean flat placeholder until new painted siege engines are added.
+    let cx = 32.0;
+    let foot_y = 48.0;
+    shadow(p, (cx + 2.5, foot_y - 2.0), (16.0, 8.0));
+    let t = Transform::from_scale(SCALE as f32, SCALE as f32);
+    let mut paint = Paint::default();
+    let liv = LIVERY[k.team as usize];
+    paint.set_color_rgba8(liv[0], liv[1], liv[2], 255);
+    if let Some(r) = tiny_skia::Rect::from_xywh(cx - 12.0, foot_y - 22.0, 24.0, 18.0) {
+        p.fill_rect(r, &paint, t, None);
     }
 }
 

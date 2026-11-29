@@ -521,13 +521,10 @@ pub(crate) fn blit_region_to_canvas(
 }
 
 static TEX_GRASS: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-grass.qoi")));
-static TEX_ROCK: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-rock.qoi")));
 static TEX_WATER: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-water.qoi")));
 static TEX_EARTH: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-earth.qoi")));
 static TEX_WHEAT: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-wheat.qoi")));
 static TEX_COBBLE: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-cobble.qoi")));
-static TEX_PLANKS: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-planks.qoi")));
-static TEX_MASONRY: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-masonry.qoi")));
 
 static UI_OAK: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/ui-oak.qoi")));
 static UI_STONE: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/ui-stone.qoi")));
@@ -540,24 +537,16 @@ static ROOM_ARMOURY: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include
 static ROOM_MERCHANT: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_bytes!("art/room-merchant.qoi")));
 static EVENTS_QUAD: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_bytes!("art/events-quad.qoi")));
 
-static VILLAGE_PANORAMA: LazyLock<RawImage> =
-    LazyLock::new(|| RawImage::qoi(include_bytes!("art/village-panorama.qoi")));
 static SOLDIERS_PARTS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/soldiers-parts.qoi")));
 static SOLDIERS_PARTS_MASK: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/soldiers-parts-mask.qoi")));
-static SIEGE_ENGINES: LazyLock<RawImage> =
-    LazyLock::new(|| RawImage::qoi(include_bytes!("art/siege-engines.qoi")));
 static SHIELDS_RAW: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/shields.qoi")));
 static PROP_CASTLES: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-castles.qoi")));
 static PROP_CASTLE_KEEP: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-castle-keep.qoi")));
-static PROP_TREES: LazyLock<RawImage> =
-    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-trees.qoi")));
-static PROP_ROCK: LazyLock<RawImage> =
-    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-rock.qoi")));
 static PROP_BUILDINGS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-buildings.qoi")));
 static PROP_SIEGE_PARTS: LazyLock<RawImage> =
@@ -571,14 +560,16 @@ static PROP_BATTLE_PROPS: LazyLock<RawImage> =
 static PROP_WORLD_PROPS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-world-props.qoi")));
 
+#[allow(dead_code)]
 pub(crate) fn grass() -> &'static Texture { &TEX_GRASS }
-pub(crate) fn rock() -> &'static Texture { &TEX_ROCK }
+#[allow(dead_code)]
 pub(crate) fn water() -> &'static Texture { &TEX_WATER }
+#[allow(dead_code)]
 pub(crate) fn earth() -> &'static Texture { &TEX_EARTH }
+#[allow(dead_code)]
 pub(crate) fn wheat() -> &'static Texture { &TEX_WHEAT }
+#[allow(dead_code)]
 pub(crate) fn cobble() -> &'static Texture { &TEX_COBBLE }
-pub(crate) fn planks() -> &'static Texture { &TEX_PLANKS }
-pub(crate) fn masonry() -> &'static Texture { &TEX_MASONRY }
 
 pub(crate) fn ui_oak() -> &'static Texture { &UI_OAK }
 pub(crate) fn ui_stone() -> &'static Texture { &UI_STONE }
@@ -591,18 +582,22 @@ pub(crate) fn room_armoury() -> &'static RawImage { &ROOM_ARMOURY }
 pub(crate) fn room_merchant() -> &'static RawImage { &ROOM_MERCHANT }
 pub(crate) fn events_quad() -> &'static RawImage { &EVENTS_QUAD }
 
-pub(crate) fn village_panorama() -> &'static RawImage { &VILLAGE_PANORAMA }
 pub(crate) fn soldiers_parts() -> &'static RawImage { &SOLDIERS_PARTS }
 pub(crate) fn soldiers_parts_mask() -> &'static RawImage { &SOLDIERS_PARTS_MASK }
-pub(crate) fn siege_engines() -> &'static RawImage { &SIEGE_ENGINES }
 pub(crate) fn shields_raw() -> &'static RawImage { &SHIELDS_RAW }
+#[allow(dead_code)]
 pub(crate) fn prop_castles() -> &'static RawImage { &PROP_CASTLES }
+#[allow(dead_code)]
 pub(crate) fn prop_castle_keep() -> &'static RawImage { &PROP_CASTLE_KEEP }
-pub(crate) fn prop_trees() -> &'static RawImage { &PROP_TREES }
-pub(crate) fn prop_rock() -> &'static RawImage { &PROP_ROCK }
+#[allow(dead_code)]
 pub(crate) fn prop_buildings() -> &'static RawImage { &PROP_BUILDINGS }
+#[allow(dead_code)]
 pub(crate) fn prop_siege_parts() -> &'static RawImage { &PROP_SIEGE_PARTS }
+#[allow(dead_code)]
 pub(crate) fn prop_siege_wood() -> &'static RawImage { &PROP_SIEGE_WOOD }
+#[allow(dead_code)]
 pub(crate) fn prop_siege_stone() -> &'static RawImage { &PROP_SIEGE_STONE }
+#[allow(dead_code)]
 pub(crate) fn prop_battle_props() -> &'static RawImage { &PROP_BATTLE_PROPS }
+#[allow(dead_code)]
 pub(crate) fn prop_world_props() -> &'static RawImage { &PROP_WORLD_PROPS }
