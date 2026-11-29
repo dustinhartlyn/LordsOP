@@ -3,7 +3,6 @@
 
 pub(crate) mod art_pack;
 pub(crate) mod ui_chrome;
-mod cursors;
 mod data_sheets;
 mod field_detail;
 mod figures_detail;
@@ -12,7 +11,10 @@ mod missiles_detail;
 mod siege_detail;
 mod world;
 
-pub(crate) use cursors::pictures;
+pub(crate) fn pictures(_palette: &l2_formats::Palette) -> Vec<l2_formats::cursors::Picture> {
+    // Old pre-overhaul 24x24 pixel-art cursors deleted; native OS cursors are used.
+    Vec::new()
+}
 pub(crate) use data_sheets::tableau_rect;
 pub(crate) use field_detail::draw_field_detail;
 pub(crate) use figures_detail::{draw_map_troop, draw_siege_engine, draw_troop};

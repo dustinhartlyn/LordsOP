@@ -541,8 +541,6 @@ static SOLDIERS_PARTS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/soldiers-parts.qoi")));
 static SOLDIERS_PARTS_MASK: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/soldiers-parts-mask.qoi")));
-static SHIELDS_RAW: LazyLock<RawImage> =
-    LazyLock::new(|| RawImage::qoi(include_bytes!("art/shields.qoi")));
 static PROP_CASTLES: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-castles.qoi")));
 static PROP_CASTLE_KEEP: LazyLock<RawImage> =
@@ -584,7 +582,6 @@ pub(crate) fn events_quad() -> &'static RawImage { &EVENTS_QUAD }
 
 pub(crate) fn soldiers_parts() -> &'static RawImage { &SOLDIERS_PARTS }
 pub(crate) fn soldiers_parts_mask() -> &'static RawImage { &SOLDIERS_PARTS_MASK }
-pub(crate) fn shields_raw() -> &'static RawImage { &SHIELDS_RAW }
 #[allow(dead_code)]
 pub(crate) fn prop_castles() -> &'static RawImage { &PROP_CASTLES }
 #[allow(dead_code)]

@@ -10,8 +10,6 @@ use super::ui_chrome::{self, Surface};
 
 static COVER: LazyLock<RgbaImage> =
     LazyLock::new(|| RgbaImage::qoi(include_bytes!("art/gateway.qoi")));
-static SHIELDS: LazyLock<RgbaImage> =
-    LazyLock::new(|| RgbaImage::qoi(include_bytes!("art/shields.qoi")));
 
 pub(crate) fn draw_gateway(canvas: &mut Canvas) {
     canvas.blit_detail_opaque(&COVER.rgba, COVER.width, 0, 0, Clip::WHOLE);
@@ -37,14 +35,10 @@ pub(crate) fn draw_gateway_button(canvas: &mut Canvas, x: i32, y: i32, selected:
 pub(crate) fn draw_shield(canvas: &mut Canvas, x: i32, y: i32, index: usize, selected: bool) {
     const WIDTH: i32 = 60;
     const HEIGHT: i32 = 65;
-    const STEP: i32 = 88;
-    canvas.blit_detail(
-        &SHIELDS.rgba,
-        SHIELDS.width,
-        x - index as i32 * STEP,
-        y - i32::from(selected) * HEIGHT,
-        Clip::new(x, y, x + WIDTH, y + HEIGHT),
-    );
+    ui_chrome::mini_shield(canvas, x, y, WIDTH, HEIGHT, index);
+    if selected {
+        ui_chrome::frame(canvas, x - 2, y - 2, WIDTH + 4, HEIGHT + 4, true);
+    }
 }
 
 /// Medieval dark-oak and burnished-gold modal panel for native setup menus.

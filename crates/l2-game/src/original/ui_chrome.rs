@@ -376,56 +376,43 @@ pub(crate) fn path_orb(canvas: &mut Canvas, cx: i32, cy: i32, rgba: [u8; 4], act
     canvas.blit_detail(pix.data(), side, cx - R, cy - R, clip);
 }
 
-/// Draw one of our metallic heraldic shields (`shields.qoi`) scaled crisply into `(x, y, w, h)`.
+/// Clean solid-color faction shield placeholder (old pre-overhaul `shields.qoi` deleted).
 pub(crate) fn mini_shield(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32, index: usize) {
     if !canvas.has_detail() || w <= 0 || h <= 0 {
         return;
     }
-    let src = art_pack::shields_raw();
-    // shields.qoi layout: 5 shields spaced by 88*3 = 264 px horizontally, cell 60*3 = 180 wide, 65*3 = 195 tall
-    let slot = index % 5;
-    let sx0 = slot * 88 * SCALE;
-    let sw = 60 * SCALE;
-    let sh = 65 * SCALE;
-    if sx0 + sw > src.width || sh > src.height {
-        return;
-    }
+    const FACTION_RGB: [[u8; 3]; 5] = [
+        [176, 46, 42],  // Crimson
+        [204, 158, 52], // Gold
+        [102, 114, 122], // Iron Slate
+        [134, 68, 154], // Royal Purple
+        [48, 96, 174],  // Cobalt Blue
+    ];
+    let rgb = FACTION_RGB[index % 5];
     let pw = (w as usize) * SCALE;
     let ph = (h as usize) * SCALE;
     let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
-    let data = pix.data_mut();
-    for py in 0..ph {
-        let sv = (py as f32 + 0.5) * (sh as f32 / ph as f32) - 0.5;
-        let iy0 = (sv.floor() as i32).clamp(0, sh as i32 - 1) as usize;
-        let iy1 = (iy0 + 1).min(sh - 1);
-        let fy = (sv - sv.floor()).clamp(0.0, 1.0);
-        let row = py * pw;
-        for px in 0..pw {
-            let su = (px as f32 + 0.5) * (sw as f32 / pw as f32) - 0.5;
-            let ix0 = (su.floor() as i32).clamp(0, sw as i32 - 1) as usize;
-            let ix1 = (ix0 + 1).min(sw - 1);
-            let fx = (su - su.floor()).clamp(0.0, 1.0);
-            let p00 = (iy0 * src.width + sx0 + ix0) * 4;
-            let p10 = (iy0 * src.width + sx0 + ix1) * 4;
-            let p01 = (iy1 * src.width + sx0 + ix0) * 4;
-            let p11 = (iy1 * src.width + sx0 + ix1) * 4;
-            let s = &src.rgba;
-            let bilerp = |ch: usize| {
-                let top = f32::from(s[p00 + ch]) + (f32::from(s[p10 + ch]) - f32::from(s[p00 + ch])) * fx;
-                let bot = f32::from(s[p01 + ch]) + (f32::from(s[p11 + ch]) - f32::from(s[p01 + ch])) * fx;
-                top + (bot - top) * fy
-            };
-            let a = bilerp(3);
-            if a < 4.0 {
-                continue;
-            }
-            let af = (a / 255.0).clamp(0.0, 1.0);
-            let di = (row + px) * 4;
-            data[di] = (bilerp(0) * af).clamp(0.0, 255.0) as u8;
-            data[di + 1] = (bilerp(1) * af).clamp(0.0, 255.0) as u8;
-            data[di + 2] = (bilerp(2) * af).clamp(0.0, 255.0) as u8;
-            data[di + 3] = a.clamp(0.0, 255.0) as u8;
-        }
+    let t = Transform::from_scale(SCALE as f32, SCALE as f32);
+    let (fw, fh) = (w as f32, h as f32);
+    let mut pb = PathBuilder::new();
+    pb.move_to(fw * 0.08, fh * 0.06);
+    pb.line_to(fw * 0.92, fh * 0.06);
+    pb.line_to(fw * 0.92, fh * 0.56);
+    pb.quad_to(fw * 0.90, fh * 0.84, fw * 0.50, fh * 0.96);
+    pb.quad_to(fw * 0.10, fh * 0.84, fw * 0.08, fh * 0.56);
+    pb.close();
+    if let Some(path) = pb.finish() {
+        let mut p = Paint { anti_alias: true, ..Paint::default() };
+        p.set_color_rgba8(rgb[0], rgb[1], rgb[2], 255);
+        pix.fill_path(&path, &p, FillRule::Winding, t, None);
+        p.set_color_rgba8(224, 186, 102, 255);
+        pix.stroke_path(
+            &path,
+            &p,
+            &Stroke { width: (fw * 0.06).clamp(1.0, 2.5), ..Stroke::default() },
+            t,
+            None,
+        );
     }
     canvas.blit_detail(pix.data(), pw, x, y, Clip::new(x, y, x + w, y + h));
 }
