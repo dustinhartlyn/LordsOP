@@ -1,6 +1,8 @@
 //! True-color 3x medieval UI chrome (carved stone, aged oak, antique parchment,
 //! burnished bronze & gold rivets) for every standalone screen and dialog.
 
+use std::cell::RefCell;
+
 use l2_view::{Canvas, Clip, detail::SCALE};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
@@ -25,6 +27,25 @@ pub(crate) enum Border {
     RivetedGold,
 }
 
+type PanelKey = (i32, i32, i32, i32, Surface, Border);
+type IconKey = (u64, usize, [u8; 3]);
+type ShieldKey = (i32, i32, usize);
+
+struct MinimapCache {
+    selected: u8,
+    map_hash: u64,
+    palette_rgb: [[u8; 3]; 256],
+    pix: Pixmap,
+}
+
+thread_local! {
+    static PANEL_CACHE: RefCell<Vec<(PanelKey, Pixmap)>> = const { RefCell::new(Vec::new()) };
+    static RULE_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static ICON_CACHE: RefCell<Vec<(IconKey, Pixmap)>> = const { RefCell::new(Vec::new()) };
+    static SHIELD_CACHE: RefCell<Vec<(ShieldKey, Pixmap)>> = const { RefCell::new(Vec::new()) };
+    static MINIMAP_CACHE: RefCell<Option<MinimapCache>> = const { RefCell::new(None) };
+}
+
 /// Fill a logical rectangle with a richly textured 3x medieval material and border.
 pub(crate) fn panel(
     canvas: &mut Canvas,
@@ -40,6 +61,28 @@ pub(crate) fn panel(
     }
     let pw = (w as usize) * SCALE;
     let ph = (h as usize) * SCALE;
+    let key: PanelKey = (x, y, w, h, surface, border);
+    let clip = Clip::new(x, y, x + w, y + h);
+
+    let hit = PANEL_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
+            // Move hot entry to end (MRU)
+            if pos + 1 < cache.len() {
+                let entry = cache.remove(pos);
+                cache.push(entry);
+            }
+            let (_, pix) = cache.last().unwrap();
+            canvas.blit_detail_opaque(pix.data(), pw, x, y, clip);
+            true
+        } else {
+            false
+        }
+    });
+    if hit {
+        return;
+    }
+
     let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
 
     let tex = match surface {
@@ -111,7 +154,14 @@ pub(crate) fn panel(
     }
 
     draw_border(&mut pix, w as f32, h as f32, border);
-    canvas.blit_detail_opaque(pix.data(), pw, x, y, Clip::new(x, y, x + w, y + h));
+    canvas.blit_detail_opaque(pix.data(), pw, x, y, clip);
+    PANEL_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 64 {
+            cache.remove(0);
+        }
+        cache.push((key, pix));
+    });
 }
 
 fn draw_border(pix: &mut Pixmap, fw: f32, fh: f32, border: Border) {
@@ -225,11 +275,22 @@ pub(crate) fn rule(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32, rgba: [u
         ((u16::from(b) * af + 127) / 255) as u8,
         a,
     ];
-    let mut buf = vec![0u8; pw * ph * 4];
-    for px in buf.chunks_exact_mut(4) {
-        px.copy_from_slice(&premul);
-    }
-    canvas.blit_detail(&buf, pw, x, y, Clip::WHOLE);
+    let needed = pw * ph * 4;
+    RULE_SCRATCH.with(|scratch| {
+        let mut buf = scratch.borrow_mut();
+        if buf.len() < needed {
+            buf.resize(needed, 0);
+        }
+        let slice = &mut buf[..needed];
+        for px in slice.chunks_exact_mut(4) {
+            px.copy_from_slice(&premul);
+        }
+        if a == 255 {
+            canvas.blit_detail_opaque(slice, pw, x, y, Clip::WHOLE);
+        } else {
+            canvas.blit_detail(slice, pw, x, y, Clip::WHOLE);
+        }
+    });
 }
 
 /// Soft drop shadow behind floating medieval panels.
@@ -267,6 +328,27 @@ pub(crate) fn icon_lines(
     }
     const R: i32 = 8;
     let side = (R * 2 + 1) as usize * SCALE;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &(x0, y0, x1, y1) in segments {
+        for v in [x0, y0, x1, y1] {
+            h ^= v as u64;
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    let key: IconKey = (h, segments.len(), rgb);
+    let hit = ICON_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        if let Some((_, pix)) = cache.iter().find(|(k, _)| *k == key) {
+            canvas.blit_detail(pix.data(), side, ox - R, oy - R, Clip::WHOLE);
+            true
+        } else {
+            false
+        }
+    });
+    if hit {
+        return;
+    }
+
     let Some(mut pix) = Pixmap::new(side as u32, side as u32) else { return };
     let t = Transform::from_scale(SCALE as f32, SCALE as f32);
     let mut pb = PathBuilder::new();
@@ -296,6 +378,13 @@ pub(crate) fn icon_lines(
         pix.stroke_path(&path, &paint, &stroke, t, None);
     }
     canvas.blit_detail(pix.data(), side, ox - R, oy - R, Clip::WHOLE);
+    ICON_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 64 {
+            cache.remove(0);
+        }
+        cache.push((key, pix));
+    });
 }
 
 /// Crisp anti-aliased 3x oval selection halo / waypoint ring on the battlefield ground plane.
@@ -388,9 +477,25 @@ pub(crate) fn mini_shield(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32, i
         [134, 68, 154], // Royal Purple
         [48, 96, 174],  // Cobalt Blue
     ];
-    let rgb = FACTION_RGB[index % 5];
+    let slot = index % 5;
     let pw = (w as usize) * SCALE;
     let ph = (h as usize) * SCALE;
+    let key: ShieldKey = (w, h, slot);
+    let clip = Clip::new(x, y, x + w, y + h);
+    let hit = SHIELD_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        if let Some((_, pix)) = cache.iter().find(|(k, _)| *k == key) {
+            canvas.blit_detail(pix.data(), pw, x, y, clip);
+            true
+        } else {
+            false
+        }
+    });
+    if hit {
+        return;
+    }
+
+    let rgb = FACTION_RGB[slot];
     let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
     let t = Transform::from_scale(SCALE as f32, SCALE as f32);
     let (fw, fh) = (w as f32, h as f32);
@@ -414,7 +519,14 @@ pub(crate) fn mini_shield(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32, i
             None,
         );
     }
-    canvas.blit_detail(pix.data(), pw, x, y, Clip::new(x, y, x + w, y + h));
+    canvas.blit_detail(pix.data(), pw, x, y, clip);
+    SHIELD_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 32 {
+            cache.remove(0);
+        }
+        cache.push((key, pix));
+    });
 }
 
 /// Stamp one of the 13 gilded medieval emblem icons from `ui-icons.qoi` (`0..13`):
@@ -664,13 +776,39 @@ pub(crate) fn campaign_minimap(
     let side = l2_view::chrome::MINIMAP_DIM as usize;
     let pw = side * SCALE;
     let ph = side * SCALE;
-    let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
-    let water_tex = art_pack::water();
-    let parch_tex = art_pack::ui_parchment();
     let mut palette_rgb = [[124u8, 114, 92]; 256];
     for id in 1..256usize {
         palette_rgb[id] = county_rgb(id as u8);
     }
+    // Fast FNV digest over counties + shades (16 KB, <15us) to detect map switches or fog changes
+    let mut map_hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for chunk in map.counties.chunks_exact(8) {
+        let v = u64::from_ne_bytes(chunk.try_into().unwrap());
+        map_hash = (map_hash ^ v).wrapping_mul(0x100_0000_01b3);
+    }
+    for chunk in map.shades.chunks_exact(8) {
+        let v = u64::from_ne_bytes(chunk.try_into().unwrap());
+        map_hash = (map_hash ^ v).wrapping_mul(0x100_0000_01b3);
+    }
+    let clip = Clip::new(at.0, at.1, at.0 + side as i32, at.1 + side as i32);
+    let hit = MINIMAP_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        if let Some(c) = cache.as_ref() {
+            if c.selected == selected && c.map_hash == map_hash && c.palette_rgb == palette_rgb {
+                canvas.blit_detail_opaque(c.pix.data(), pw, at.0, at.1, clip);
+                return true;
+            }
+        }
+        false
+    });
+    if hit {
+        frame(canvas, at.0, at.1, side as i32, side as i32, true);
+        return;
+    }
+
+    let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
+    let water_tex = art_pack::water();
+    let parch_tex = art_pack::ui_parchment();
     // Precompute smooth land mask & elevation shade per 128x128 cell for anti-aliased 3x rendering
     let mut is_land_grid = vec![0.0f32; side * side];
     let mut shade_grid = vec![1.0f32; side * side];
@@ -765,13 +903,10 @@ pub(crate) fn campaign_minimap(
             data[di..di + 4].copy_from_slice(&[r, g, b, 255]);
         }
     }
-    canvas.blit_detail_opaque(
-        pix.data(),
-        pw,
-        at.0,
-        at.1,
-        Clip::new(at.0, at.1, at.0 + side as i32, at.1 + side as i32),
-    );
+    canvas.blit_detail_opaque(pix.data(), pw, at.0, at.1, clip);
+    MINIMAP_CACHE.with(|cache| {
+        *cache.borrow_mut() = Some(MinimapCache { selected, map_hash, palette_rgb, pix });
+    });
     frame(canvas, at.0, at.1, side as i32, side as i32, true);
 }
 

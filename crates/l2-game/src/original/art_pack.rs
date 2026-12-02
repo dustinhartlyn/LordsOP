@@ -21,6 +21,9 @@ pub(crate) struct RawImage {
 pub(crate) struct Texture {
     pub width: usize,
     pub height: usize,
+    w_mask: usize,
+    h_mask: usize,
+    pow2: bool,
     /// Packed RGB pixels (`width * height * 3`) for fast periodic world sampling.
     pub rgb: Vec<u8>,
     pub mean: [f32; 3],
@@ -55,7 +58,16 @@ impl Texture {
         }
         let n = (width * height).max(1) as f32;
         let mean = [sum[0] as f32 / n, sum[1] as f32 / n, sum[2] as f32 / n];
-        Self { width, height, rgb, mean }
+        let pow2 = width.is_power_of_two() && height.is_power_of_two();
+        Self {
+            width,
+            height,
+            w_mask: width.wrapping_sub(1),
+            h_mask: height.wrapping_sub(1),
+            pow2,
+            rgb,
+            mean,
+        }
     }
 
     /// Periodic bilinear RGB sample in texture pixel coordinates `(u, v)`.
@@ -94,8 +106,14 @@ impl Texture {
     /// Fast periodic nearest sample as `[u8; 3]`.
     #[inline]
     pub(crate) fn sample_u8(&self, x: i32, y: i32) -> [u8; 3] {
-        let ix = x.rem_euclid(self.width as i32) as usize;
-        let iy = y.rem_euclid(self.height as i32) as usize;
+        let (ix, iy) = if self.pow2 {
+            ((x as usize) & self.w_mask, (y as usize) & self.h_mask)
+        } else {
+            (
+                x.rem_euclid(self.width as i32) as usize,
+                y.rem_euclid(self.height as i32) as usize,
+            )
+        };
         let i = (iy * self.width + ix) * 3;
         [self.rgb[i], self.rgb[i + 1], self.rgb[i + 2]]
     }
@@ -275,19 +293,100 @@ pub(crate) fn stamp_atlas_cell(
     snow: f32,
     flip_x: bool,
 ) {
+    let dw = dst.width() as i32;
+    let dh = dst.height() as i32;
+    stamp_atlas_cell_clipped(
+        dst,
+        src,
+        cell_x,
+        cell_w,
+        cx,
+        foot_y,
+        dest_w,
+        dest_h,
+        tint,
+        snow,
+        flip_x,
+        (0, 0, dw, dh),
+    );
+}
+
+#[inline(always)]
+fn fast_floor(x: f32) -> i32 {
+    let i = x as i32;
+    i - i32::from(x < i as f32)
+}
+
+/// Stamp a single cell `[cell_x .. cell_x + cell_w]` from a horizontal sprite atlas
+/// into a premultiplied `tiny_skia::Pixmap`, clipped strictly to `(clip_x0, clip_y0, clip_x1, clip_y1)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stamp_atlas_cell_clipped(
+    dst: &mut Pixmap,
+    src: &RawImage,
+    cell_x: usize,
+    cell_w: usize,
+    cx: f32,
+    foot_y: f32,
+    dest_w: f32,
+    dest_h: f32,
+    tint: [f32; 3],
+    snow: f32,
+    flip_x: bool,
+    clip: (i32, i32, i32, i32),
+) {
+    let dw = dst.width() as i32;
+    let dh = dst.height() as i32;
+    stamp_atlas_cell_band_rgba(
+        dst.data_mut(),
+        dw as usize,
+        0,
+        dh,
+        src,
+        cell_x,
+        cell_w,
+        cx,
+        foot_y,
+        dest_w,
+        dest_h,
+        tint,
+        snow,
+        flip_x,
+        clip,
+    );
+}
+
+/// Stamp a single atlas cell into a horizontal row band `y in [y_offset .. y_offset + band_h)`
+/// of a premultiplied RGBA buffer with stride `pitch` pixels, clipped strictly to `clip`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stamp_atlas_cell_band_rgba(
+    data: &mut [u8],
+    pitch: usize,
+    y_offset: i32,
+    band_h: i32,
+    src: &RawImage,
+    cell_x: usize,
+    cell_w: usize,
+    cx: f32,
+    foot_y: f32,
+    dest_w: f32,
+    dest_h: f32,
+    tint: [f32; 3],
+    snow: f32,
+    flip_x: bool,
+    clip: (i32, i32, i32, i32),
+) {
     if dest_w <= 1.0 || dest_h <= 1.0 || cell_w == 0 || cell_x + cell_w > src.width {
         return;
     }
-    let dw = dst.width() as i32;
-    let dh = dst.height() as i32;
-    let x0 = (cx - dest_w * 0.5).floor() as i32;
-    let y0 = (foot_y - dest_h).floor() as i32;
-    let x1 = (cx + dest_w * 0.5).ceil() as i32;
-    let y1 = foot_y.ceil() as i32;
-    let cx0 = x0.max(0);
-    let cy0 = y0.max(0);
-    let cx1 = x1.min(dw);
-    let cy1 = y1.min(dh);
+    let dw = pitch as i32;
+    let x0 = fast_floor(cx - dest_w * 0.5);
+    let y0 = fast_floor(foot_y - dest_h);
+    let x1 = fast_floor(cx + dest_w * 0.5) + 1;
+    let y1 = fast_floor(foot_y) + 1;
+    let cx0 = x0.max(clip.0).max(0);
+    let cy0 = y0.max(clip.1).max(y_offset);
+    let cx1 = x1.min(clip.2).min(dw);
+    let cy1 = y1.min(clip.3).min(y_offset + band_h);
     if cx0 >= cx1 || cy0 >= cy1 {
         return;
     }
@@ -295,64 +394,116 @@ pub(crate) fn stamp_atlas_cell(
     let inv_h = src.height as f32 / dest_h;
     let sw = src.width;
     let sh = src.height;
-    let data = dst.data_mut();
-    let pitch = dw as usize;
     let s = &src.rgba;
+    let x_origin = cx - dest_w * 0.5;
+    let y_origin = foot_y - dest_h;
+    let su_step = if flip_x { -inv_w } else { inv_w };
+    let su_start_raw = ((cx0 as f32 + 0.5) - x_origin) * inv_w - 0.5;
+    let su_start = if flip_x { (cell_w as f32 - 1.0) - su_start_raw } else { su_start_raw };
+    let max_lx = cell_w as i32 - 1;
+    let max_ly = sh as i32 - 1;
+    let tint_r = (tint[0] * 256.0) as u32;
+    let tint_g = (tint[1] * 256.0) as u32;
+    let tint_b = (tint[2] * 256.0) as u32;
+    let has_snow = snow > 0.0;
 
     for py in cy0..cy1 {
-        let sv = ((py as f32 + 0.5) - (foot_y - dest_h)) * inv_h - 0.5;
-        let iy0 = (sv.floor() as i32).clamp(0, sh as i32 - 1) as usize;
+        let sv = ((py as f32 + 0.5) - y_origin) * inv_h - 0.5;
+        let iy0_i = fast_floor(sv);
+        let fy_q = ((sv - iy0_i as f32).clamp(0.0, 1.0) * 256.0) as u32;
+        let ify_q = 256 - fy_q;
+        let iy0 = iy0_i.clamp(0, max_ly) as usize;
         let iy1 = (iy0 + 1).min(sh - 1);
-        let fy = (sv - sv.floor()).clamp(0.0, 1.0);
-        let row_dst = py as usize * pitch;
+        let row0 = iy0 * sw + cell_x;
+        let row1 = iy1 * sw + cell_x;
+        let row_dst = (py - y_offset) as usize * pitch;
+        let snow_upper = if has_snow {
+            snow * (1.0 - (sv / sh as f32).clamp(0.0, 1.0)).powf(1.45)
+        } else {
+            0.0
+        };
+        let mut su = su_start;
         for px in cx0..cx1 {
-            let mut su = ((px as f32 + 0.5) - (cx - dest_w * 0.5)) * inv_w - 0.5;
-            if flip_x {
-                su = (cell_w as f32 - 1.0) - su;
-            }
-            let lx0 = (su.floor() as i32).clamp(0, cell_w as i32 - 1) as usize;
+            let lx0_i = fast_floor(su);
+            let fx_q = ((su - lx0_i as f32).clamp(0.0, 1.0) * 256.0) as u32;
+            let lx0 = lx0_i.clamp(0, max_lx) as usize;
             let lx1 = (lx0 + 1).min(cell_w - 1);
-            let fx = (su - su.floor()).clamp(0.0, 1.0);
+            su += su_step;
 
-            let p00 = (iy0 * sw + cell_x + lx0) * 4;
-            let p10 = (iy0 * sw + cell_x + lx1) * 4;
-            let p01 = (iy1 * sw + cell_x + lx0) * 4;
-            let p11 = (iy1 * sw + cell_x + lx1) * 4;
-            let bilerp = |ch: usize| {
-                let top = f32::from(s[p00 + ch]) + (f32::from(s[p10 + ch]) - f32::from(s[p00 + ch])) * fx;
-                let bot = f32::from(s[p01 + ch]) + (f32::from(s[p11 + ch]) - f32::from(s[p01 + ch])) * fx;
-                top + (bot - top) * fy
-            };
-            let a = bilerp(3);
-            if a < 2.0 {
+            let p00 = (row0 + lx0) * 4;
+            let p10 = (row0 + lx1) * 4;
+            let p01 = (row1 + lx0) * 4;
+            let p11 = (row1 + lx1) * 4;
+
+            // Quick reject transparent pixels before interpolating RGB
+            let a00 = s[p00 + 3];
+            let a10 = s[p10 + 3];
+            let a01 = s[p01 + 3];
+            let a11 = s[p11 + 3];
+            if (a00 | a10 | a01 | a11) < 2 {
                 continue;
             }
-            let mut r = bilerp(0) * tint[0];
-            let mut g = bilerp(1) * tint[1];
-            let mut b = bilerp(2) * tint[2];
-            if snow > 0.0 {
-                let upper = (1.0 - (sv / sh as f32).clamp(0.0, 1.0)).powf(1.45);
-                let luma = (r * 0.3 + g * 0.59 + b * 0.11) / 255.0;
-                let frost = (snow * upper * (0.35 + 0.65 * luma)).clamp(0.0, 0.74);
-                r += (228.0 - r) * frost;
-                g += (236.0 - g) * frost;
-                b += (235.0 - b) * frost;
+            let ifx_q = 256 - fx_q;
+            let w00 = ifx_q * ify_q;
+            let w10 = fx_q * ify_q;
+            let w01 = ifx_q * fy_q;
+            let w11 = fx_q * fy_q;
+
+            let a_acc = u32::from(a00) * w00
+                + u32::from(a10) * w10
+                + u32::from(a01) * w01
+                + u32::from(a11) * w11;
+            let sa = ((a_acc + 32768) >> 16).min(255) as u8;
+            if sa < 2 {
+                continue;
             }
-            let sa = a.round().clamp(0.0, 255.0) as u8;
-            let af = f32::from(sa) * (1.0 / 255.0);
-            let sr = (r.clamp(0.0, 255.0) * af).floor().min(f32::from(sa)) as u8;
-            let sg = (g.clamp(0.0, 255.0) * af).floor().min(f32::from(sa)) as u8;
-            let sb = (b.clamp(0.0, 255.0) * af).floor().min(f32::from(sa)) as u8;
+
+            let r_raw = (u32::from(s[p00]) * w00
+                + u32::from(s[p10]) * w10
+                + u32::from(s[p01]) * w01
+                + u32::from(s[p11]) * w11)
+                >> 16;
+            let g_raw = (u32::from(s[p00 + 1]) * w00
+                + u32::from(s[p10 + 1]) * w10
+                + u32::from(s[p01 + 1]) * w01
+                + u32::from(s[p11 + 1]) * w11)
+                >> 16;
+            let b_raw = (u32::from(s[p00 + 2]) * w00
+                + u32::from(s[p10 + 2]) * w10
+                + u32::from(s[p01 + 2]) * w01
+                + u32::from(s[p11 + 2]) * w11)
+                >> 16;
+
+            let mut r = ((r_raw * tint_r) >> 8).min(255);
+            let mut g = ((g_raw * tint_g) >> 8).min(255);
+            let mut b = ((b_raw * tint_b) >> 8).min(255);
+
+            if snow_upper > 0.0 {
+                let luma = (r * 77 + g * 150 + b * 29) as f32 * (1.0 / 65280.0);
+                let frost = ((snow_upper * (0.35 + 0.65 * luma)).clamp(0.0, 0.74) * 256.0) as u32;
+                let ifrost = 256 - frost;
+                r = (r * ifrost + 228 * frost) >> 8;
+                g = (g * ifrost + 236 * frost) >> 8;
+                b = (b * ifrost + 235 * frost) >> 8;
+            }
+
             let di = (row_dst + px as usize) * 4;
             if sa == 255 {
-                data[di..di + 4].copy_from_slice(&[sr, sg, sb, 255]);
+                data[di] = r as u8;
+                data[di + 1] = g as u8;
+                data[di + 2] = b as u8;
+                data[di + 3] = 255;
             } else {
-                let inv = 255 - u16::from(sa);
-                let na = sa.saturating_add(((u16::from(data[di + 3]) * inv + 127) / 255) as u8);
-                data[di] = sr.saturating_add(((u16::from(data[di]) * inv + 127) / 255) as u8).min(na);
-                data[di + 1] = sg.saturating_add(((u16::from(data[di + 1]) * inv + 127) / 255) as u8).min(na);
-                data[di + 2] = sb.saturating_add(((u16::from(data[di + 2]) * inv + 127) / 255) as u8).min(na);
-                data[di + 3] = na;
+                let sa_u = u32::from(sa);
+                let inv = 255 - sa_u;
+                let sr = ((r * sa_u) / 255).min(sa_u);
+                let sg = ((g * sa_u) / 255).min(sa_u);
+                let sb = ((b * sa_u) / 255).min(sa_u);
+                let na = (sa_u + ((u32::from(data[di + 3]) * inv + 127) / 255)).min(255);
+                data[di] = (sr + ((u32::from(data[di]) * inv + 127) / 255)).min(na) as u8;
+                data[di + 1] = (sg + ((u32::from(data[di + 1]) * inv + 127) / 255)).min(na) as u8;
+                data[di + 2] = (sb + ((u32::from(data[di + 2]) * inv + 127) / 255)).min(na) as u8;
+                data[di + 3] = na as u8;
             }
         }
     }

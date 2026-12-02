@@ -124,9 +124,12 @@ impl MapScreen {
         let native = ctx.assets.has_native_art();
         let map = &ctx.game.kingdom.campaign.map;
         let site_states = if native {
-            self.industry_sites.iter().fold(0u64, |h, site| {
-                let state = map.terrain.get(site.tile).copied().unwrap_or(0);
-                h.wrapping_mul(0x100_0001).wrapping_add(u64::from(state))
+            map.flags.iter().zip(&map.terrain).enumerate().fold(0u64, |h, (i, (&f, &t))| {
+                if f & (l2_kingdom::map::flags::SETTLEMENT | l2_kingdom::map::flags::PLOT) != 0 {
+                    h.wrapping_mul(0x100_0001).wrapping_add((i as u64) << 8 | u64::from(t))
+                } else {
+                    h
+                }
             })
         } else {
             0
@@ -152,10 +155,6 @@ impl MapScreen {
         let Some(slot) = ctx.assets.slot(ctx.game.map_slot) else {
             return;
         };
-        let mut lattice = Lattice::build(&slot);
-        let mut overrides = Self::tile_graphics(ctx);
-        Self::add_coast(ctx, &mut lattice, &slot, &mut overrides);
-        self.add_industry_graphics(&mut overrides);
         self.base.clear(ctx.assets.ink.background);
         self.tags.clear();
         let hidden = |x: usize, y: usize| {
@@ -164,12 +163,15 @@ impl MapScreen {
         let fog: campaign::Fog =
             if ctx.game.kingdom.options.exploration { Some(&hidden) } else { None };
         if native {
-            campaign::fill_tags(&slot, &lattice, self.view, &self.zoom, &mut self.tags);
             scape::draw(
-                &mut self.scape, &mut self.base, scenery, &self.zoom, &slot, &lattice, map,
-                &overrides, fog,
+                &mut self.scape, &mut self.base, &mut self.tags, scenery, &self.zoom, &slot, map,
+                fog,
             );
         } else {
+            let mut lattice = Lattice::build(&slot);
+            let mut overrides = Self::tile_graphics(ctx);
+            Self::add_coast(ctx, &mut lattice, &slot, &mut overrides);
+            self.add_industry_graphics(&mut overrides);
             l2_net::trace_do!(l2_net::trace_draw::capture(););
             campaign::draw(
                 &mut self.base,

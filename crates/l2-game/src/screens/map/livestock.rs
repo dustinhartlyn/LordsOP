@@ -1,6 +1,12 @@
 //! Painted isometric grazing cattle and sheep herds inside active campaign
 //! pastures (`prop-camp-livestock.qoi` cells 0..4), with gentle grazing motion
 //! and grounded contact shadows.
+//!
+//! Each distinct `(cell, size, flip)` herd sprite (with its soft contact shadow
+//! baked in) is lazily rasterized once into a thread-local cache so scrolling
+//! blits every visible pasture with zero heap allocations and zero resampling.
+
+use std::cell::RefCell;
 
 use l2_view::campaign::{self, Viewport, Zoom};
 use l2_view::detail::SCALE;
@@ -8,6 +14,16 @@ use l2_view::{Canvas, Clip};
 use tiny_skia::{Color, FillRule, GradientStop, Paint, PathBuilder, Pixmap, Point, RadialGradient, SpreadMode, Transform};
 
 use crate::original::art_pack;
+
+const SPRITE_W: usize = 28;
+const SPRITE_H: usize = 26;
+const FOOT_OFFSET_Y: i32 = (SPRITE_H as i32) - 3;
+
+type HerdKey = (usize, u8, bool);
+
+thread_local! {
+    static HERD_CACHE: RefCell<Vec<(HerdKey, Pixmap)>> = const { RefCell::new(Vec::new()) };
+}
 
 pub(super) fn visible<'a>(
     screen: &'a super::MapScreen,
@@ -43,53 +59,72 @@ pub(super) fn draw(
     let dense = matches!(terrain, 0x12 | 0x16);
     let seed = (tile.0 as u32).wrapping_mul(0x9e37_79b1) ^ (tile.1 as u32).wrapping_mul(0x85eb_ca6b);
 
-    const BOX_W: usize = 60;
-    const BOX_H: usize = 36;
-    let pw = (BOX_W * SCALE) as u32;
-    let ph = (BOX_H * SCALE) as u32;
-    let Some(mut pix) = Pixmap::new(pw, ph) else { return };
-    let s = SCALE as f32;
-    let img = art_pack::prop_camp_livestock();
-
     // Place 1 or 2 gentle grazing livestock groups inside the fenced pasture diamond
-    let groups: &[(f32, f32, usize, f32, bool)] = if dense {
+    let groups: &[(f32, f32, usize, u8, bool)] = if dense {
         match seed % 3 {
-            0 => &[(-9.0, 2.0, 0, 20.0, false), (10.0, 5.0, 2, 18.0, true)],
-            1 => &[(-8.0, 4.0, 2, 19.0, false), (9.0, 2.0, 3, 19.0, false)],
-            _ => &[(-9.0, 3.0, 3, 19.0, true), (9.0, 4.0, 0, 19.0, false)],
+            0 => &[(-9.0, 2.0, 0, 20, false), (10.0, 5.0, 2, 18, true)],
+            1 => &[(-8.0, 4.0, 2, 19, false), (9.0, 2.0, 3, 19, false)],
+            _ => &[(-9.0, 3.0, 3, 19, true), (9.0, 4.0, 0, 19, false)],
         }
     } else {
         match seed % 4 {
-            0 => &[(0.0, 3.0, 0, 20.0, false)],
-            1 => &[(1.0, 3.0, 2, 19.0, true)],
-            2 => &[(-1.0, 3.0, 3, 19.0, false)],
-            _ => &[(0.0, 3.0, 1, 16.0, (seed & 8) != 0)],
+            0 => &[(0.0, 3.0, 0, 20, false)],
+            1 => &[(1.0, 3.0, 2, 19, true)],
+            2 => &[(-1.0, 3.0, 3, 19, false)],
+            _ => &[(0.0, 3.0, 1, 16, (seed & 8) != 0)],
         }
     };
 
-    for (gi, &(dx, dy, cell, sz_log, flip)) in groups.iter().enumerate() {
-        // Very slow, calm pasture wander (never jittery!)
-        let phase = (tick as f32 * 0.04 + (seed as f32 * 0.001) + gi as f32 * 2.1).sin();
-        let px = (BOX_W as f32 * 0.5 + dx + phase * 1.4) * s;
-        let py = (BOX_H as f32 * 0.5 + dy + 6.0) * s;
-        let sz = sz_log * s;
-        draw_shadow(&mut pix, px + 1.5 * s, py - 2.0 * s, sz * 0.38, sz * 0.14);
-        art_pack::stamp_atlas_cell(
-            &mut pix,
-            img,
-            cell * 256,
-            256,
-            px,
-            py,
-            sz,
-            sz,
-            [1.0, 1.0, 0.96],
-            0.0,
-            flip,
-        );
-    }
+    let pw = SPRITE_W * SCALE;
+    HERD_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        for (gi, &(dx, dy, cell, sz_log, flip)) in groups.iter().enumerate() {
+            let key: HerdKey = (cell, sz_log, flip);
+            let idx = if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
+                pos
+            } else {
+                cache.push((key, render_herd(cell, f32::from(sz_log), flip)));
+                cache.len() - 1
+            };
+            // Very slow, calm pasture wander (never jittery!)
+            let phase = (tick as f32 * 0.04 + (seed as f32 * 0.001) + gi as f32 * 2.1).sin();
+            let fx = cx + (dx + phase * 1.4).round() as i32;
+            let fy = cy + (dy + 6.0).round() as i32;
+            canvas.blit_detail(
+                cache[idx].1.data(),
+                pw,
+                fx - (SPRITE_W as i32) / 2,
+                fy - FOOT_OFFSET_Y,
+                clip,
+            );
+        }
+    });
+}
 
-    canvas.blit_detail(pix.data(), pw as usize, cx - (BOX_W as i32) / 2, cy - (BOX_H as i32) / 2, clip);
+fn render_herd(cell: usize, sz_log: f32, flip: bool) -> Pixmap {
+    let pw = (SPRITE_W * SCALE) as u32;
+    let ph = (SPRITE_H * SCALE) as u32;
+    let mut pix = Pixmap::new(pw, ph).unwrap();
+    let s = SCALE as f32;
+    let img = art_pack::prop_camp_livestock();
+    let px = (SPRITE_W as f32 * 0.5) * s;
+    let py = (FOOT_OFFSET_Y as f32) * s;
+    let sz = sz_log * s;
+    draw_shadow(&mut pix, px + 1.5 * s, py - 2.0 * s, sz * 0.38, sz * 0.14);
+    art_pack::stamp_atlas_cell(
+        &mut pix,
+        img,
+        cell * 256,
+        256,
+        px,
+        py,
+        sz,
+        sz,
+        [1.0, 1.0, 0.96],
+        0.0,
+        flip,
+    );
+    pix
 }
 
 fn draw_shadow(pix: &mut Pixmap, cx: f32, cy: f32, rx: f32, ry: f32) {

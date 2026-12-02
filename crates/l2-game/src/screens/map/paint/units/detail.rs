@@ -1,6 +1,12 @@
 //! Campaign map unit miniatures: articulated painted marching armies, painted
 //! horse-drawn medieval merchant wagons, and tall wooden flagpoles with live
 //! 6-faction heraldic waving pennants (`prop-camp-livestock.qoi`).
+//!
+//! All static/cyclic 3x unit sprites (`flag` = 6 factions x 8 phases, `cart` /
+//! `cart_mini` = 2 orientations) are lazily rasterized once and cached in
+//! thread-local storage for instant per-frame blitting during map scrolling.
+
+use std::cell::RefCell;
 
 use l2_view::detail::SCALE;
 use l2_view::{Canvas, Clip};
@@ -8,44 +14,70 @@ use tiny_skia::{Color, FillRule, GradientStop, Paint, PathBuilder, Pixmap, Point
 
 use crate::original::art_pack;
 
+const FLAG_W: usize = 38;
+const FLAG_H: usize = 48;
+const CART_W: usize = 52;
+const CART_H: usize = 44;
+const CART_MINI_W: usize = 22;
+const CART_MINI_H: usize = 18;
+
+thread_local! {
+    static FLAG_CACHE: RefCell<[Option<Pixmap>; 48]> = const { RefCell::new([const { None }; 48]) };
+    static CART_CACHE: RefCell<[Option<Pixmap>; 2]> = const { RefCell::new([const { None }; 2]) };
+    static CART_MINI_CACHE: RefCell<[Option<Pixmap>; 2]> = const { RefCell::new([const { None }; 2]) };
+}
+
 /// Tall medieval wooden flagpole with waving swallow-tail pennant recolored to
 /// the exact realm faction color (Crimson, Gold, Iron Slate, Purple, Blue, Ivory).
 pub(super) fn flag(canvas: &mut Canvas, (cx, cy): (i32, i32), frame: usize, clip: Clip) -> bool {
     if !canvas.has_detail() {
         return false;
     }
-    // `campaign::flag_frame` maps shield 1..=5 -> frames 0..40 (8 phases each);
-    // peasant mobs pass phase 0..8 -> treat index >= 40 or mob as ivory/peasant.
     let faction = (frame / 8) % 6;
-    let phase = (frame % 8) as f32;
+    let phase_idx = frame % 8;
+    let slot = faction * 8 + phase_idx;
+    let pw = FLAG_W * SCALE;
+
+    FLAG_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let pix = cache[slot].get_or_insert_with(|| render_flag(faction, phase_idx as f32));
+        canvas.blit_detail(pix.data(), pw, cx - 12, cy - 18, clip);
+    });
+    true
+}
+
+fn render_flag(faction: usize, phase: f32) -> Pixmap {
     const LIVERY: [[f32; 3]; 6] = [
-        [206.0, 42.0, 36.0],  // 0: Crimson
-        [226.0, 174.0, 42.0], // 1: Royal Gold
+        [206.0, 42.0, 36.0],   // 0: Crimson
+        [226.0, 174.0, 42.0],  // 1: Royal Gold
         [124.0, 138.0, 150.0], // 2: Iron Slate
-        [156.0, 68.0, 174.0], // 3: Royal Purple
-        [44.0, 108.0, 212.0], // 4: Cobalt Blue
+        [156.0, 68.0, 174.0],  // 3: Royal Purple
+        [44.0, 108.0, 212.0],  // 4: Cobalt Blue
         [232.0, 224.0, 202.0], // 5: Peasant Ivory
     ];
     let liv = LIVERY[faction];
-
-    const W: usize = 38;
-    const H: usize = 48;
-    let pw = W * SCALE;
-    let ph = H * SCALE;
-    let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return false };
+    let pw = FLAG_W * SCALE;
+    let ph = FLAG_H * SCALE;
+    let mut pix = Pixmap::new(pw as u32, ph as u32).unwrap();
     let s = SCALE as f32;
     let img = art_pack::prop_camp_livestock();
     let cell_x = 6 * 256; // Flagpole cell
     let cell_w = 256usize;
     let sh = img.height;
 
-    // Grounded contact shadow under the wooden pole
-    draw_shadow(&mut pix, (W as f32 * 0.42 + 2.0) * s, (H as f32 - 3.0) * s, 6.0 * s, 2.4 * s, 110);
+    draw_shadow(
+        &mut pix,
+        (FLAG_W as f32 * 0.42 + 2.0) * s,
+        (FLAG_H as f32 - 3.0) * s,
+        6.0 * s,
+        2.4 * s,
+        110,
+    );
 
     let dest_w = 34.0 * s;
     let dest_h = 42.0 * s;
-    let ox = (W as f32 * 0.5) * s - dest_w * 0.5;
-    let oy = (H as f32 - 2.0) * s - dest_h;
+    let ox = (FLAG_W as f32 * 0.5) * s - dest_w * 0.5;
+    let oy = (FLAG_H as f32 - 2.0) * s - dest_h;
     let inv_w = cell_w as f32 / dest_w;
     let inv_h = sh as f32 / dest_h;
     let wave_ang = phase * (std::f32::consts::TAU / 8.0);
@@ -64,7 +96,6 @@ pub(super) fn flag(canvas: &mut Canvas, (cx, cy): (i32, i32), frame: usize, clip
             if su < 0.0 || su >= cell_w as f32 {
                 continue;
             }
-            // Subtle organic wind ripple strictly on the flying pennant cloth (right of the pole!)
             let cloth_dist = ((su - 118.0) / 110.0).clamp(0.0, 1.0);
             let ripple = if base_sv < 115.0 && cloth_dist > 0.02 {
                 (cloth_dist * 5.2 - wave_ang).sin() * cloth_dist * 7.5
@@ -94,7 +125,6 @@ pub(super) fn flag(canvas: &mut Canvas, (cx, cy): (i32, i32), frame: usize, clip
             let mut r = bilerp(0);
             let mut g = bilerp(1);
             let mut b = bilerp(2);
-            // Recolor crimson cloth pixels cleanly to the faction's livery while preserving fold shading!
             if faction != 0 && cloth_dist > 0.0 && r > g + 28.0 && r > b + 28.0 && g < 135.0 {
                 let shade = (r / 172.0).clamp(0.32, 1.25);
                 r = (liv[0] * shade).clamp(0.0, 255.0);
@@ -119,9 +149,7 @@ pub(super) fn flag(canvas: &mut Canvas, (cx, cy): (i32, i32), frame: usize, clip
             }
         }
     }
-
-    canvas.blit_detail(pix.data(), pw, cx - 12, cy - 18, clip);
-    true
+    pix
 }
 
 /// Painted horse-drawn covered medieval merchant wagon (`prop-camp-livestock.qoi` cell 4).
@@ -129,29 +157,34 @@ pub(super) fn cart(canvas: &mut Canvas, (cx, cy): (i32, i32), left: bool, clip: 
     if !canvas.has_detail() {
         return;
     }
-    const W: usize = 52;
-    const H: usize = 44;
-    let pw = W * SCALE;
-    let ph = H * SCALE;
-    let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
-    let s = SCALE as f32;
-    let img = art_pack::prop_camp_livestock();
-    let sz = 40.0 * s;
-    draw_shadow(&mut pix, (W as f32 * 0.5 + 2.5) * s, (H as f32 - 5.0) * s, 16.0 * s, 6.5 * s, 118);
-    art_pack::stamp_atlas_cell(
-        &mut pix,
-        img,
-        4 * 256,
-        256,
-        (W as f32 * 0.5) * s,
-        (H as f32 - 2.0) * s,
-        sz,
-        sz,
-        [1.02, 1.0, 0.96],
-        0.0,
-        left,
-    );
-    canvas.blit_detail(pix.data(), pw, cx - (W as i32) / 2, cy - (H as i32) + 8, clip);
+    let pw = CART_W * SCALE;
+    let slot = usize::from(left);
+    CART_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let pix = cache[slot].get_or_insert_with(|| {
+            let ph = CART_H * SCALE;
+            let mut pix = Pixmap::new(pw as u32, ph as u32).unwrap();
+            let s = SCALE as f32;
+            let img = art_pack::prop_camp_livestock();
+            let sz = 40.0 * s;
+            draw_shadow(&mut pix, (CART_W as f32 * 0.5 + 2.5) * s, (CART_H as f32 - 5.0) * s, 16.0 * s, 6.5 * s, 118);
+            art_pack::stamp_atlas_cell(
+                &mut pix,
+                img,
+                4 * 256,
+                256,
+                (CART_W as f32 * 0.5) * s,
+                (CART_H as f32 - 2.0) * s,
+                sz,
+                sz,
+                [1.02, 1.0, 0.96],
+                0.0,
+                left,
+            );
+            pix
+        });
+        canvas.blit_detail(pix.data(), pw, cx - (CART_W as i32) / 2, cy - (CART_H as i32) + 8, clip);
+    });
 }
 
 /// Miniature painted merchant wagon for far-zoom strategic view (zero boxy UI badges!).
@@ -159,29 +192,34 @@ pub(super) fn cart_mini(canvas: &mut Canvas, (cx, cy): (i32, i32), left: bool, c
     if !canvas.has_detail() {
         return;
     }
-    const W: usize = 22;
-    const H: usize = 18;
-    let pw = W * SCALE;
-    let ph = H * SCALE;
-    let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
-    let s = SCALE as f32;
-    let img = art_pack::prop_camp_livestock();
-    let sz = 17.0 * s;
-    draw_shadow(&mut pix, (W as f32 * 0.5 + 1.0) * s, (H as f32 - 2.0) * s, 6.5 * s, 2.5 * s, 105);
-    art_pack::stamp_atlas_cell(
-        &mut pix,
-        img,
-        4 * 256,
-        256,
-        (W as f32 * 0.5) * s,
-        (H as f32 - 1.0) * s,
-        sz,
-        sz,
-        [1.04, 1.02, 0.98],
-        0.0,
-        left,
-    );
-    canvas.blit_detail(pix.data(), pw, cx - (W as i32) / 2, cy - (H as i32) + 4, clip);
+    let pw = CART_MINI_W * SCALE;
+    let slot = usize::from(left);
+    CART_MINI_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let pix = cache[slot].get_or_insert_with(|| {
+            let ph = CART_MINI_H * SCALE;
+            let mut pix = Pixmap::new(pw as u32, ph as u32).unwrap();
+            let s = SCALE as f32;
+            let img = art_pack::prop_camp_livestock();
+            let sz = 17.0 * s;
+            draw_shadow(&mut pix, (CART_MINI_W as f32 * 0.5 + 1.0) * s, (CART_MINI_H as f32 - 2.0) * s, 6.5 * s, 2.5 * s, 105);
+            art_pack::stamp_atlas_cell(
+                &mut pix,
+                img,
+                4 * 256,
+                256,
+                (CART_MINI_W as f32 * 0.5) * s,
+                (CART_MINI_H as f32 - 1.0) * s,
+                sz,
+                sz,
+                [1.04, 1.02, 0.98],
+                0.0,
+                left,
+            );
+            pix
+        });
+        canvas.blit_detail(pix.data(), pw, cx - (CART_MINI_W as i32) / 2, cy - (CART_MINI_H as i32) + 4, clip);
+    });
 }
 
 /// High-res AoE2 marching army / peasant mob miniature on the campaign map.

@@ -15,15 +15,26 @@
 //!   oak forests, sculpted limestone mountains, multi-building medieval towns,
 //!   all 5 castle tiers, stone quarries, iron mines, lumber sawmills, smithies,
 //!   and ruined dwellings) with soft directional SE ground shadows.
+//!
+//! Scrolling performance:
+//! - Caches the rendered 3x viewport `Pixmap` and shifts it in-place on pan,
+//!   rendering only the 1 (cardinal) or 2 (diagonal) newly uncovered strips.
+//! - Evaluates low-frequency continuous terrain fields (`warp`, `land/wood/mtn/pad`,
+//!   `dapple`, `slope`, `fog`) on the 1x logical grid (9x fewer evaluations,
+//!   100% scroll-invariant since every scroll step is an exact multiple of `SCALE`),
+//!   while shading textures, surf foam, roads, stone walls, furrows, borders,
+//!   and sprites at full 3x native physical resolution.
+
+use std::sync::LazyLock;
 
 use l2_formats::maps::MapSlot;
 use l2_kingdom::industry::{self, MapToggle};
 use l2_kingdom::map::{self, flags, terrain, CampaignMap, SiteState, MAP_DIM, MAP_TILES};
 use l2_kingdom::tables::Commodity;
-use l2_view::campaign::{self, Fog, Lattice, Overrides, Viewport, Zoom};
+use l2_view::campaign::{self, Fog, Lattice, Viewport, Zoom};
 use l2_view::detail::SCALE;
-use l2_view::Canvas;
-use tiny_skia::{Color, FillRule, GradientStop, Paint, PathBuilder, Pixmap, Point, RadialGradient, SpreadMode, Transform};
+use l2_view::{Canvas, Tags};
+use tiny_skia::Pixmap;
 
 use crate::original::art_pack::{self, RawImage};
 
@@ -50,21 +61,41 @@ struct FieldKey {
     fog: u64,
 }
 
+const SPEC_ROAD: u8 = 1;
+const SPEC_FARM: u8 = 2;
+const SPEC_BORDER: u8 = 4;
+
 struct WorldFields {
     key: FieldKey,
-    land: [f32; MAP_TILES],
-    elev: [f32; MAP_TILES],
-    wood: [f32; MAP_TILES],
-    mtn: [f32; MAP_TILES],
-    pad: [f32; MAP_TILES],
+    /// Interleaved `[land, wood, mtn, pad]` per tile for single-lookup 4-channel bilerp.
+    fields4: [[f32; 4]; MAP_TILES],
+    /// Precomputed NW directional hillslope shading per tile.
+    slope: [f32; MAP_TILES],
     fog_g: [f32; MAP_TILES],
     farm_kind: [u8; MAP_TILES], // 0=none, 1=fallow/plowed, 2=wheat, 3=pasture
     farm_stage: [u8; MAP_TILES],
+    /// Per-tile bitmask (`SPEC_ROAD | SPEC_FARM | SPEC_BORDER`) for O(1) fast-path skip.
+    tile_special: [u8; MAP_TILES],
     road_segs: Vec<(f32, f32, f32, f32)>,
+    /// Flat CSR spatial index of road segments per tile for zero-allocation O(1) lookup.
+    road_offsets: [u32; MAP_TILES + 1],
+    road_indices: Vec<u16>,
+}
+
+struct CachedFrame {
+    pix: Pixmap,
+    pw: usize,
+    ph: usize,
+    zoom: u8,
+    season: u8,
+    view: Viewport,
 }
 
 pub(super) struct Cache {
+    slot: usize,
+    lattice: Lattice,
     fields: WorldFields,
+    frame: Option<CachedFrame>,
 }
 
 #[derive(Clone, Copy)]
@@ -95,7 +126,72 @@ struct Prop {
     shadow_alpha: u8,
 }
 
-#[inline]
+/// Low-frequency smooth fields sampled once per logical pixel vertex (`1x` grid).
+#[derive(Clone, Copy, Default)]
+struct SmoothSample {
+    land: f32,
+    wood: f32,
+    mtn: f32,
+    pad: f32,
+    dapple: f32,
+    slope: f32,
+    fog: f32,
+}
+
+/// Inline SSE2-friendly floor (avoids non-inlined `libm::floorf` calls on baseline x86-64).
+#[inline(always)]
+fn fast_floor(x: f32) -> i32 {
+    let i = x as i32;
+    i - i32::from(x < i as f32)
+}
+
+#[inline(always)]
+fn fast_round(x: f32) -> i32 {
+    fast_floor(x + 0.5)
+}
+
+const NOISE_DIM: usize = 128;
+const NOISE_MASK: usize = NOISE_DIM - 1;
+
+static NOISE_LUT: LazyLock<[f32; NOISE_DIM * NOISE_DIM]> = LazyLock::new(|| {
+    let mut lut = [0.0f32; NOISE_DIM * NOISE_DIM];
+    for y in 0..NOISE_DIM {
+        for x in 0..NOISE_DIM {
+            lut[y * NOISE_DIM + x] = hash_f(x as i32, y as i32, 0x7a3d);
+        }
+    }
+    lut
+});
+
+static FBM_LUT: LazyLock<[f32; NOISE_DIM * NOISE_DIM]> = LazyLock::new(|| {
+    let base = &*NOISE_LUT;
+    let mut lut = [0.0f32; NOISE_DIM * NOISE_DIM];
+    for y in 0..NOISE_DIM {
+        for x in 0..NOISE_DIM {
+            let fx = x as f32 * 0.5;
+            let fy = y as f32 * 0.5;
+            let o1 = smooth_noise_raw(base, fx, fy, 0, 0);
+            let o2 = smooth_noise_raw(base, fx * 2.0, fy * 2.0, 47, 83);
+            lut[y * NOISE_DIM + x] = o1 * 0.67 + o2 * 0.33;
+        }
+    }
+    lut
+});
+
+static WARP_LUT: LazyLock<[[f32; 2]; NOISE_DIM * NOISE_DIM]> = LazyLock::new(|| {
+    let fbm = &*FBM_LUT;
+    let mut lut = [[0.0f32; 2]; NOISE_DIM * NOISE_DIM];
+    for y in 0..NOISE_DIM {
+        for x in 0..NOISE_DIM {
+            let i0 = ((y + 17) & NOISE_MASK) * NOISE_DIM + ((x + 29) & NOISE_MASK);
+            let i1 = ((y + 61) & NOISE_MASK) * NOISE_DIM + ((x + 103) & NOISE_MASK);
+            lut[y * NOISE_DIM + x] = [(fbm[i0] - 0.5) * 0.28, (fbm[i1] - 0.5) * 0.28];
+        }
+    }
+    lut
+});
+
+#[inline(always)]
 fn hash2(x: i32, y: i32, seed: u32) -> u32 {
     let mut n = (x as u32).wrapping_mul(0x9e37_79b1)
         ^ (y as u32).wrapping_mul(0x85eb_ca6b)
@@ -105,39 +201,94 @@ fn hash2(x: i32, y: i32, seed: u32) -> u32 {
     n ^ (n >> 16)
 }
 
-#[inline]
+#[inline(always)]
 fn hash_f(x: i32, y: i32, seed: u32) -> f32 {
     (hash2(x, y, seed) & 0xFFFF) as f32 * (1.0 / 65535.0)
 }
 
-#[inline]
-fn smooth_noise(x: f32, y: f32, seed: u32) -> f32 {
-    let ix = x.floor() as i32;
-    let iy = y.floor() as i32;
+#[inline(always)]
+fn smooth_noise_raw(lut: &[f32; NOISE_DIM * NOISE_DIM], x: f32, y: f32, ox: usize, oy: usize) -> f32 {
+    let ix = fast_floor(x);
+    let iy = fast_floor(y);
     let fx = x - ix as f32;
     let fy = y - iy as f32;
     let ux = fx * fx * (3.0 - 2.0 * fx);
     let uy = fy * fy * (3.0 - 2.0 * fy);
-    let a = hash_f(ix, iy, seed);
-    let b = hash_f(ix + 1, iy, seed);
-    let c = hash_f(ix, iy + 1, seed);
-    let d = hash_f(ix + 1, iy + 1, seed);
+    let x0 = (ix as usize).wrapping_add(ox) & NOISE_MASK;
+    let y0 = (iy as usize).wrapping_add(oy) & NOISE_MASK;
+    let x1 = (x0 + 1) & NOISE_MASK;
+    let y1 = (y0 + 1) & NOISE_MASK;
+    let r0 = y0 * NOISE_DIM;
+    let r1 = y1 * NOISE_DIM;
+    let a = lut[r0 + x0];
+    let b = lut[r0 + x1];
+    let c = lut[r1 + x0];
+    let d = lut[r1 + x1];
     (a + (b - a) * ux) * (1.0 - uy) + (c + (d - c) * ux) * uy
 }
 
-#[inline]
-fn fbm2(x: f32, y: f32, seed: u32) -> f32 {
-    smooth_noise(x, y, seed) * 0.67 + smooth_noise(x * 2.13 + 11.7, y * 2.13 - 5.3, seed ^ 0x55a1) * 0.33
+#[inline(always)]
+fn sample_fbm(lut: &[f32; NOISE_DIM * NOISE_DIM], x: f32, y: f32, ox: usize, oy: usize) -> f32 {
+    let sx = x * 2.0;
+    let sy = y * 2.0;
+    let ix = fast_floor(sx);
+    let iy = fast_floor(sy);
+    let fx = sx - ix as f32;
+    let fy = sy - iy as f32;
+    let x0 = (ix as usize).wrapping_add(ox) & NOISE_MASK;
+    let y0 = (iy as usize).wrapping_add(oy) & NOISE_MASK;
+    let x1 = (x0 + 1) & NOISE_MASK;
+    let y1 = (y0 + 1) & NOISE_MASK;
+    let r0 = y0 * NOISE_DIM;
+    let r1 = y1 * NOISE_DIM;
+    let a = lut[r0 + x0];
+    let b = lut[r0 + x1];
+    let c = lut[r1 + x0];
+    let d = lut[r1 + x1];
+    (a + (b - a) * fx) * (1.0 - fy) + (c + (d - c) * fx) * fy
 }
 
-#[inline]
+#[inline(always)]
+fn sample_warp(lut: &[[f32; 2]; NOISE_DIM * NOISE_DIM], x: f32, y: f32) -> [f32; 2] {
+    let sx = x * 2.0;
+    let sy = y * 2.0;
+    let ix = fast_floor(sx);
+    let iy = fast_floor(sy);
+    let fx = sx - ix as f32;
+    let fy = sy - iy as f32;
+    let x0 = (ix as usize) & NOISE_MASK;
+    let y0 = (iy as usize) & NOISE_MASK;
+    let x1 = (x0 + 1) & NOISE_MASK;
+    let y1 = (y0 + 1) & NOISE_MASK;
+    let r0 = y0 * NOISE_DIM;
+    let r1 = y1 * NOISE_DIM;
+    let a = lut[r0 + x0];
+    let b = lut[r0 + x1];
+    let c = lut[r1 + x0];
+    let d = lut[r1 + x1];
+    let wy0 = 1.0 - fy;
+    [
+        (a[0] + (b[0] - a[0]) * fx) * wy0 + (c[0] + (d[0] - c[0]) * fx) * fy,
+        (a[1] + (b[1] - a[1]) * fx) * wy0 + (c[1] + (d[1] - c[1]) * fx) * fy,
+    ]
+}
+
+#[inline(always)]
 fn bilerp_grid(grid: &[f32; MAP_TILES], fx: f32, fy: f32) -> f32 {
-    let x0 = fx.floor() as i32;
-    let y0 = fy.floor() as i32;
+    let x0 = fast_floor(fx);
+    let y0 = fast_floor(fy);
     let u = fx - x0 as f32;
     let v = fy - y0 as f32;
+    if (x0 as u32) < (MAP_DIM as u32 - 1) && (y0 as u32) < (MAP_DIM as u32 - 1) {
+        let i00 = y0 as usize * MAP_DIM + x0 as usize;
+        let a = grid[i00];
+        let b = grid[i00 + 1];
+        let c = grid[i00 + MAP_DIM];
+        let d = grid[i00 + MAP_DIM + 1];
+        return (a + (b - a) * u) * (1.0 - v) + (c + (d - c) * u) * v;
+    }
     let at = |x: i32, y: i32| -> f32 {
-        if (0..MAP_DIM as i32).contains(&x) && (0..MAP_DIM as i32).contains(&y) {
+        if (x as u32) < MAP_DIM as u32 && (y as u32) < MAP_DIM as u32 {
             grid[y as usize * MAP_DIM + x as usize]
         } else {
             0.0
@@ -148,6 +299,50 @@ fn bilerp_grid(grid: &[f32; MAP_TILES], fx: f32, fy: f32) -> f32 {
     let c = at(x0, y0 + 1);
     let d = at(x0 + 1, y0 + 1);
     (a + (b - a) * u) * (1.0 - v) + (c + (d - c) * u) * v
+}
+
+#[inline(always)]
+fn bilerp_fields4(grid: &[[f32; 4]; MAP_TILES], fx: f32, fy: f32) -> [f32; 4] {
+    let x0 = fast_floor(fx);
+    let y0 = fast_floor(fy);
+    let u = fx - x0 as f32;
+    let v = fy - y0 as f32;
+    let u1 = 1.0 - u;
+    let v1 = 1.0 - v;
+    let w00 = u1 * v1;
+    let w10 = u * v1;
+    let w01 = u1 * v;
+    let w11 = u * v;
+    if (x0 as u32) < (MAP_DIM as u32 - 1) && (y0 as u32) < (MAP_DIM as u32 - 1) {
+        let i00 = y0 as usize * MAP_DIM + x0 as usize;
+        let a = grid[i00];
+        let b = grid[i00 + 1];
+        let c = grid[i00 + MAP_DIM];
+        let d = grid[i00 + MAP_DIM + 1];
+        return [
+            a[0] * w00 + b[0] * w10 + c[0] * w01 + d[0] * w11,
+            a[1] * w00 + b[1] * w10 + c[1] * w01 + d[1] * w11,
+            a[2] * w00 + b[2] * w10 + c[2] * w01 + d[2] * w11,
+            a[3] * w00 + b[3] * w10 + c[3] * w01 + d[3] * w11,
+        ];
+    }
+    let at = |x: i32, y: i32| -> [f32; 4] {
+        if (x as u32) < MAP_DIM as u32 && (y as u32) < MAP_DIM as u32 {
+            grid[y as usize * MAP_DIM + x as usize]
+        } else {
+            [0.0; 4]
+        }
+    };
+    let a = at(x0, y0);
+    let b = at(x0 + 1, y0);
+    let c = at(x0, y0 + 1);
+    let d = at(x0 + 1, y0 + 1);
+    [
+        a[0] * w00 + b[0] * w10 + c[0] * w01 + d[0] * w11,
+        a[1] * w00 + b[1] * w10 + c[1] * w01 + d[1] * w11,
+        a[2] * w00 + b[2] * w10 + c[2] * w01 + d[2] * w11,
+        a[3] * w00 + b[3] * w10 + c[3] * w01 + d[3] * w11,
+    ]
 }
 
 #[inline]
@@ -166,14 +361,12 @@ fn is_woodland(map: &CampaignMap, idx: usize) -> bool {
 }
 
 fn build_fields(key: FieldKey, map: &CampaignMap, fog: Fog<'_>) -> WorldFields {
-    let mut land = [0.0f32; MAP_TILES];
+    let mut fields4 = [[0.0f32; 4]; MAP_TILES];
     let mut elev_raw = [0.0f32; MAP_TILES];
-    let mut wood = [0.0f32; MAP_TILES];
-    let mut mtn = [0.0f32; MAP_TILES];
-    let mut pad = [0.0f32; MAP_TILES];
     let mut fog_g = [0.0f32; MAP_TILES];
     let mut farm_kind = [0u8; MAP_TILES];
     let mut farm_stage = [0u8; MAP_TILES];
+    let mut tile_special = [0u8; MAP_TILES];
 
     for y in 0..MAP_DIM {
         for x in 0..MAP_DIM {
@@ -185,19 +378,19 @@ fn build_fields(key: FieldKey, map: &CampaignMap, fog: Fog<'_>) -> WorldFields {
                 elev_raw[idx] = -0.35;
                 continue;
             }
-            land[idx] = 1.0;
+            fields4[idx][0] = 1.0; // land
             let f = map.flags[idx];
             if is_mountain(map, idx) {
-                mtn[idx] = 1.0;
+                fields4[idx][2] = 1.0; // mtn
                 elev_raw[idx] = 1.0;
             } else if is_woodland(map, idx) {
-                wood[idx] = 1.0;
+                fields4[idx][1] = 1.0; // wood
                 elev_raw[idx] = 0.28;
             } else {
                 elev_raw[idx] = 0.14;
             }
             if f & (flags::CASTLE | flags::SETTLEMENT | flags::PLOT) != 0 {
-                pad[idx] = 1.0;
+                fields4[idx][3] = 1.0; // pad
             }
             if f & flags::FARMLAND != 0 {
                 let t = map.terrain[idx];
@@ -208,6 +401,24 @@ fn build_fields(key: FieldKey, map: &CampaignMap, fog: Fog<'_>) -> WorldFields {
                     farm_stage[idx] = t - 0x02;
                 } else {
                     farm_kind[idx] = 1; // Plowed / fallow / reclaiming / harvested
+                }
+                tile_special[idx] |= SPEC_FARM;
+            }
+            // Mark county border tiles once
+            let my_c = map.county[idx];
+            if my_c != 0 {
+                let has_border = [(0i32, -1i32), (0, 1), (-1, 0), (1, 0)].iter().any(|&(dx, dy)| {
+                    let nx = x as i32 + dx;
+                    let ny = y as i32 + dy;
+                    if (0..MAP_DIM as i32).contains(&nx) && (0..MAP_DIM as i32).contains(&ny) {
+                        let oc = map.county[ny as usize * MAP_DIM + nx as usize];
+                        oc != 0 && oc != my_c
+                    } else {
+                        false
+                    }
+                });
+                if has_border {
+                    tile_special[idx] |= SPEC_BORDER;
                 }
             }
         }
@@ -234,8 +445,18 @@ fn build_fields(key: FieldKey, map: &CampaignMap, fog: Fog<'_>) -> WorldFields {
         }
     }
 
+    let mut slope = [0.0f32; MAP_TILES];
+    for y in 0..MAP_DIM {
+        for x in 0..MAP_DIM {
+            let ex = bilerp_grid(&elev, x as f32 + 0.35, y as f32)
+                - bilerp_grid(&elev, x as f32 - 0.35, y as f32);
+            let ey = bilerp_grid(&elev, x as f32, y as f32 + 0.35)
+                - bilerp_grid(&elev, x as f32, y as f32 - 0.35);
+            slope[y * MAP_DIM + x] = (-ex * 34.0 - ey * 38.0).clamp(-32.0, 34.0);
+        }
+    }
+
     // Build smooth organically curved road segments using Chaikin corner rounding
-    // so Bresenham stair-step roads sweep gracefully like medieval country lanes!
     let is_road_node = |x: i32, y: i32| -> bool {
         if !(0..MAP_DIM as i32).contains(&x) || !(0..MAP_DIM as i32).contains(&y) {
             return false;
@@ -251,7 +472,6 @@ fn build_fields(key: FieldKey, map: &CampaignMap, fog: Fog<'_>) -> WorldFields {
         !is_water(map, i) && map.flags[i] & (flags::CASTLE | flags::SETTLEMENT) != 0
     };
 
-    // Build adjacency list per tile for road smoothing
     let mut adj: Vec<Vec<(f32, f32)>> = vec![Vec::new(); MAP_TILES];
     for y in 0..MAP_DIM as i32 {
         for x in 0..MAP_DIM as i32 {
@@ -266,7 +486,6 @@ fn build_fields(key: FieldKey, map: &CampaignMap, fog: Fog<'_>) -> WorldFields {
                     adj[idx].push((x as f32 + dx as f32 * 0.78, y as f32 + dy as f32 * 0.78));
                 }
             }
-            // Also accept diagonal road neighbors only if no orthogonal link shares them
             for &(dx, dy) in &[(1, 1), (-1, 1), (1, -1), (-1, -1)] {
                 if is_road_node(x + dx, y + dy)
                     && !is_road_node(x + dx, y)
@@ -290,7 +509,6 @@ fn build_fields(key: FieldKey, map: &CampaignMap, fog: Fog<'_>) -> WorldFields {
             }
             let (fx, fy) = (x as f32, y as f32);
             if adj[idx].len() == 2 {
-                // Smooth quadratic Bezier approximation through midpoint -> corner -> midpoint!
                 let (ax, ay) = adj[idx][0];
                 let (bx, by) = adj[idx][1];
                 let m0 = (0.5 * (fx + ax), 0.5 * (fy + ay));
@@ -303,7 +521,6 @@ fn build_fields(key: FieldKey, map: &CampaignMap, fog: Fog<'_>) -> WorldFields {
                 road_segs.push((c0.0, c0.1, q2.0, q2.1));
                 road_segs.push((q2.0, q2.1, m1.0, m1.1));
             } else {
-                // Junction or endpoint: connect center smoothly to each neighbor midpoint
                 for &(nx, ny) in &adj[idx] {
                     road_segs.push((fx, fy, 0.5 * (fx + nx), 0.5 * (fy + ny)));
                 }
@@ -311,10 +528,58 @@ fn build_fields(key: FieldKey, map: &CampaignMap, fog: Fog<'_>) -> WorldFields {
         }
     }
 
-    WorldFields { key, land, elev, wood, mtn, pad, fog_g, farm_kind, farm_stage, road_segs }
+    let mut counts = [0u32; MAP_TILES];
+    const ROAD_PAD: f32 = 0.48;
+    for &(ax, ay, bx, by) in &road_segs {
+        let x0 = fast_round(ax.min(bx) - ROAD_PAD).clamp(0, MAP_DIM as i32 - 1);
+        let x1 = fast_round(ax.max(bx) + ROAD_PAD).clamp(0, MAP_DIM as i32 - 1);
+        let y0 = fast_round(ay.min(by) - ROAD_PAD).clamp(0, MAP_DIM as i32 - 1);
+        let y1 = fast_round(ay.max(by) + ROAD_PAD).clamp(0, MAP_DIM as i32 - 1);
+        for ry in y0..=y1 {
+            for rx in x0..=x1 {
+                let tidx = ry as usize * MAP_DIM + rx as usize;
+                counts[tidx] += 1;
+                tile_special[tidx] |= SPEC_ROAD;
+            }
+        }
+    }
+    let mut road_offsets = [0u32; MAP_TILES + 1];
+    for i in 0..MAP_TILES {
+        road_offsets[i + 1] = road_offsets[i] + counts[i];
+    }
+    let total = road_offsets[MAP_TILES] as usize;
+    let mut road_indices = vec![0u16; total];
+    let mut cursor = [0u32; MAP_TILES];
+    cursor.copy_from_slice(&road_offsets[..MAP_TILES]);
+    for (si, &(ax, ay, bx, by)) in road_segs.iter().enumerate() {
+        let x0 = fast_round(ax.min(bx) - ROAD_PAD).clamp(0, MAP_DIM as i32 - 1);
+        let x1 = fast_round(ax.max(bx) + ROAD_PAD).clamp(0, MAP_DIM as i32 - 1);
+        let y0 = fast_round(ay.min(by) - ROAD_PAD).clamp(0, MAP_DIM as i32 - 1);
+        let y1 = fast_round(ay.max(by) + ROAD_PAD).clamp(0, MAP_DIM as i32 - 1);
+        for ry in y0..=y1 {
+            for rx in x0..=x1 {
+                let tidx = ry as usize * MAP_DIM + rx as usize;
+                road_indices[cursor[tidx] as usize] = si as u16;
+                cursor[tidx] += 1;
+            }
+        }
+    }
+
+    WorldFields {
+        key,
+        fields4,
+        slope,
+        fog_g,
+        farm_kind,
+        farm_stage,
+        tile_special,
+        road_segs,
+        road_offsets,
+        road_indices,
+    }
 }
 
-#[inline]
+#[inline(always)]
 fn dist_sq_seg(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let abx = bx - ax;
     let aby = by - ay;
@@ -327,7 +592,7 @@ fn dist_sq_seg(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     dx * dx + dy * dy
 }
 
-#[inline]
+#[inline(always)]
 fn tile_to_screen_f(tx: f32, ty: f32, view: Viewport, zoom: &Zoom) -> (f32, f32) {
     let cx = zoom.view_x as f32
         + (32.0 - view.col as f32) * zoom.pitch as f32
@@ -338,16 +603,45 @@ fn tile_to_screen_f(tx: f32, ty: f32, view: Viewport, zoom: &Zoom) -> (f32, f32)
     (cx, cy)
 }
 
+/// Shift `pix` in-place by `(shift_x, shift_y)` physical pixels without allocating.
+fn shift_pixmap_in_place(pix: &mut Pixmap, pw: usize, ph: usize, shift_x: i32, shift_y: i32) {
+    let abs_x = shift_x.unsigned_abs() as usize;
+    let abs_y = shift_y.unsigned_abs() as usize;
+    if abs_x >= pw || abs_y >= ph {
+        return;
+    }
+    let copy_bytes = (pw - abs_x) * 4;
+    let src_x = if shift_x < 0 { abs_x } else { 0 };
+    let dst_x = if shift_x > 0 { abs_x } else { 0 };
+    let data = pix.data_mut();
+    if shift_y > 0 {
+        for dst_y in (abs_y..ph).rev() {
+            let src_y = dst_y - abs_y;
+            let src_off = (src_y * pw + src_x) * 4;
+            let dst_off = (dst_y * pw + dst_x) * 4;
+            data.copy_within(src_off..src_off + copy_bytes, dst_off);
+        }
+    } else {
+        for dst_y in 0..(ph - abs_y) {
+            let src_y = dst_y + abs_y;
+            let src_off = (src_y * pw + src_x) * 4;
+            let dst_off = (dst_y * pw + dst_x) * 4;
+            data.copy_within(src_off..src_off + copy_bytes, dst_off);
+        }
+    }
+}
+
+/// Populate county hit-test tags using the cached `Lattice` and draw the 3x
+/// painterly campaign map using incremental scroll-shifting.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     cache: &mut Option<Cache>,
     canvas: &mut Canvas,
+    tags: &mut Tags,
     key: Key,
     zoom: &Zoom,
-    _slot: &MapSlot<'_>,
-    _lattice: &Lattice,
+    slot: &MapSlot<'_>,
     map: &CampaignMap,
-    _graphics: &Overrides,
     fog: Fog<'_>,
 ) {
     canvas.enable_detail();
@@ -360,474 +654,173 @@ pub(super) fn draw(
         sites: key.sites,
         fog: key.fog,
     };
-    let rebuild_fields = cache.as_ref().is_none_or(|c| c.fields.key != fkey);
-    if rebuild_fields {
-        *cache = Some(Cache { fields: build_fields(fkey, map, fog) });
+    match cache {
+        Some(c) if c.slot == key.slot => {
+            if c.fields.key != fkey {
+                c.fields = build_fields(fkey, map, fog);
+                c.frame = None;
+            }
+        }
+        _ => {
+            *cache = Some(Cache {
+                slot: key.slot,
+                lattice: Lattice::build(slot),
+                fields: build_fields(fkey, map, fog),
+                frame: None,
+            });
+        }
     }
-    let wf = &cache.as_ref().unwrap().fields;
+    let c = cache.as_mut().unwrap();
+    campaign::fill_tags(slot, &c.lattice, key.view, zoom, tags);
 
     let clip = zoom.clip();
     let lw = (clip.x1 - clip.x0).max(1) as usize;
     let lh = (clip.y1 - clip.y0).max(1) as usize;
     let pw = lw * SCALE;
     let ph = lh * SCALE;
-    let mut pix = Pixmap::new(pw as u32, ph as u32).unwrap();
+
+    let mut dirty_rects: [(usize, usize, usize, usize); 2] = [(0, 0, 0, 0); 2];
+    let mut dirty_count = 0usize;
+
+    let can_reuse = c.frame.as_ref().is_some_and(|f| {
+        f.pw == pw && f.ph == ph && f.zoom == key.zoom && f.season == key.season
+    });
+
+    if can_reuse {
+        let f = c.frame.as_mut().unwrap();
+        let dcol = key.view.col - f.view.col;
+        let drow = key.view.row - f.view.row;
+        let shift_x = -dcol * zoom.pitch * SCALE as i32;
+        let shift_y = -drow * zoom.row_step * SCALE as i32;
+        if shift_x == 0 && shift_y == 0 {
+            canvas.blit_detail_opaque(f.pix.data(), pw, clip.x0, clip.y0, clip);
+            return;
+        }
+        if shift_x.abs() < pw as i32 && shift_y.abs() < ph as i32 {
+            shift_pixmap_in_place(&mut f.pix, pw, ph, shift_x, shift_y);
+            if shift_x != 0 {
+                let (hx0, hx1) = if shift_x > 0 {
+                    (0, shift_x as usize)
+                } else {
+                    ((pw as i32 + shift_x) as usize, pw)
+                };
+                dirty_rects[dirty_count] = (hx0, 0, hx1, ph);
+                dirty_count += 1;
+            }
+            if shift_y != 0 {
+                let vx0 = if shift_x > 0 { shift_x as usize } else { 0 };
+                let vx1 = if shift_x < 0 { (pw as i32 + shift_x) as usize } else { pw };
+                if vx0 < vx1 {
+                    let (vy0, vy1) = if shift_y > 0 {
+                        (0, shift_y as usize)
+                    } else {
+                        ((ph as i32 + shift_y) as usize, ph)
+                    };
+                    dirty_rects[dirty_count] = (vx0, vy0, vx1, vy1);
+                    dirty_count += 1;
+                }
+            }
+            f.view = key.view;
+        } else {
+            f.view = key.view;
+            dirty_rects[0] = (0, 0, pw, ph);
+            dirty_count = 1;
+        }
+    } else {
+        let pix = c
+            .frame
+            .take()
+            .filter(|f| f.pw == pw && f.ph == ph)
+            .map(|f| f.pix)
+            .unwrap_or_else(|| Pixmap::new(pw as u32, ph as u32).unwrap());
+        c.frame = Some(CachedFrame {
+            pix,
+            pw,
+            ph,
+            zoom: key.zoom,
+            season: key.season,
+            view: key.view,
+        });
+        dirty_rects[0] = (0, 0, pw, ph);
+        dirty_count = 1;
+    }
+
+    let wf = &c.fields;
+    let pix = &mut c.frame.as_mut().unwrap().pix;
+    for &(rx0, ry0, rx1, ry1) in &dirty_rects[..dirty_count] {
+        render_rect(pix, pw, wf, key, zoom, clip, map, fog, (rx0, ry0, rx1, ry1));
+    }
+
+    canvas.blit_detail_opaque(pix.data(), pw, clip.x0, clip.y0, clip);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_rect(
+    pix: &mut Pixmap,
+    pw: usize,
+    wf: &WorldFields,
+    key: Key,
+    zoom: &Zoom,
+    clip: l2_view::Clip,
+    map: &CampaignMap,
+    fog: Fog<'_>,
+    rect: (usize, usize, usize, usize),
+) {
+    let (rx0, ry0, rx1, ry1) = rect;
+    if rx0 >= rx1 || ry0 >= ry1 {
+        return;
+    }
 
     let season = campaign::season_slot(key.season); // 0=Spring, 1=Summer, 2=Autumn, 3=Winter
     let far = zoom.id == campaign::FAR.id;
     let snow_amt = if season == 3 { 1.0_f32 } else { 0.0 };
 
-    // Continuous affine inverse coefficients: (lx, ly) -> (tx, ty)
     let origin_cx = zoom.view_x as f32 + (32.0 - key.view.col as f32) * zoom.pitch as f32;
     let origin_cy = zoom.view_y as f32 + (2.0 - key.view.row as f32) * zoom.row_step as f32;
     let inv_hp = 1.0 / zoom.half_pitch as f32;
     let inv_rs = 1.0 / zoom.row_step as f32;
     let inv_scale = 1.0 / SCALE as f32;
+    let has_fog = fog.is_some();
 
-    // Visible tile bounds (for fast road-segment culling)
-    let corner_t = |lx: f32, ly: f32| -> (f32, f32) {
+    // Collect & depth-sort overlapping props once on the main thread (<0.1ms)
+    // before fanning out disjoint horizontal pixel bands across CPU cores.
+    let s = SCALE as f32;
+    let zoom_s = if far { zoom.pitch as f32 / campaign::NEAR.pitch as f32 } else { 1.0 };
+
+    let corner_t = |px: usize, py: usize| -> (f32, f32) {
+        let lx = clip.x0 as f32 + px as f32 * inv_scale;
+        let ly = clip.y0 as f32 + py as f32 * inv_scale;
         let u = (lx - origin_cx) * inv_hp;
         let v = (ly - origin_cy) * inv_rs;
         (0.5 * (u + v), 0.5 * (v - u))
     };
-    let c0 = corner_t(clip.x0 as f32, clip.y0 as f32);
-    let c1 = corner_t(clip.x1 as f32, clip.y0 as f32);
-    let c2 = corner_t(clip.x0 as f32, clip.y1 as f32);
-    let c3 = corner_t(clip.x1 as f32, clip.y1 as f32);
-    let tx_min = c0.0.min(c1.0).min(c2.0).min(c3.0) - 2.5;
-    let tx_max = c0.0.max(c1.0).max(c2.0).max(c3.0) + 2.5;
-    let ty_min = c0.1.min(c1.1).min(c2.1).min(c3.1) - 2.5;
-    let ty_max = c0.1.max(c1.1).max(c2.1).max(c3.1) + 2.5;
+    let c0 = corner_t(rx0, ry0);
+    let c1 = corner_t(rx1, ry0);
+    let c2 = corner_t(rx0, ry1);
+    let c3 = corner_t(rx1, ry1);
+    let margin = 4.5_f32;
+    let x_lo = fast_floor(c0.0.min(c1.0).min(c2.0).min(c3.0) - margin).clamp(0, MAP_DIM as i32 - 1) as usize;
+    let x_hi = (fast_floor(c0.0.max(c1.0).max(c2.0).max(c3.0) + margin) + 1).clamp(0, MAP_DIM as i32 - 1) as usize;
+    let y_lo = fast_floor(c0.1.min(c1.1).min(c2.1).min(c3.1) - margin).clamp(0, MAP_DIM as i32 - 1) as usize;
+    let y_hi = (fast_floor(c0.1.max(c1.1).max(c2.1).max(c3.1) + margin) + 1).clamp(0, MAP_DIM as i32 - 1) as usize;
 
-    // Filter road segments strictly to those overlapping the visible viewport
-    let vis_roads: Vec<(f32, f32, f32, f32)> = wf
-        .road_segs
-        .iter()
-        .copied()
-        .filter(|&(ax, ay, bx, by)| {
-            ax.max(bx) >= tx_min && ax.min(bx) <= tx_max && ay.max(by) >= ty_min && ay.min(by) <= ty_max
-        })
-        .collect();
-
-    // Spatial tile-grid acceleration for road lookup (fast O(1) per pixel!)
-    let mut road_bucket = vec![Vec::<u16>::new(); MAP_TILES];
-    for (si, &(ax, ay, bx, by)) in vis_roads.iter().enumerate() {
-        let x0 = (ax.min(bx).floor() as i32 - 1).clamp(0, MAP_DIM as i32 - 1);
-        let x1 = (ax.max(bx).ceil() as i32 + 1).clamp(0, MAP_DIM as i32 - 1);
-        let y0 = (ay.min(by).floor() as i32 - 1).clamp(0, MAP_DIM as i32 - 1);
-        let y1 = (ay.max(by).ceil() as i32 + 1).clamp(0, MAP_DIM as i32 - 1);
-        for ry in y0..=y1 {
-            for rx in x0..=x1 {
-                road_bucket[ry as usize * MAP_DIM + rx as usize].push(si as u16);
-            }
-        }
-    }
-
-    let grass_tex = art_pack::grass();
-    let water_tex = art_pack::water();
-    let earth_tex = art_pack::earth();
-    let wheat_tex = art_pack::wheat();
-    let snow_tex = art_pack::snow();
-    let tex_world_scale = if far { 16.0_f32 } else { 58.0_f32 };
-
-    // -----------------------------------------------------------------------
-    // PASS 1: Continuous World-Space Painterly Ground, Coast, Roads & Farms
-    // -----------------------------------------------------------------------
-    let data = pix.data_mut();
-    for py in 0..ph {
-        let ly = clip.y0 as f32 + (py as f32 + 0.5) * inv_scale;
-        let v = (ly - origin_cy) * inv_rs;
-        let row_off = py * pw;
-        for px in 0..pw {
-            let lx = clip.x0 as f32 + (px as f32 + 0.5) * inv_scale;
-            let u = (lx - origin_cx) * inv_hp;
-            let tx = 0.5 * (u + v);
-            let ty = 0.5 * (v - u);
-
-            // World-space texture coords (locked to world so scrolling never swims!)
-            let wu = (u * tex_world_scale) as i32;
-            let wv = (v * tex_world_scale) as i32;
-
-            // Organic domain warp for coastlines, woodland floors & pads (zero boxy diamonds!)
-            let warp_x = (fbm2(tx * 1.15, ty * 1.15, 0x11) - 0.5) * 0.28;
-            let warp_y = (fbm2(tx * 1.15 + 19.3, ty * 1.15 - 7.1, 0x29) - 0.5) * 0.28;
-            let wtx = tx + warp_x;
-            let wty = ty + warp_y;
-
-            let land_v = bilerp_grid(&wf.land, wtx, wty);
-
-            // Base ocean -> turquoise coastal shoals -> lapping white surf -> sandy beach
-            let [mut r, mut g, mut b] = if land_v < 0.50 {
-                let wt = water_tex.sample_u8(wu, wv);
-                let wt2 = water_tex.sample_u8(wu / 2 + 73, wv / 2 - 41);
-                let wr = f32::from(wt[0]) * 0.65 + f32::from(wt2[0]) * 0.35;
-                let wg = f32::from(wt[1]) * 0.65 + f32::from(wt2[1]) * 0.35;
-                let wb = f32::from(wt[2]) * 0.65 + f32::from(wt2[2]) * 0.35;
-                let shoal = ((land_v - 0.16) / 0.34).clamp(0.0, 1.0);
-                // Deep AoE2 sunlit cobalt-teal water shifting to bright turquoise shoals
-                let mut cr = wr * (0.42 + shoal * 0.42) + 8.0 + shoal * 24.0;
-                let mut cg = wg * (0.64 + shoal * 0.38) + 18.0 + shoal * 34.0;
-                let mut cb = wb * (0.86 + shoal * 0.20) + 28.0 + shoal * 18.0;
-                if season == 3 {
-                    cr += 10.0;
-                    cg += 14.0;
-                    cb += 22.0;
-                }
-                // Crisp organic white shoreline wave foam right along the beach edge!
-                let foam_band = 1.0 - ((land_v - 0.445).abs() / 0.055).min(1.0);
-                let wave_ripple = fbm2(tx * 4.2, ty * 4.2, 0x77);
-                let foam = (foam_band * (0.48 + 0.72 * wave_ripple)).clamp(0.0, 0.88);
-                // Secondary fainter offshore breaker ripple
-                let foam2_band = 1.0 - ((land_v - 0.355).abs() / 0.028).min(1.0);
-                let foam2 = (foam2_band * (wave_ripple - 0.42).max(0.0) * 1.1).clamp(0.0, 0.45);
-                let f_tot = foam.max(foam2);
-                cr += (242.0 - cr) * f_tot;
-                cg += (248.0 - cg) * f_tot;
-                cb += (246.0 - cb) * f_tot;
-                [cr, cg, cb]
-            } else {
-                // Continuous sunlit land!
-                let gt = grass_tex.sample_u8(wu, wv);
-                let et = earth_tex.sample_u8(wu, wv);
-                let gd0 = (f32::from(gt[0]) - grass_tex.mean[0]) * 0.62;
-                let gd1 = (f32::from(gt[1]) - grass_tex.mean[1]) * 0.68;
-                let gd2 = (f32::from(gt[2]) - grass_tex.mean[2]) * 0.52;
-                let ed = (f32::from(et[0]) - earth_tex.mean[0]) * 0.45;
-
-                // Broad sunlit golden-hour meadow dapple (matches concept_map_aoe2_1795839959187.jpg!)
-                let dapple = fbm2(tx * 0.55, ty * 0.55, 0x33);
-                let micro = smooth_noise(tx * 3.1, ty * 3.1, 0x45);
-
-                // NW directional hillslope sunlight shading
-                let ex = bilerp_grid(&wf.elev, tx + 0.35, ty) - bilerp_grid(&wf.elev, tx - 0.35, ty);
-                let ey = bilerp_grid(&wf.elev, tx, ty + 0.35) - bilerp_grid(&wf.elev, tx, ty - 0.35);
-                let slope = (-ex * 34.0 - ey * 38.0).clamp(-32.0, 34.0);
-
-                // Seasonal base meadow palette
-                let (mut cr, mut cg, mut cb) = match season {
-                    0 => {
-                        // Spring: vibrant sunlit AoE2 emerald-olive meadow
-                        let s = dapple * 0.75 + micro * 0.25;
-                        (
-                            110.0 + s * 46.0 + gd0 + slope * 0.85,
-                            140.0 + s * 36.0 + gd1 + slope * 0.90,
-                            54.0 + s * 20.0 + gd2 + slope * 0.45,
-                        )
-                    }
-                    1 => {
-                        // Summer: warm golden-hour olive-emerald meadow (exact concept art!)
-                        let s = dapple * 0.78 + micro * 0.22;
-                        (
-                            126.0 + s * 48.0 + gd0 + slope * 0.90,
-                            144.0 + s * 32.0 + gd1 + slope * 0.88,
-                            56.0 + s * 18.0 + gd2 + slope * 0.42,
-                        )
-                    }
-                    2 => {
-                        // Autumn: rich warm golden-ochre & olive harvest meadow
-                        let s = dapple * 0.75 + micro * 0.25;
-                        (
-                            146.0 + s * 44.0 + gd0 + slope * 0.88,
-                            132.0 + s * 28.0 + gd1 + slope * 0.78,
-                            58.0 + s * 16.0 + gd2 + slope * 0.40,
-                        )
-                    }
-                    _ => {
-                        // Winter: crisp sunlit painted snowdrifts (`tex-snow.qoi`) with soft blue drift shadows!
-                        let st = snow_tex.sample_u8(wu, wv);
-                        let st2 = snow_tex.sample_u8(wu / 2 + 120, wv / 2 + 40);
-                        let sr = f32::from(st[0]) * 0.72 + f32::from(st2[0]) * 0.28;
-                        let sg = f32::from(st[1]) * 0.72 + f32::from(st2[1]) * 0.28;
-                        let sb = f32::from(st[2]) * 0.72 + f32::from(st2[2]) * 0.28;
-                        (
-                            sr + slope * 0.62 - (1.0 - dapple) * 14.0,
-                            sg + slope * 0.66 - (1.0 - dapple) * 10.0,
-                            sb + slope * 0.72 - (1.0 - dapple) * 4.0,
-                        )
-                    }
-                };
-
-                // Delicate sunlit tiny wildflowers in Spring/Summer meadows (near zoom)
-                if !far && season <= 1 {
-                    let fl = hash2((u * 9.0).floor() as i32, (v * 9.0).floor() as i32, 0x91);
-                    if fl & 0x7F == 0 {
-                        let fx = (u * 9.0).fract() - 0.5;
-                        let fy = (v * 9.0).fract() - 0.5;
-                        if fx * fx + fy * fy < 0.045 {
-                            if fl & 0x80 != 0 {
-                                cr = 248.0; cg = 244.0; cb = 216.0;
-                            } else {
-                                cr = 246.0; cg = 216.0; cb = 92.0;
-                            }
-                        }
-                    }
-                }
-
-                // Woodland mossy shaded forest floor (blends trees seamlessly into the earth!)
-                let wd = bilerp_grid(&wf.wood, wtx, wty);
-                if wd > 0.04 {
-                    let k = ((wd - 0.04) / 0.58).clamp(0.0, 0.82);
-                    let (fr, fg, fb) = if season == 3 {
-                        (134.0 + gd0 * 0.4, 154.0 + gd1 * 0.4, 162.0 + gd2 * 0.4)
-                    } else {
-                        (66.0 + gd0 * 0.55, 92.0 + gd1 * 0.60, 42.0 + gd2 * 0.45)
-                    };
-                    cr += (fr - cr) * k;
-                    cg += (fg - cg) * k;
-                    cb += (fb - cb) * k;
-                }
-
-                // Rocky highland scree beneath mountain formations
-                let mt = bilerp_grid(&wf.mtn, wtx, wty);
-                if mt > 0.05 {
-                    let k = ((mt - 0.05) / 0.55).clamp(0.0, 0.85);
-                    let (mr, mg, mb) = if season == 3 {
-                        (158.0 + ed + slope, 164.0 + ed + slope, 170.0 + ed + slope)
-                    } else {
-                        (142.0 + ed + slope, 130.0 + ed * 0.9 + slope * 0.9, 102.0 + ed * 0.7 + slope * 0.7)
-                    };
-                    cr += (mr - cr) * k;
-                    cg += (mg - cg) * k;
-                    cb += (mb - cb) * k;
-                }
-
-                // Warm golden sandy beach smoothly feathering into coastal grass
-                if land_v < 0.74 {
-                    let sand_k = ((0.74 - land_v) / 0.24).clamp(0.0, 1.0);
-                    let smooth_s = sand_k * sand_k * (3.0 - 2.0 * sand_k);
-                    let (sr, sg, sb) = if season == 3 {
-                        (196.0 + ed * 0.5, 194.0 + ed * 0.5, 184.0 + ed * 0.5)
-                    } else {
-                        (226.0 + ed * 0.55, 198.0 + ed * 0.48, 144.0 + ed * 0.38)
-                    };
-                    cr += (sr - cr) * smooth_s;
-                    cg += (sg - cg) * smooth_s;
-                    cb += (sb - cb) * smooth_s;
-                }
-
-                // Blended sunlit earthen courtyard pads beneath towns, castles & industry sites!
-                let pd = bilerp_grid(&wf.pad, wtx, wty);
-                if pd > 0.14 {
-                    let k = ((pd - 0.14) / 0.56).clamp(0.0, 0.72);
-                    let (pr, pg, pb) = if season == 3 {
-                        (178.0 + ed * 0.6, 172.0 + ed * 0.5, 160.0 + ed * 0.5)
-                    } else {
-                        (196.0 + ed * 0.75, 162.0 + ed * 0.65, 114.0 + ed * 0.50)
-                    };
-                    cr += (pr - cr) * k;
-                    cg += (pg - cg) * k;
-                    cb += (pb - cb) * k;
-                }
-
-                // Exact integer tile lookup for farmland plots, dry-stone walls, roads, and borders
-                let itx = tx.round() as i32;
-                let ity = ty.round() as i32;
-                if (0..MAP_DIM as i32).contains(&itx) && (0..MAP_DIM as i32).contains(&ity) {
-                    let tidx = ity as usize * MAP_DIM + itx as usize;
-
-                    // 1) Winding sunlit sandy-ochre dirt roads (matches concept art!)
-                    let bucket = &road_bucket[tidx];
-                    if !bucket.is_empty() {
-                        let rw_x = (fbm2(tx * 2.4, ty * 2.4, 0xA3) - 0.5) * 0.13;
-                        let rw_y = (fbm2(tx * 2.4 + 7.2, ty * 2.4 - 4.9, 0xB7) - 0.5) * 0.13;
-                        let rpx = tx + rw_x;
-                        let rpy = ty + rw_y;
-                        let mut min_d2 = 9.0_f32;
-                        for &si in bucket {
-                            let (ax, ay, bx, by) = vis_roads[si as usize];
-                            let d2 = dist_sq_seg(rpx, rpy, ax, ay, bx, by);
-                            if d2 < min_d2 {
-                                min_d2 = d2;
-                            }
-                        }
-                        let d = min_d2.sqrt();
-                        let road_half = if far { 0.24 } else { 0.20 };
-                        if d < road_half + 0.14 {
-                            let core = (1.0 - ((d - road_half * 0.55).max(0.0) / (road_half * 0.45 + 0.14))).clamp(0.0, 1.0);
-                            let k = core * core * (3.0 - 2.0 * core);
-                            // Subtle darker wheel ruts near center-sides
-                            let rut = (1.0 - ((d - road_half * 0.36).abs() / 0.055).min(1.0)) * 0.14;
-                            let (rr, rg, rb) = if season == 3 {
-                                (168.0 + ed * 0.65, 152.0 + ed * 0.55, 132.0 + ed * 0.45)
-                            } else {
-                                (214.0 + ed * 0.72, 174.0 + ed * 0.62, 118.0 + ed * 0.48)
-                            };
-                            let shade = 1.0 - rut;
-                            cr += (rr * shade - cr) * k * 0.92;
-                            cg += (rg * shade - cg) * k * 0.92;
-                            cb += (rb * shade - cb) * k * 0.92;
-                        }
-                    }
-
-                    // 2) Concept-matched Dry-Stone Walled Farmland Plots (Plowed Fallow, Wheat, Pasture!)
-                    let fk = wf.farm_kind[tidx];
-                    if fk != 0 {
-                        let lx_t = tx - itx as f32; // -0.5 .. +0.5
-                        let ly_t = ty - ity as f32;
-                        let same = |dx: i32, dy: i32| -> bool {
-                            let (nx, ny) = (itx + dx, ity + dy);
-                            (0..MAP_DIM as i32).contains(&nx)
-                                && (0..MAP_DIM as i32).contains(&ny)
-                                && wf.farm_kind[ny as usize * MAP_DIM + nx as usize] == fk
-                        };
-                        let w_n = !same(0, -1);
-                        let w_s = !same(0, 1);
-                        let w_w = !same(-1, 0);
-                        let w_e = !same(1, 0);
-                        let wall_th = if far { 0.11 } else { 0.075 };
-                        let on_wall = (w_n && ly_t < -0.5 + wall_th)
-                            || (w_s && ly_t > 0.5 - wall_th)
-                            || (w_w && lx_t < -0.5 + wall_th)
-                            || (w_e && lx_t > 0.5 - wall_th);
-                        let inside_margin = 0.02;
-                        let inside = (!w_n || ly_t >= -0.5 + inside_margin)
-                            && (!w_s || ly_t <= 0.5 - inside_margin)
-                            && (!w_w || lx_t >= -0.5 + inside_margin)
-                            && (!w_e || lx_t <= 0.5 - inside_margin);
-
-                        if on_wall {
-                            // Low sunlit medieval dry-stone field wall (matches concept_map_aoe2_1795839959187.jpg!)
-                            let st_n = smooth_noise(tx * 14.0, ty * 14.0, 0xD1);
-                            let sunlit_edge = (w_n && ly_t < -0.5 + wall_th * 0.55)
-                                || (w_w && lx_t < -0.5 + wall_th * 0.55);
-                            let boost = if sunlit_edge { 1.12 } else { 0.84 };
-                            let base_s = 136.0 + st_n * 42.0;
-                            if season == 3 {
-                                cr = base_s * boost * 0.98 + 38.0;
-                                cg = base_s * boost * 1.00 + 42.0;
-                                cb = base_s * boost * 1.02 + 48.0;
-                            } else {
-                                cr = base_s * boost * 1.04;
-                                cg = base_s * boost * 1.00;
-                                cb = base_s * boost * 0.88;
-                            }
-                        } else if inside {
-                            match fk {
-                                1 => {
-                                    // Plowed Fallow / Reclaiming: crisp diagonal brown soil furrows!
-                                    let furrow = (tx * 9.0 * std::f32::consts::TAU).sin() * 0.5 + 0.5;
-                                    let ridge = 0.82 + furrow * 0.34;
-                                    let (fr, fg, fb) = if season == 3 {
-                                        (168.0 + ed * 0.45, 166.0 + ed * 0.45, 164.0 + ed * 0.45)
-                                    } else {
-                                        (146.0 + ed * 0.7, 108.0 + ed * 0.6, 70.0 + ed * 0.45)
-                                    };
-                                    cr = fr * ridge;
-                                    cg = fg * ridge;
-                                    cb = fb * ridge;
-                                }
-                                2 => {
-                                    // Growing -> Ripe Golden Wheat Waves!
-                                    let wt = wheat_tex.sample_u8(wu, wv);
-                                    let maturity = (f32::from(wf.farm_stage[tidx]) / 10.0).clamp(0.15, 1.0);
-                                    let row_wave = ((ty * 8.5 * std::f32::consts::TAU).sin() * 0.08) + 0.96;
-                                    let young_r = 128.0 + gd0 * 0.5;
-                                    let young_g = 160.0 + gd1 * 0.5;
-                                    let young_b = 60.0 + gd2 * 0.4;
-                                    let gold_r = f32::from(wt[0]) * 1.06 + 10.0;
-                                    let gold_g = f32::from(wt[1]) * 1.02 + 6.0;
-                                    let gold_b = f32::from(wt[2]) * 0.85;
-                                    cr = (young_r + (gold_r - young_r) * maturity) * row_wave;
-                                    cg = (young_g + (gold_g - young_g) * maturity) * row_wave;
-                                    cb = (young_b + (gold_b - young_b) * maturity) * row_wave;
-                                    if season == 3 {
-                                        cr = cr * 0.38 + 220.0 * 0.62;
-                                        cg = cg * 0.38 + 228.0 * 0.62;
-                                        cb = cb * 0.38 + 234.0 * 0.62;
-                                    }
-                                }
-                                _ => {
-                                    // Lush sunlit enclosed cattle pasture grass!
-                                    if season != 3 {
-                                        cr = (132.0 + dapple * 28.0 + gd0 * 0.72).clamp(0.0, 255.0);
-                                        cg = (158.0 + dapple * 24.0 + gd1 * 0.76).clamp(0.0, 255.0);
-                                        cb = (58.0 + dapple * 12.0 + gd2 * 0.55).clamp(0.0, 255.0);
-                                    }
-                                }
-                            }
-                            // Soft interior cast shadow right below N/W dry-stone walls
-                            let in_wall_shadow = (w_n && ly_t < -0.5 + wall_th + 0.045)
-                                || (w_w && lx_t < -0.5 + wall_th + 0.045);
-                            if in_wall_shadow {
-                                cr *= 0.84;
-                                cg *= 0.84;
-                                cb *= 0.84;
-                            }
-                        }
-                    }
-
-                    // 3) Subtle, understated dashed cartographic county border (blends softly into terrain!)
-                    let my_c = map.county[tidx];
-                    if my_c != 0 {
-                        let lx_t = tx - itx as f32;
-                        let ly_t = ty - ity as f32;
-                        let diff_c = |dx: i32, dy: i32| -> bool {
-                            let (nx, ny) = (itx + dx, ity + dy);
-                            if (0..MAP_DIM as i32).contains(&nx) && (0..MAP_DIM as i32).contains(&ny) {
-                                let oc = map.county[ny as usize * MAP_DIM + nx as usize];
-                                oc != 0 && oc != my_c
-                            } else {
-                                false
-                            }
-                        };
-                        let bth = if far { 0.095 } else { 0.032 };
-                        let (on_h, on_v) = (
-                            (ly_t < -0.5 + bth && diff_c(0, -1)) || (ly_t > 0.5 - bth && diff_c(0, 1)),
-                            (lx_t < -0.5 + bth && diff_c(-1, 0)) || (lx_t > 0.5 - bth && diff_c(1, 0)),
-                        );
-                        if on_h || on_v {
-                            let along = if on_h { tx } else { ty };
-                            let dash = far || ((along * 3.5).rem_euclid(1.0) < 0.62);
-                            if dash {
-                                let alpha = if far { 0.36 } else { 0.25 };
-                                let (br, bg, bb) = if season == 3 {
-                                    (96.0, 108.0, 122.0)
-                                } else {
-                                    (58.0, 48.0, 30.0)
-                                };
-                                cr = cr * (1.0 - alpha) + br * alpha;
-                                cg = cg * (1.0 - alpha) + bg * alpha;
-                                cb = cb * (1.0 - alpha) + bb * alpha;
-                            }
-                        }
-                    }
-                }
-
-                [cr, cg, cb]
-            };
-
-            // Fog of war smooth feathered veil
-            let fg_v = bilerp_grid(&wf.fog_g, wtx, wty);
-            if fg_v > 0.02 {
-                let k = (fg_v * 1.15).clamp(0.0, 0.94);
-                r = r * (1.0 - k) + 22.0 * k;
-                g = g * (1.0 - k) + 20.0 * k;
-                b = b * (1.0 - k) + 18.0 * k;
-            }
-
-            let di = (row_off + px) * 4;
-            data[di] = r.clamp(0.0, 255.0) as u8;
-            data[di + 1] = g.clamp(0.0, 255.0) as u8;
-            data[di + 2] = b.clamp(0.0, 255.0) as u8;
-            data[di + 3] = 255;
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // PASS 2: Collect & Depth-Sort All High-Res Painted Isometric Props
-    // -----------------------------------------------------------------------
-    let s = SCALE as f32;
-    let zoom_s = if far { zoom.pitch as f32 / campaign::NEAR.pitch as f32 } else { 1.0 };
-    let mut props: Vec<Prop> = Vec::with_capacity(512);
-
-    let x_lo = (tx_min.floor() as i32 - 1).clamp(0, MAP_DIM as i32 - 1) as usize;
-    let x_hi = (tx_max.ceil() as i32 + 2).clamp(0, MAP_DIM as i32 - 1) as usize;
-    let y_lo = (ty_min.floor() as i32 - 1).clamp(0, MAP_DIM as i32 - 1) as usize;
-    let y_hi = (ty_max.ceil() as i32 + 2).clamp(0, MAP_DIM as i32 - 1) as usize;
+    let (frx0, fry0, frx1, fry1) = (rx0 as f32, ry0 as f32, rx1 as f32, ry1 as f32);
+    let mut props: Vec<Prop> = Vec::with_capacity(256);
 
     let to_pix = |tx: f32, ty: f32| -> (f32, f32) {
         let (sx, sy) = tile_to_screen_f(tx, ty, key.view, zoom);
         ((sx - clip.x0 as f32) * s, (sy - clip.y0 as f32) * s)
+    };
+
+    let mut push_if_visible = |p: Prop| {
+        let sh_cy = p.foot_y - 3.0 * zoom_s * s + p.shadow_dy;
+        let px0 = (p.cx - p.w * 0.5).min(p.cx + p.shadow_dx - p.shadow_rx);
+        let px1 = (p.cx + p.w * 0.5).max(p.cx + p.shadow_dx + p.shadow_rx);
+        let py0 = (p.foot_y - p.h).min(sh_cy - p.shadow_ry);
+        let py1 = p.foot_y.max(sh_cy + p.shadow_ry);
+        if px1 >= frx0 && px0 <= frx1 && py1 >= fry0 && py0 <= fry1 {
+            props.push(p);
+        }
     };
 
     for ty in y_lo..=y_hi {
@@ -857,7 +850,7 @@ pub(super) fn draw(
                             ty as f32 + wdy as f32 * 0.36 + ((h >> 8) % 10) as f32 * 0.02 - 0.10,
                         );
                         let sz = (24.0 + (h % 12) as f32) * s;
-                        props.push(Prop {
+                        push_if_visible(Prop {
                             atlas: PropAtlas::Mountains,
                             cell: 3,
                             cx,
@@ -889,7 +882,7 @@ pub(super) fn draw(
                     _ => (PropAtlas::WorldProps, 3),
                 };
                 let w_mult = if matches!(atlas, PropAtlas::Mountains) { 1.25 } else { 1.05 };
-                props.push(Prop {
+                push_if_visible(Prop {
                     atlas,
                     cell,
                     cx,
@@ -905,11 +898,10 @@ pub(super) fn draw(
                     shadow_dy: 2.0 * zoom_s * s,
                     shadow_alpha: 110,
                 });
-                // Small pine tree tucked on lower mountain flank (matches concept art!)
                 if !far && h % 2 == 0 {
                     let (px, py) = to_pix(tx as f32 - 0.28, ty as f32 + 0.24);
                     let tsz = (28.0 + (h % 8) as f32) * s;
-                    props.push(Prop {
+                    push_if_visible(Prop {
                         atlas: PropAtlas::Forest,
                         cell: if h & 16 != 0 { 0 } else { 1 },
                         cx: px,
@@ -929,7 +921,7 @@ pub(super) fn draw(
                 continue;
             }
 
-            // 3. Dense Lush Conifer & Oak Forests (overlapping depth-sorted canopies!)
+            // 3. Dense Lush Conifer & Oak Forests
             if is_woodland(map, idx) {
                 let count = if far { 1 } else { 3 + (h % 2) as usize };
                 for k in 0..count {
@@ -938,23 +930,14 @@ pub(super) fn draw(
                     let oy = if far { 0.0 } else { (((hk >> 8) & 0xFF) as f32 / 255.0 - 0.5) * 0.78 };
                     let (cx, cy) = to_pix(tx as f32 + ox, ty as f32 + oy);
                     let cell = match season {
-                        2 => {
-                            // Autumn: dark evergreens + golden beech + rich russet-amber autumn oak!
-                            [0, 1, 2, 5, 6, 7, 7][(hk as usize >> 16) % 7]
-                        }
-                        3 => {
-                            // Winter: lush spruce/pine evergreens + frosted oak clumps
-                            [0, 1, 2, 2, 3, 4][(hk as usize >> 16) % 6]
-                        }
-                        _ => {
-                            // Spring/Summer: rich AoE2 mix of spruce clumps & sunlit oaks/beeches!
-                            [0, 1, 2, 2, 4, 5, 6][(hk as usize >> 16) % 7]
-                        }
+                        2 => [0, 1, 2, 5, 6, 7, 7][(hk as usize >> 16) % 7],
+                        3 => [0, 1, 2, 2, 3, 4][(hk as usize >> 16) % 6],
+                        _ => [0, 1, 2, 2, 4, 5, 6][(hk as usize >> 16) % 7],
                     };
                     let base_sz = if far {
                         22.0 + (hk % 6) as f32
                     } else if matches!(cell, 1 | 2 | 6) {
-                        44.0 + (hk % 14) as f32 // multi-tree clumps slightly fuller
+                        44.0 + (hk % 14) as f32
                     } else {
                         36.0 + (hk % 12) as f32
                     };
@@ -966,7 +949,7 @@ pub(super) fn draw(
                         2 => [shade * 1.06, shade * 0.96, shade * 0.88],
                         _ => [shade * 0.92, shade * 0.98, shade * 1.04],
                     };
-                    props.push(Prop {
+                    push_if_visible(Prop {
                         atlas: PropAtlas::Forest,
                         cell,
                         cx,
@@ -994,7 +977,7 @@ pub(super) fn draw(
                     if far {
                         let (cx, cy) = to_pix(tx as f32 + 0.5, ty as f32 + 0.5);
                         let sz = 52.0 * zoom_s * s;
-                        props.push(Prop {
+                        push_if_visible(Prop {
                             atlas: PropAtlas::Towns,
                             cell: 0,
                             cx,
@@ -1011,28 +994,19 @@ pub(super) fn draw(
                             shadow_alpha: 115,
                         });
                     } else {
-                        // Cohesive medieval village around a central stone well (exact concept art composition!)
-                        // Offsets relative to the 2x2 town center (tx+0.5, ty+0.5)
                         let layout: [(f32, f32, PropAtlas, usize, f32, bool); 7] = [
-                            // Manor house / Guildhall anchored north-west
                             (0.08, 0.05, PropAtlas::Towns, 0, 56.0, false),
-                            // Yeoman thatched farmhouse north-east
                             (1.02, 0.14, PropAtlas::Towns, 1, 48.0, false),
-                            // Barn & granary west
                             (-0.18, 0.76, PropAtlas::Towns, 5, 44.0, false),
-                            // Central stone village well right in the sunlit town square!
                             (0.56, 0.58, PropAtlas::Towns, 4, 24.0, false),
-                            // Red-tile village cottage south
                             (0.40, 1.12, PropAtlas::Towns, 2, 46.0, false),
-                            // Thatched peasant cottage south-east
                             (1.12, 0.96, PropAtlas::Towns, 3, 44.0, true),
-                            // Wooden grain supply cart beside the town square!
                             (0.84, 0.72, PropAtlas::Livestock, 5, 22.0, false),
                         ];
                         for &(dx, dy, atlas, cell, sz_log, flip) in &layout {
                             let (cx, cy) = to_pix(tx as f32 + dx, ty as f32 + dy);
                             let sz = sz_log * s;
-                            props.push(Prop {
+                            push_if_visible(Prop {
                                 atlas,
                                 cell,
                                 cx,
@@ -1054,12 +1028,12 @@ pub(super) fn draw(
                 continue;
             }
 
-            // 5. Standalone Dwelling Plots (`flags::PLOT`) — cottage or charred ruin
+            // 5. Standalone Dwelling Plots (`flags::PLOT`)
             if f & flags::PLOT != 0 {
                 let (cx, cy) = to_pix(tx as f32, ty as f32);
                 let burnt = map.terrain[idx] == terrain::DWELLING_BURNT;
                 let sz = (if far { 26.0 } else { 36.0 }) * zoom_s * s;
-                props.push(Prop {
+                push_if_visible(Prop {
                     atlas: if burnt { PropAtlas::Livestock } else { PropAtlas::Towns },
                     cell: if burnt { 7 } else if h & 1 == 0 { 3 } else { 2 },
                     cx,
@@ -1092,13 +1066,13 @@ pub(super) fn draw(
                         let (cx, cy) = to_pix(tx as f32 + 0.5, ty as f32 + 0.5);
                         let sz = (if far { 68.0 } else { 104.0 }) * zoom_s * s;
                         let (atlas, cell) = match level {
-                            1 => (PropAtlas::Castles, 0),    // Palisade / Motte & Bailey
-                            2 => (PropAtlas::Castles, 1),    // Timber & Stone Keep
-                            3 => (PropAtlas::CastleKeep, 0), // Stone Keep
-                            4 => (PropAtlas::Castles, 2),    // Stone Castle
-                            _ => (PropAtlas::Castles, 3),    // Royal Castle
+                            1 => (PropAtlas::Castles, 0),
+                            2 => (PropAtlas::Castles, 1),
+                            3 => (PropAtlas::CastleKeep, 0),
+                            4 => (PropAtlas::Castles, 2),
+                            _ => (PropAtlas::Castles, 3),
                         };
-                        props.push(Prop {
+                        push_if_visible(Prop {
                             atlas,
                             cell,
                             cx,
@@ -1118,7 +1092,6 @@ pub(super) fn draw(
                     continue;
                 }
 
-                // Industry site (Quarry, Iron Mine, Lumber Camp, Blacksmith/Smithy)
                 if let Some(MapToggle::Industry(comm)) = industry::map_toggle_for_graphic(terr) {
                     let wrecked = matches!(map::industry_state(terr), Some((_, SiteState::Wrecked)));
                     let (cx, cy) = to_pix(tx as f32, ty as f32);
@@ -1133,7 +1106,7 @@ pub(super) fn draw(
                         }
                     };
                     let sz = (if far { 34.0 } else { sz_log }) * zoom_s * s;
-                    props.push(Prop {
+                    push_if_visible(Prop {
                         atlas,
                         cell,
                         cx,
@@ -1154,20 +1127,738 @@ pub(super) fn draw(
         }
     }
 
-    // Strict isometric painter's depth order (back-to-front by foot_y)
+    // Stable back-to-front painter's depth order (preserves row-major tie-break!)
     props.sort_by(|a, b| a.foot_y.total_cmp(&b.foot_y));
 
-    for prop in &props {
-        // 1. Directional SE contact & cast shadow grounded onto the terrain
-        draw_cast_shadow(
-            &mut pix,
+    let lx0 = rx0 / SCALE;
+    let lx1 = rx1 / SCALE;
+    let ly0 = ry0 / SCALE;
+    let ly1 = ry1 / SCALE;
+    let total_log_rows = ly1 - ly0;
+    let area = (rx1 - rx0) * (ry1 - ry0);
+    let max_threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(6);
+    let bands = if area >= 60_000 && total_log_rows >= 8 && max_threads > 1 {
+        max_threads.min(total_log_rows / 4).max(1)
+    } else {
+        1
+    };
+
+    let row_stride_bytes = pw * 4;
+    let full_data = pix.data_mut();
+    let band_slice = &mut full_data[ly0 * SCALE * row_stride_bytes..ly1 * SCALE * row_stride_bytes];
+
+    if bands <= 1 {
+        render_band(
+            band_slice,
+            pw,
+            wf,
+            map,
+            &props,
+            clip,
+            origin_cx,
+            origin_cy,
+            inv_hp,
+            inv_rs,
+            season,
+            far,
+            has_fog,
+            zoom_s,
+            lx0,
+            lx1,
+            ly0,
+            ly1,
+        );
+        return;
+    }
+
+    // Fan out disjoint horizontal bands across CPU cores (zero locks, 100% bit-exact!).
+    std::thread::scope(|scope| {
+        let mut rem_slice = band_slice;
+        let mut cur_ly = ly0;
+        let mut rem_rows = total_log_rows;
+        for b in 0..bands {
+            let b_rows = rem_rows.div_ceil(bands - b);
+            let b_ly0 = cur_ly;
+            let b_ly1 = cur_ly + b_rows;
+            cur_ly = b_ly1;
+            rem_rows -= b_rows;
+            let (chunk, rest) = rem_slice.split_at_mut(b_rows * SCALE * row_stride_bytes);
+            rem_slice = rest;
+            let props_ref = &props;
+            if b + 1 == bands {
+                // Run final band on current thread to save one thread spawn
+                render_band(
+                    chunk,
+                    pw,
+                    wf,
+                    map,
+                    props_ref,
+                    clip,
+                    origin_cx,
+                    origin_cy,
+                    inv_hp,
+                    inv_rs,
+                    season,
+                    far,
+                    has_fog,
+                    zoom_s,
+                    lx0,
+                    lx1,
+                    b_ly0,
+                    b_ly1,
+                );
+            } else {
+                scope.spawn(move || {
+                    render_band(
+                        chunk,
+                        pw,
+                        wf,
+                        map,
+                        props_ref,
+                        clip,
+                        origin_cx,
+                        origin_cy,
+                        inv_hp,
+                        inv_rs,
+                        season,
+                        far,
+                        has_fog,
+                        zoom_s,
+                        lx0,
+                        lx1,
+                        b_ly0,
+                        b_ly1,
+                    );
+                });
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_band(
+    data: &mut [u8],
+    pw: usize,
+    wf: &WorldFields,
+    map: &CampaignMap,
+    props: &[Prop],
+    clip: l2_view::Clip,
+    origin_cx: f32,
+    origin_cy: f32,
+    inv_hp: f32,
+    inv_rs: f32,
+    season: usize,
+    far: bool,
+    has_fog: bool,
+    zoom_s: f32,
+    lx0: usize,
+    lx1: usize,
+    ly0: usize,
+    ly1: usize,
+) {
+    let inv_scale = 1.0 / SCALE as f32;
+    let grass_tex = art_pack::grass();
+    let water_tex = art_pack::water();
+    let earth_tex = art_pack::earth();
+    let wheat_tex = art_pack::wheat();
+    let snow_tex = art_pack::snow();
+    let tex_world_scale = if far { 16.0_f32 } else { 58.0_f32 };
+    let noise_lut = &*NOISE_LUT;
+    let fbm_lut = &*FBM_LUT;
+    let warp_lut = &*WARP_LUT;
+    let grass_mean = grass_tex.mean;
+    let earth_mean = earth_tex.mean[0];
+
+    let gw = lx1 - lx0 + 1;
+    let gh = ly1 - ly0 + 1;
+    let mut smooth_grid = vec![SmoothSample::default(); gw * gh];
+    for gy in 0..gh {
+        let ly = (clip.y0 + (ly0 + gy) as i32) as f32;
+        let v = (ly - origin_cy) * inv_rs;
+        let row = gy * gw;
+        for gx in 0..gw {
+            let lx = (clip.x0 + (lx0 + gx) as i32) as f32;
+            let u = (lx - origin_cx) * inv_hp;
+            let tx = 0.5 * (u + v);
+            let ty = 0.5 * (v - u);
+            let [warp_x, warp_y] = sample_warp(warp_lut, tx * 1.15, ty * 1.15);
+            let wtx = tx + warp_x;
+            let wty = ty + warp_y;
+            let [land, wood, mtn, pad] = bilerp_fields4(&wf.fields4, wtx, wty);
+            let (dapple, slope) = if land >= 0.42 {
+                (
+                    sample_fbm(fbm_lut, tx * 0.55, ty * 0.55, 51, 73),
+                    bilerp_grid(&wf.slope, tx, ty),
+                )
+            } else {
+                (0.5, 0.0)
+            };
+            let fg = if has_fog { bilerp_grid(&wf.fog_g, wtx, wty) } else { 0.0 };
+            smooth_grid[row + gx] = SmoothSample { land, wood, mtn, pad, dapple, slope, fog: fg };
+        }
+    }
+
+    const SUB_T: [f32; SCALE] = [1.0 / 6.0, 0.5, 5.0 / 6.0];
+    let du_sub = inv_scale * inv_hp;
+    let dv_sub = inv_scale * inv_rs;
+    let band_py0 = ly0 * SCALE;
+
+    for ly_idx in ly0..ly1 {
+        let gy = ly_idx - ly0;
+        let g_row0 = gy * gw;
+        let g_row1 = (gy + 1) * gw;
+        let v_base = ((clip.y0 + ly_idx as i32) as f32 - origin_cy) * inv_rs;
+        let local_py_base = (ly_idx - ly0) * SCALE;
+
+        for lx_idx in lx0..lx1 {
+            let gx = lx_idx - lx0;
+            let s00 = smooth_grid[g_row0 + gx];
+            let s10 = smooth_grid[g_row0 + gx + 1];
+            let s01 = smooth_grid[g_row1 + gx];
+            let s11 = smooth_grid[g_row1 + gx + 1];
+
+            let u_base = ((clip.x0 + lx_idx as i32) as f32 - origin_cx) * inv_hp;
+            let px_base = lx_idx * SCALE;
+
+            let max_land = s00.land.max(s10.land).max(s01.land).max(s11.land);
+            let min_land = s00.land.min(s10.land).min(s01.land).min(s11.land);
+            let max_fog = s00.fog.max(s10.fog).max(s01.fog).max(s11.fog);
+
+            // FAST PATH A: Pure open water block
+            if max_land < 0.32 && max_fog <= 0.02 {
+                let land_avg = 0.25 * (s00.land + s10.land + s01.land + s11.land);
+                let shoal = ((land_avg - 0.16) * (1.0 / 0.34)).clamp(0.0, 1.0);
+                let mr = 0.42 + shoal * 0.42;
+                let mg = 0.64 + shoal * 0.38;
+                let mb = 0.86 + shoal * 0.20;
+                let ar = 8.0 + shoal * 24.0 + if season == 3 { 10.0 } else { 0.0 };
+                let ag = 18.0 + shoal * 34.0 + if season == 3 { 14.0 } else { 0.0 };
+                let ab = 28.0 + shoal * 18.0 + if season == 3 { 22.0 } else { 0.0 };
+                for sy in 0..SCALE {
+                    let v = v_base + (sy as f32 + 0.5) * dv_sub;
+                    let wv = (v * tex_world_scale) as i32;
+                    let wv2 = (wv >> 1) - 41;
+                    let row_off = (local_py_base + sy) * pw + px_base;
+                    for sx in 0..SCALE {
+                        let u = u_base + (sx as f32 + 0.5) * du_sub;
+                        let wu = (u * tex_world_scale) as i32;
+                        let wt = water_tex.sample_u8(wu, wv);
+                        let wt2 = water_tex.sample_u8((wu >> 1) + 73, wv2);
+                        let wr = f32::from(wt[0]) * 0.65 + f32::from(wt2[0]) * 0.35;
+                        let wg = f32::from(wt[1]) * 0.65 + f32::from(wt2[1]) * 0.35;
+                        let wb = f32::from(wt[2]) * 0.65 + f32::from(wt2[2]) * 0.35;
+                        let di = (row_off + sx) * 4;
+                        data[di] = (wr * mr + ar).clamp(0.0, 255.0) as u8;
+                        data[di + 1] = (wg * mg + ag).clamp(0.0, 255.0) as u8;
+                        data[di + 2] = (wb * mb + ab).clamp(0.0, 255.0) as u8;
+                        data[di + 3] = 255;
+                    }
+                }
+                continue;
+            }
+
+            let max_mtn = s00.mtn.max(s10.mtn).max(s01.mtn).max(s11.mtn);
+            let max_pad = s00.pad.max(s10.pad).max(s01.pad).max(s11.pad);
+            let center_u = u_base + 1.5 * du_sub;
+            let center_v = v_base + 1.5 * dv_sub;
+            let c_tx = 0.5 * (center_u + center_v);
+            let c_ty = 0.5 * (center_v - center_u);
+            let c_itx = fast_round(c_tx);
+            let c_ity = fast_round(c_ty);
+            let c_spec = if (c_itx as u32) < MAP_DIM as u32 && (c_ity as u32) < MAP_DIM as u32 {
+                let near_tile_edge = (c_tx - c_itx as f32).abs() > 0.46 || (c_ty - c_ity as f32).abs() > 0.46;
+                if near_tile_edge { 0xFF } else { wf.tile_special[c_ity as usize * MAP_DIM + c_itx as usize] }
+            } else {
+                0xFF
+            };
+
+            // FAST PATH B: Pure land interior (meadow or woodland)
+            if min_land >= 0.74 && max_fog <= 0.02 && c_spec == 0 {
+                let dapple = 0.25 * (s00.dapple + s10.dapple + s01.dapple + s11.dapple);
+                let slope = 0.25 * (s00.slope + s10.slope + s01.slope + s11.slope);
+                let wd = 0.25 * (s00.wood + s10.wood + s01.wood + s11.wood);
+                let need_earth = max_mtn > 0.05 || max_pad > 0.14;
+                if season == 3 && wd <= 0.04 && !need_earth {
+                    let add_r = slope * 0.62 - (1.0 - dapple) * 14.0;
+                    let add_g = slope * 0.66 - (1.0 - dapple) * 10.0;
+                    let add_b = slope * 0.72 - (1.0 - dapple) * 4.0;
+                    for sy in 0..SCALE {
+                        let v = v_base + (sy as f32 + 0.5) * dv_sub;
+                        let wv = (v * tex_world_scale) as i32;
+                        let wv2 = (wv >> 1) + 40;
+                        let row_off = (local_py_base + sy) * pw + px_base;
+                        for sx in 0..SCALE {
+                            let u = u_base + (sx as f32 + 0.5) * du_sub;
+                            let wu = (u * tex_world_scale) as i32;
+                            let st = snow_tex.sample_u8(wu, wv);
+                            let st2 = snow_tex.sample_u8((wu >> 1) + 120, wv2);
+                            let sr = f32::from(st[0]) * 0.72 + f32::from(st2[0]) * 0.28 + add_r;
+                            let sg = f32::from(st[1]) * 0.72 + f32::from(st2[1]) * 0.28 + add_g;
+                            let sb = f32::from(st[2]) * 0.72 + f32::from(st2[2]) * 0.28 + add_b;
+                            let di = (row_off + sx) * 4;
+                            data[di] = sr.clamp(0.0, 255.0) as u8;
+                            data[di + 1] = sg.clamp(0.0, 255.0) as u8;
+                            data[di + 2] = sb.clamp(0.0, 255.0) as u8;
+                            data[di + 3] = 255;
+                        }
+                    }
+                    continue;
+                } else if season != 3 && !need_earth {
+                    let (mut br, mut bg, mut bb) = match season {
+                        0 => (
+                            110.0 + dapple * 46.0 + slope * 0.85,
+                            140.0 + dapple * 36.0 + slope * 0.90,
+                            54.0 + dapple * 20.0 + slope * 0.45,
+                        ),
+                        1 => (
+                            126.0 + dapple * 48.0 + slope * 0.90,
+                            144.0 + dapple * 32.0 + slope * 0.88,
+                            56.0 + dapple * 18.0 + slope * 0.42,
+                        ),
+                        _ => (
+                            146.0 + dapple * 44.0 + slope * 0.88,
+                            132.0 + dapple * 28.0 + slope * 0.78,
+                            58.0 + dapple * 16.0 + slope * 0.40,
+                        ),
+                    };
+                    let (mut kr, mut kg, mut kb) = (0.62_f32, 0.68_f32, 0.52_f32);
+                    if wd > 0.04 {
+                        let k = ((wd - 0.04) * (1.0 / 0.58)).clamp(0.0, 0.82);
+                        br += (66.0 - br) * k;
+                        bg += (92.0 - bg) * k;
+                        bb += (42.0 - bb) * k;
+                        kr *= 1.0 - 0.45 * k;
+                        kg *= 1.0 - 0.40 * k;
+                        kb *= 1.0 - 0.55 * k;
+                    }
+                    let base_r = br - grass_mean[0] * kr;
+                    let base_g = bg - grass_mean[1] * kg;
+                    let base_b = bb - grass_mean[2] * kb;
+                    let do_flowers = !far && season <= 1 && wd <= 0.04;
+                    for sy in 0..SCALE {
+                        let v = v_base + (sy as f32 + 0.5) * dv_sub;
+                        let wv = (v * tex_world_scale) as i32;
+                        let row_off = (local_py_base + sy) * pw + px_base;
+                        for sx in 0..SCALE {
+                            let u = u_base + (sx as f32 + 0.5) * du_sub;
+                            let wu = (u * tex_world_scale) as i32;
+                            let gt = grass_tex.sample_u8(wu, wv);
+                            let mut cr = base_r + f32::from(gt[0]) * kr;
+                            let mut cg = base_g + f32::from(gt[1]) * kg;
+                            let mut cb = base_b + f32::from(gt[2]) * kb;
+                            if do_flowers {
+                                let fu = u * 9.0;
+                                let fv = v * 9.0;
+                                let i_fu = fast_floor(fu);
+                                let i_fv = fast_floor(fv);
+                                let fl = hash2(i_fu, i_fv, 0x91);
+                                if fl & 0x7F == 0 {
+                                    let fx = (fu - i_fu as f32) - 0.5;
+                                    let fy = (fv - i_fv as f32) - 0.5;
+                                    if fx * fx + fy * fy < 0.045 {
+                                        if fl & 0x80 != 0 {
+                                            cr = 248.0; cg = 244.0; cb = 216.0;
+                                        } else {
+                                            cr = 246.0; cg = 216.0; cb = 92.0;
+                                        }
+                                    }
+                                }
+                            }
+                            let di = (row_off + sx) * 4;
+                            data[di] = cr.clamp(0.0, 255.0) as u8;
+                            data[di + 1] = cg.clamp(0.0, 255.0) as u8;
+                            data[di + 2] = cb.clamp(0.0, 255.0) as u8;
+                            data[di + 3] = 255;
+                        }
+                    }
+                    continue;
+                }
+            }
+
+            // FULL-DETAIL 3x PATH
+            for sy in 0..SCALE {
+                let ty_sub = SUB_T[sy];
+                let ty1 = 1.0 - ty_sub;
+                let v = v_base + (sy as f32 + 0.5) * dv_sub;
+                let wv = (v * tex_world_scale) as i32;
+                let row_off = (local_py_base + sy) * pw + px_base;
+
+                for sx in 0..SCALE {
+                    let tx_sub = SUB_T[sx];
+                    let tx1 = 1.0 - tx_sub;
+                    let w00 = tx1 * ty1;
+                    let w10 = tx_sub * ty1;
+                    let w01 = tx1 * ty_sub;
+                    let w11 = tx_sub * ty_sub;
+
+                    let land_v = s00.land * w00 + s10.land * w10 + s01.land * w01 + s11.land * w11;
+                    let u = u_base + (sx as f32 + 0.5) * du_sub;
+                    let tx = 0.5 * (u + v);
+                    let ty = 0.5 * (v - u);
+                    let wu = (u * tex_world_scale) as i32;
+
+                    let [mut r, mut g, mut b] = if land_v < 0.50 {
+                        let wt = water_tex.sample_u8(wu, wv);
+                        let wt2 = water_tex.sample_u8((wu >> 1) + 73, (wv >> 1) - 41);
+                        let wr = f32::from(wt[0]) * 0.65 + f32::from(wt2[0]) * 0.35;
+                        let wg = f32::from(wt[1]) * 0.65 + f32::from(wt2[1]) * 0.35;
+                        let wb = f32::from(wt[2]) * 0.65 + f32::from(wt2[2]) * 0.35;
+                        let shoal = ((land_v - 0.16) * (1.0 / 0.34)).clamp(0.0, 1.0);
+                        let mut cr = wr * (0.42 + shoal * 0.42) + 8.0 + shoal * 24.0;
+                        let mut cg = wg * (0.64 + shoal * 0.38) + 18.0 + shoal * 34.0;
+                        let mut cb = wb * (0.86 + shoal * 0.20) + 28.0 + shoal * 18.0;
+                        if season == 3 {
+                            cr += 10.0;
+                            cg += 14.0;
+                            cb += 22.0;
+                        }
+                        if land_v > 0.32 {
+                            let foam_band = 1.0 - ((land_v - 0.445).abs() * (1.0 / 0.055)).min(1.0);
+                            let wave_ripple = sample_fbm(fbm_lut, tx * 4.2, ty * 4.2, 89, 11);
+                            let foam = (foam_band * (0.48 + 0.72 * wave_ripple)).clamp(0.0, 0.88);
+                            let foam2_band = 1.0 - ((land_v - 0.355).abs() * (1.0 / 0.028)).min(1.0);
+                            let foam2 = (foam2_band * (wave_ripple - 0.42).max(0.0) * 1.1).clamp(0.0, 0.45);
+                            let f_tot = foam.max(foam2);
+                            cr += (242.0 - cr) * f_tot;
+                            cg += (248.0 - cg) * f_tot;
+                            cb += (246.0 - cb) * f_tot;
+                        }
+                        [cr, cg, cb]
+                    } else {
+                        let wd = s00.wood * w00 + s10.wood * w10 + s01.wood * w01 + s11.wood * w11;
+                        let mt = s00.mtn * w00 + s10.mtn * w10 + s01.mtn * w01 + s11.mtn * w11;
+                        let pd = s00.pad * w00 + s10.pad * w10 + s01.pad * w01 + s11.pad * w11;
+                        let dapple = s00.dapple * w00 + s10.dapple * w10 + s01.dapple * w01 + s11.dapple * w11;
+                        let slope = s00.slope * w00 + s10.slope * w10 + s01.slope * w01 + s11.slope * w11;
+
+                        let (gd0, gd1, gd2) = if season != 3 || wd > 0.04 {
+                            let gt = grass_tex.sample_u8(wu, wv);
+                            (
+                                (f32::from(gt[0]) - grass_mean[0]) * 0.62,
+                                (f32::from(gt[1]) - grass_mean[1]) * 0.68,
+                                (f32::from(gt[2]) - grass_mean[2]) * 0.52,
+                            )
+                        } else {
+                            (0.0, 0.0, 0.0)
+                        };
+
+                        let (mut cr, mut cg, mut cb) = match season {
+                            0 => (
+                                110.0 + dapple * 46.0 + gd0 + slope * 0.85,
+                                140.0 + dapple * 36.0 + gd1 + slope * 0.90,
+                                54.0 + dapple * 20.0 + gd2 + slope * 0.45,
+                            ),
+                            1 => (
+                                126.0 + dapple * 48.0 + gd0 + slope * 0.90,
+                                144.0 + dapple * 32.0 + gd1 + slope * 0.88,
+                                56.0 + dapple * 18.0 + gd2 + slope * 0.42,
+                            ),
+                            2 => (
+                                146.0 + dapple * 44.0 + gd0 + slope * 0.88,
+                                132.0 + dapple * 28.0 + gd1 + slope * 0.78,
+                                58.0 + dapple * 16.0 + gd2 + slope * 0.40,
+                            ),
+                            _ => {
+                                let st = snow_tex.sample_u8(wu, wv);
+                                let st2 = snow_tex.sample_u8((wu >> 1) + 120, (wv >> 1) + 40);
+                                let sr = f32::from(st[0]) * 0.72 + f32::from(st2[0]) * 0.28;
+                                let sg = f32::from(st[1]) * 0.72 + f32::from(st2[1]) * 0.28;
+                                let sb = f32::from(st[2]) * 0.72 + f32::from(st2[2]) * 0.28;
+                                (
+                                    sr + slope * 0.62 - (1.0 - dapple) * 14.0,
+                                    sg + slope * 0.66 - (1.0 - dapple) * 10.0,
+                                    sb + slope * 0.72 - (1.0 - dapple) * 4.0,
+                                )
+                            }
+                        };
+
+                        if wd > 0.04 {
+                            let k = ((wd - 0.04) * (1.0 / 0.58)).clamp(0.0, 0.82);
+                            let (fr, fg, fb) = if season == 3 {
+                                (134.0 + gd0 * 0.4, 154.0 + gd1 * 0.4, 162.0 + gd2 * 0.4)
+                            } else {
+                                (66.0 + gd0 * 0.55, 92.0 + gd1 * 0.60, 42.0 + gd2 * 0.45)
+                            };
+                            cr += (fr - cr) * k;
+                            cg += (fg - cg) * k;
+                            cb += (fb - cb) * k;
+                        }
+
+                        let mut ed_cached: Option<f32> = None;
+                        let mut earth_detail = || -> f32 {
+                            *ed_cached.get_or_insert_with(|| {
+                                let et = earth_tex.sample_u8(wu, wv);
+                                (f32::from(et[0]) - earth_mean) * 0.45
+                            })
+                        };
+
+                        if mt > 0.05 {
+                            let ed = earth_detail();
+                            let k = ((mt - 0.05) * (1.0 / 0.55)).clamp(0.0, 0.85);
+                            let (mr, mg, mb) = if season == 3 {
+                                (158.0 + ed + slope, 164.0 + ed + slope, 170.0 + ed + slope)
+                            } else {
+                                (142.0 + ed + slope, 130.0 + ed * 0.9 + slope * 0.9, 102.0 + ed * 0.7 + slope * 0.7)
+                            };
+                            cr += (mr - cr) * k;
+                            cg += (mg - cg) * k;
+                            cb += (mb - cb) * k;
+                        }
+
+                        if land_v < 0.74 {
+                            let ed = earth_detail();
+                            let sand_k = ((0.74 - land_v) * (1.0 / 0.24)).clamp(0.0, 1.0);
+                            let smooth_s = sand_k * sand_k * (3.0 - 2.0 * sand_k);
+                            let (sr, sg, sb) = if season == 3 {
+                                (196.0 + ed * 0.5, 194.0 + ed * 0.5, 184.0 + ed * 0.5)
+                            } else {
+                                (226.0 + ed * 0.55, 198.0 + ed * 0.48, 144.0 + ed * 0.38)
+                            };
+                            cr += (sr - cr) * smooth_s;
+                            cg += (sg - cg) * smooth_s;
+                            cb += (sb - cb) * smooth_s;
+                        }
+
+                        if pd > 0.14 {
+                            let ed = earth_detail();
+                            let k = ((pd - 0.14) * (1.0 / 0.56)).clamp(0.0, 0.72);
+                            let (pr, pg, pb) = if season == 3 {
+                                (178.0 + ed * 0.6, 172.0 + ed * 0.5, 160.0 + ed * 0.5)
+                            } else {
+                                (196.0 + ed * 0.75, 162.0 + ed * 0.65, 114.0 + ed * 0.50)
+                            };
+                            cr += (pr - cr) * k;
+                            cg += (pg - cg) * k;
+                            cb += (pb - cb) * k;
+                        }
+
+                        let itx = fast_round(tx);
+                        let ity = fast_round(ty);
+                        if (itx as u32) < MAP_DIM as u32 && (ity as u32) < MAP_DIM as u32 {
+                            let tidx = ity as usize * MAP_DIM + itx as usize;
+                            let spec = wf.tile_special[tidx];
+
+                            if spec & SPEC_ROAD != 0 {
+                                let r_start = wf.road_offsets[tidx] as usize;
+                                let r_end = wf.road_offsets[tidx + 1] as usize;
+                                let [rw_x, rw_y] = sample_warp(warp_lut, tx * 2.4, ty * 2.4);
+                                let rpx = tx + rw_x * 0.46;
+                                let rpy = ty + rw_y * 0.46;
+                                let mut min_d2 = 9.0_f32;
+                                for &si in &wf.road_indices[r_start..r_end] {
+                                    let (ax, ay, bx, by) = wf.road_segs[si as usize];
+                                    let d2 = dist_sq_seg(rpx, rpy, ax, ay, bx, by);
+                                    if d2 < min_d2 {
+                                        min_d2 = d2;
+                                    }
+                                }
+                                let road_half = if far { 0.24 } else { 0.20 };
+                                let road_lim = road_half + 0.14;
+                                if min_d2 < road_lim * road_lim {
+                                    let ed = earth_detail();
+                                    let d = min_d2.sqrt();
+                                    let core = (1.0 - ((d - road_half * 0.55).max(0.0) / (road_half * 0.45 + 0.14))).clamp(0.0, 1.0);
+                                    let k = core * core * (3.0 - 2.0 * core);
+                                    let rut = (1.0 - ((d - road_half * 0.36).abs() * (1.0 / 0.055)).min(1.0)) * 0.14;
+                                    let (rr, rg, rb) = if season == 3 {
+                                        (168.0 + ed * 0.65, 152.0 + ed * 0.55, 132.0 + ed * 0.45)
+                                    } else {
+                                        (214.0 + ed * 0.72, 174.0 + ed * 0.62, 118.0 + ed * 0.48)
+                                    };
+                                    let shade = 1.0 - rut;
+                                    cr += (rr * shade - cr) * k * 0.92;
+                                    cg += (rg * shade - cg) * k * 0.92;
+                                    cb += (rb * shade - cb) * k * 0.92;
+                                }
+                            }
+
+                            if spec & SPEC_FARM != 0 {
+                                let fk = wf.farm_kind[tidx];
+                                let lx_t = tx - itx as f32;
+                                let ly_t = ty - ity as f32;
+                                let same = |dx: i32, dy: i32| -> bool {
+                                    let (nx, ny) = (itx + dx, ity + dy);
+                                    (nx as u32) < MAP_DIM as u32
+                                        && (ny as u32) < MAP_DIM as u32
+                                        && wf.farm_kind[ny as usize * MAP_DIM + nx as usize] == fk
+                                };
+                                let w_n = !same(0, -1);
+                                let w_s = !same(0, 1);
+                                let w_w = !same(-1, 0);
+                                let w_e = !same(1, 0);
+                                let wall_th = if far { 0.11 } else { 0.075 };
+                                let on_wall = (w_n && ly_t < -0.5 + wall_th)
+                                    || (w_s && ly_t > 0.5 - wall_th)
+                                    || (w_w && lx_t < -0.5 + wall_th)
+                                    || (w_e && lx_t > 0.5 - wall_th);
+                                let inside_margin = 0.02;
+                                let inside = (!w_n || ly_t >= -0.5 + inside_margin)
+                                    && (!w_s || ly_t <= 0.5 - inside_margin)
+                                    && (!w_w || lx_t >= -0.5 + inside_margin)
+                                    && (!w_e || lx_t <= 0.5 - inside_margin);
+
+                                if on_wall {
+                                    let st_n = smooth_noise_raw(noise_lut, tx * 14.0, ty * 14.0, 31, 59);
+                                    let sunlit_edge = (w_n && ly_t < -0.5 + wall_th * 0.55)
+                                        || (w_w && lx_t < -0.5 + wall_th * 0.55);
+                                    let boost = if sunlit_edge { 1.12 } else { 0.84 };
+                                    let base_s = 136.0 + st_n * 42.0;
+                                    if season == 3 {
+                                        cr = base_s * boost * 0.98 + 38.0;
+                                        cg = base_s * boost * 1.00 + 42.0;
+                                        cb = base_s * boost * 1.02 + 48.0;
+                                    } else {
+                                        cr = base_s * boost * 1.04;
+                                        cg = base_s * boost * 1.00;
+                                        cb = base_s * boost * 0.88;
+                                    }
+                                } else if inside {
+                                    match fk {
+                                        1 => {
+                                            let ed = earth_detail();
+                                            let fphase = tx * 9.0;
+                                            let tri = ((fphase - fast_floor(fphase) as f32) - 0.5).abs() * 2.0;
+                                            let ridge = 0.82 + tri * 0.34;
+                                            let (fr, fg, fb) = if season == 3 {
+                                                (168.0 + ed * 0.45, 166.0 + ed * 0.45, 164.0 + ed * 0.45)
+                                            } else {
+                                                (146.0 + ed * 0.7, 108.0 + ed * 0.6, 70.0 + ed * 0.45)
+                                            };
+                                            cr = fr * ridge;
+                                            cg = fg * ridge;
+                                            cb = fb * ridge;
+                                        }
+                                        2 => {
+                                            let wt = wheat_tex.sample_u8(wu, wv);
+                                            let maturity = (f32::from(wf.farm_stage[tidx]) * 0.1).clamp(0.15, 1.0);
+                                            let wphase = ty * 8.5;
+                                            let tri = ((wphase - fast_floor(wphase) as f32) - 0.5).abs() * 2.0;
+                                            let row_wave = 0.88 + tri * 0.16;
+                                            let young_r = 128.0 + gd0 * 0.5;
+                                            let young_g = 160.0 + gd1 * 0.5;
+                                            let young_b = 60.0 + gd2 * 0.4;
+                                            let gold_r = f32::from(wt[0]) * 1.06 + 10.0;
+                                            let gold_g = f32::from(wt[1]) * 1.02 + 6.0;
+                                            let gold_b = f32::from(wt[2]) * 0.85;
+                                            cr = (young_r + (gold_r - young_r) * maturity) * row_wave;
+                                            cg = (young_g + (gold_g - young_g) * maturity) * row_wave;
+                                            cb = (young_b + (gold_b - young_b) * maturity) * row_wave;
+                                            if season == 3 {
+                                                cr = cr * 0.38 + 220.0 * 0.62;
+                                                cg = cg * 0.38 + 228.0 * 0.62;
+                                                cb = cb * 0.38 + 234.0 * 0.62;
+                                            }
+                                        }
+                                        _ => {
+                                            if season != 3 {
+                                                cr = (132.0 + dapple * 28.0 + gd0 * 0.72).clamp(0.0, 255.0);
+                                                cg = (158.0 + dapple * 24.0 + gd1 * 0.76).clamp(0.0, 255.0);
+                                                cb = (58.0 + dapple * 12.0 + gd2 * 0.55).clamp(0.0, 255.0);
+                                            }
+                                        }
+                                    }
+                                    let in_wall_shadow = (w_n && ly_t < -0.5 + wall_th + 0.045)
+                                        || (w_w && lx_t < -0.5 + wall_th + 0.045);
+                                    if in_wall_shadow {
+                                        cr *= 0.84;
+                                        cg *= 0.84;
+                                        cb *= 0.84;
+                                    }
+                                }
+                            }
+
+                            if spec & SPEC_BORDER != 0 {
+                                let lx_t = tx - itx as f32;
+                                let ly_t = ty - ity as f32;
+                                let bth = if far { 0.095 } else { 0.032 };
+                                let near_edge = ly_t < -0.5 + bth
+                                    || ly_t > 0.5 - bth
+                                    || lx_t < -0.5 + bth
+                                    || lx_t > 0.5 - bth;
+                                if near_edge {
+                                    let my_c = map.county[tidx];
+                                    let diff_c = |dx: i32, dy: i32| -> bool {
+                                        let (nx, ny) = (itx + dx, ity + dy);
+                                        if (nx as u32) < MAP_DIM as u32 && (ny as u32) < MAP_DIM as u32 {
+                                            let oc = map.county[ny as usize * MAP_DIM + nx as usize];
+                                            oc != 0 && oc != my_c
+                                        } else {
+                                            false
+                                        }
+                                    };
+                                    let (on_h, on_v) = (
+                                        (ly_t < -0.5 + bth && diff_c(0, -1)) || (ly_t > 0.5 - bth && diff_c(0, 1)),
+                                        (lx_t < -0.5 + bth && diff_c(-1, 0)) || (lx_t > 0.5 - bth && diff_c(1, 0)),
+                                    );
+                                    if on_h || on_v {
+                                        let along = (if on_h { tx } else { ty }) * 3.5;
+                                        let dash = far || ((along - fast_floor(along) as f32) < 0.62);
+                                        if dash {
+                                            let alpha = if far { 0.36 } else { 0.25 };
+                                            let (br, bg, bb) = if season == 3 {
+                                                (96.0, 108.0, 122.0)
+                                            } else {
+                                                (58.0, 48.0, 30.0)
+                                            };
+                                            cr = cr * (1.0 - alpha) + br * alpha;
+                                            cg = cg * (1.0 - alpha) + bg * alpha;
+                                            cb = cb * (1.0 - alpha) + bb * alpha;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        [cr, cg, cb]
+                    };
+
+                    if max_fog > 0.02 {
+                        let fg_v = s00.fog * w00 + s10.fog * w10 + s01.fog * w01 + s11.fog * w11;
+                        if fg_v > 0.02 {
+                            let k = (fg_v * 1.15).clamp(0.0, 0.94);
+                            r = r * (1.0 - k) + 22.0 * k;
+                            g = g * (1.0 - k) + 20.0 * k;
+                            b = b * (1.0 - k) + 18.0 * k;
+                        }
+                    }
+
+                    let di = (row_off + sx) * 4;
+                    data[di] = r.clamp(0.0, 255.0) as u8;
+                    data[di + 1] = g.clamp(0.0, 255.0) as u8;
+                    data[di + 2] = b.clamp(0.0, 255.0) as u8;
+                    data[di + 3] = 255;
+                }
+            }
+        }
+    }
+
+    // PASS 2 (per-band, clipped strictly to this horizontal band)
+    let band_h = ((ly1 - ly0) * SCALE) as i32;
+    let y_off = band_py0 as i32;
+    let clip_i32 = ((lx0 * SCALE) as i32, y_off, (lx1 * SCALE) as i32, y_off + band_h);
+    let band_y0_f = y_off as f32;
+    let band_y1_f = (y_off + band_h) as f32;
+    let s = SCALE as f32;
+
+    for prop in props {
+        let sh_cy = prop.foot_y - 3.0 * zoom_s * s + prop.shadow_dy;
+        let py0 = (prop.foot_y - prop.h).min(sh_cy - prop.shadow_ry);
+        let py1 = prop.foot_y.max(sh_cy + prop.shadow_ry);
+        if py1 < band_y0_f || py0 > band_y1_f {
+            continue;
+        }
+        draw_cast_shadow_band(
+            data,
+            pw,
+            y_off,
+            band_h,
             prop.cx + prop.shadow_dx,
-            prop.foot_y - 3.0 * zoom_s * s + prop.shadow_dy,
+            sh_cy,
             prop.shadow_rx,
             prop.shadow_ry,
             prop.shadow_alpha,
+            clip_i32,
         );
-        // 2. High-res bilinear painted prop sprite
         let (img, cell_w): (&RawImage, usize) = match prop.atlas {
             PropAtlas::Forest => (art_pack::prop_camp_forest(), 256),
             PropAtlas::Mountains => (art_pack::prop_camp_mountains(), 320),
@@ -1177,8 +1868,11 @@ pub(super) fn draw(
             PropAtlas::CastleKeep => (art_pack::prop_castle_keep(), 256),
             PropAtlas::WorldProps => (art_pack::prop_world_props(), 256),
         };
-        art_pack::stamp_atlas_cell(
-            &mut pix,
+        art_pack::stamp_atlas_cell_band_rgba(
+            data,
+            pw,
+            y_off,
+            band_h,
             img,
             prop.cell * cell_w,
             cell_w,
@@ -1189,34 +1883,72 @@ pub(super) fn draw(
             prop.tint,
             prop.snow,
             prop.flip_x,
+            clip_i32,
         );
     }
-
-    canvas.blit_detail_opaque(pix.data(), pw, clip.x0, clip.y0, clip);
 }
 
-fn draw_cast_shadow(pix: &mut Pixmap, cx: f32, cy: f32, rx: f32, ry: f32, alpha: u8) {
+/// Zero-allocation elliptical radial-gradient ground shadow writer clipped strictly to `clip`
+/// inside a horizontal pixel band `y in [y_offset .. y_offset + band_h)`.
+#[allow(clippy::too_many_arguments)]
+fn draw_cast_shadow_band(
+    data: &mut [u8],
+    pitch: usize,
+    y_offset: i32,
+    band_h: i32,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    alpha: u8,
+    clip: (i32, i32, i32, i32),
+) {
     if rx < 1.5 || ry < 1.0 || alpha == 0 {
         return;
     }
-    let Some(path) = PathBuilder::from_circle(0.0, 0.0, 1.0) else { return };
-    let origin = Point::zero();
-    let paint = Paint {
-        shader: RadialGradient::new(
-            origin,
-            origin,
-            1.0,
-            vec![
-                GradientStop::new(0.0, Color::from_rgba8(22, 28, 16, alpha)),
-                GradientStop::new(0.55, Color::from_rgba8(22, 28, 16, alpha / 2)),
-                GradientStop::new(1.0, Color::from_rgba8(22, 28, 16, 0)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        )
-        .unwrap(),
-        ..Paint::default()
-    };
-    let transform = Transform::from_row(rx, 0.0, 0.0, ry, cx, cy);
-    pix.fill_path(&path, &paint, FillRule::Winding, transform, None);
+    let dw = pitch as i32;
+    let x0 = fast_floor(cx - rx).max(clip.0).max(0);
+    let y0 = fast_floor(cy - ry).max(clip.1).max(y_offset);
+    let x1 = (fast_floor(cx + rx) + 1).min(clip.2).min(dw);
+    let y1 = (fast_floor(cy + ry) + 1).min(clip.3).min(y_offset + band_h);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let inv_rx = 1.0 / rx;
+    let inv_ry = 1.0 / ry;
+    let max_a = f32::from(alpha);
+
+    for py in y0..y1 {
+        let ny = ((py as f32 + 0.5) - cy) * inv_ry;
+        let ny2 = ny * ny;
+        if ny2 >= 1.0 {
+            continue;
+        }
+        let max_nx = (1.0 - ny2).sqrt();
+        let row_x0 = fast_floor(cx - max_nx * rx).max(x0);
+        let row_x1 = (fast_floor(cx + max_nx * rx) + 1).min(x1);
+        let row_off = (py - y_offset) as usize * pitch;
+        for px in row_x0..row_x1 {
+            let nx = ((px as f32 + 0.5) - cx) * inv_rx;
+            let d2 = nx * nx + ny2;
+            if d2 >= 1.0 {
+                continue;
+            }
+            let r = d2.sqrt();
+            let falloff = if r < 0.55 {
+                1.0 - r * (0.5 / 0.55)
+            } else {
+                (1.0 - r) * (0.5 / 0.45)
+            };
+            let sa = (max_a * falloff) as u16;
+            if sa == 0 {
+                continue;
+            }
+            let inv = 255 - sa;
+            let di = (row_off + px as usize) * 4;
+            data[di] = ((22 * sa + u16::from(data[di]) * inv + 127) / 255) as u8;
+            data[di + 1] = ((28 * sa + u16::from(data[di + 1]) * inv + 127) / 255) as u8;
+            data[di + 2] = ((16 * sa + u16::from(data[di + 2]) * inv + 127) / 255) as u8;
+        }
+    }
 }
