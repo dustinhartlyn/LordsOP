@@ -57,7 +57,7 @@ pub(crate) fn draw_gateway_button(canvas: &mut Canvas, x: i32, y: i32, selected:
 pub(crate) fn draw_shield(canvas: &mut Canvas, x: i32, y: i32, index: usize, selected: bool) {
     const WIDTH: i32 = 60;
     const HEIGHT: i32 = 65;
-    // Recessed carved oak niche behind every shield
+    // Recessed carved dark-oak / warm-bronze heraldic niche behind every shield
     ui_chrome::panel(
         canvas,
         x - 6,
@@ -68,8 +68,9 @@ pub(crate) fn draw_shield(canvas: &mut Canvas, x: i32, y: i32, index: usize, sel
         if selected { Border::RivetedGold } else { Border::Bevel },
     );
     if selected {
-        // Warm golden backlit inner glow inside the chosen shield's niche
-        ui_chrome::rule(canvas, x - 3, y - 3, WIDTH + 6, HEIGHT + 6, [242, 202, 106, 48]);
+        // Subtle dark velvet recessed inset inside the gilded frame so the shield's
+        // cast shadow and metallic rim gleam naturally with high contrast
+        ui_chrome::rule(canvas, x - 3, y - 3, WIDTH + 6, HEIGHT + 6, [24, 16, 10, 96]);
     }
     ui_chrome::mini_shield(canvas, x, y, WIDTH, HEIGHT, index);
 }

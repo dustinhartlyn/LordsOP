@@ -4,10 +4,7 @@
 use std::cell::RefCell;
 
 use l2_view::{Canvas, Clip, detail::SCALE};
-use tiny_skia::{
-    Color, FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, Rect,
-    SpreadMode, Stroke, Transform,
-};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
 use super::art_pack;
 
@@ -468,26 +465,14 @@ pub(crate) fn path_orb(canvas: &mut Canvas, cx: i32, cy: i32, rgba: [u8; 4], act
     canvas.blit_detail(pix.data(), side, cx - R, cy - R, clip);
 }
 
-/// High-craft 3x beveled metallic medieval heater shield with embossed heraldic
-/// crest for all 5 noble houses (0=Crimson Crown, 1=Gold Eagle, 2=Iron Cross,
-/// 3=Purple Fleur-de-Lis, 4=Cobalt Tower & Star). Cached per `(w, h, slot)`.
+/// Painterly, physically-shaded 3x medieval heater shield sampled from the
+/// bundled `ui-shields.qoi` atlas for all 5 noble houses (0=Crimson Crown,
+/// 1=Gold Eagle, 2=Iron Cross & Boss, 3=Purple Fleur-de-Lis, 4=Cobalt Keep).
+/// Cached per `(w, h, slot)` for instant blitting on every frame.
 pub(crate) fn mini_shield(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32, index: usize) {
     if !canvas.has_detail() || w <= 0 || h <= 0 {
         return;
     }
-    // Primary enamel, secondary quarter shade, rim metal, primary emblem, emblem highlight
-    const HOUSES: [([u8; 3], [u8; 3], [u8; 3], [u8; 3], [u8; 3]); 5] = [
-        // 0: Royal Crimson — Gold Crown & Chevron
-        ([156, 30, 30], [116, 18, 22], [228, 188, 92], [238, 198, 94], [255, 236, 168]),
-        // 1: Sunlit Gold — Obsidian Imperial Eagle
-        ([206, 158, 44], [164, 118, 28], [244, 212, 122], [38, 30, 26], [96, 82, 68]),
-        // 2: Forged Iron — Silver & Gold Knightly Cross
-        ([84, 96, 108], [58, 68, 80], [198, 206, 214], [222, 228, 236], [246, 206, 112]),
-        // 3: Royal Purple — Burnished Gold Fleur-de-Lis
-        ([112, 46, 134], [78, 28, 98], [226, 188, 96], [242, 204, 102], [255, 240, 178]),
-        // 4: Sapphire Cobalt — Silver Keep Tower & Rising Star
-        ([36, 82, 162], [24, 56, 118], [214, 222, 234], [232, 238, 246], [248, 214, 116]),
-    ];
     let slot = index % 5;
     let pw = (w as usize) * SCALE;
     let ph = (h as usize) * SCALE;
@@ -506,372 +491,57 @@ pub(crate) fn mini_shield(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32, i
         return;
     }
 
-    let (base_rgb, dark_rgb, rim_rgb, crest_rgb, hi_rgb) = HOUSES[slot];
+    let atlas = art_pack::ui_shields();
+    let cell_w = atlas.width / 5;
+    let cell_h = atlas.height;
+    let src_x = slot * cell_w;
     let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
-    let t = Transform::from_scale(SCALE as f32, SCALE as f32);
-    let (fw, fh) = (w as f32, h as f32);
+    let dst = pix.data_mut();
+    let inv_w = cell_w as f32 / pw as f32;
+    let inv_h = cell_h as f32 / ph as f32;
+    let sw = atlas.width;
+    let s = &atlas.rgba;
 
-    let heater = |inset: f32, dx: f32, dy: f32| -> Option<tiny_skia::Path> {
-        let l = fw * (0.08 + inset) + dx;
-        let r = fw * (0.92 - inset) + dx;
-        let top = fh * (0.06 + inset * 0.9) + dy;
-        let mid_y = fh * (0.54 - inset * 0.15) + dy;
-        let bot = fh * (0.95 - inset * 1.1) + dy;
-        let cx = fw * 0.50 + dx;
-        let mut pb = PathBuilder::new();
-        pb.move_to(l, top);
-        pb.line_to(r, top);
-        pb.line_to(r, mid_y);
-        pb.quad_to(r - (r - cx) * 0.04, fh * (0.83 - inset * 0.4) + dy, cx, bot);
-        pb.quad_to(l + (cx - l) * 0.04, fh * (0.83 - inset * 0.4) + dy, l, mid_y);
-        pb.close();
-        pb.finish()
-    };
-
-    let mut p = Paint { anti_alias: true, ..Paint::default() };
-
-    // 1) Soft grounded drop shadow
-    if let Some(sh) = heater(0.0, (fw * 0.035).clamp(0.8, 2.2), (fh * 0.035).clamp(0.8, 2.4)) {
-        p.set_color_rgba8(10, 7, 5, 130);
-        pix.fill_path(&sh, &p, FillRule::Winding, t, None);
-    }
-
-    // 2) Outer forged dark-iron silhouette & burnished metallic rim
-    if let Some(outer) = heater(0.0, 0.0, 0.0) {
-        p.set_color_rgba8(24, 18, 12, 255);
-        pix.fill_path(&outer, &p, FillRule::Winding, t, None);
-        if let Some(rim_grad) = LinearGradient::new(
-            Point::from_xy(0.0, 0.0),
-            Point::from_xy(fw, fh),
-            vec![
-                GradientStop::new(
-                    0.0,
-                    Color::from_rgba8(
-                        rim_rgb[0].saturating_add(24),
-                        rim_rgb[1].saturating_add(24),
-                        rim_rgb[2].saturating_add(24),
-                        255,
-                    ),
-                ),
-                GradientStop::new(0.50, Color::from_rgba8(rim_rgb[0], rim_rgb[1], rim_rgb[2], 255)),
-                GradientStop::new(
-                    1.0,
-                    Color::from_rgba8(
-                        (u16::from(rim_rgb[0]) * 52 / 100) as u8,
-                        (u16::from(rim_rgb[1]) * 52 / 100) as u8,
-                        (u16::from(rim_rgb[2]) * 52 / 100) as u8,
-                        255,
-                    ),
-                ),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let mut rp = Paint { shader: rim_grad, anti_alias: true, ..Paint::default() };
-            if let Some(mid) = heater(0.025, 0.0, 0.0) {
-                pix.fill_path(&mid, &rp, FillRule::Winding, t, None);
-            }
-            rp.shader = tiny_skia::Shader::SolidColor(Color::from_rgba8(24, 18, 12, 240));
-            pix.stroke_path(
-                &outer,
-                &rp,
-                &Stroke { width: (fw * 0.032).clamp(0.7, 1.8), ..Stroke::default() },
-                t,
-                None,
-            );
-        }
-    }
-
-    // 3) Sculpted inner enamel field with curved metallic lighting & heraldic division
-    if let Some(inner) = heater(0.075, 0.0, 0.0) {
-        if let Some(bg_grad) = LinearGradient::new(
-            Point::from_xy(fw * 0.14, fh * 0.10),
-            Point::from_xy(fw * 0.86, fh * 0.90),
-            vec![
-                GradientStop::new(
-                    0.0,
-                    Color::from_rgba8(
-                        base_rgb[0].saturating_add(34),
-                        base_rgb[1].saturating_add(30),
-                        base_rgb[2].saturating_add(24),
-                        255,
-                    ),
-                ),
-                GradientStop::new(0.48, Color::from_rgba8(base_rgb[0], base_rgb[1], base_rgb[2], 255)),
-                GradientStop::new(1.0, Color::from_rgba8(dark_rgb[0], dark_rgb[1], dark_rgb[2], 255)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) {
-            let bp = Paint { shader: bg_grad, anti_alias: true, ..Paint::default() };
-            pix.fill_path(&inner, &bp, FillRule::Winding, t, None);
-        }
-
-        // Subtle curved shield ridge shadow on the right half (classic 3D heater-shield fold!)
-        let mut right_pb = PathBuilder::new();
-        right_pb.move_to(fw * 0.50, fh * 0.12);
-        right_pb.line_to(fw * 0.86, fh * 0.12);
-        right_pb.line_to(fw * 0.86, fh * 0.53);
-        right_pb.quad_to(fw * 0.84, fh * 0.79, fw * 0.50, fh * 0.89);
-        right_pb.close();
-        if let Some(rp) = right_pb.finish() {
-            p.set_color_rgba8(14, 10, 8, 52);
-            pix.fill_path(&rp, &p, FillRule::Winding, t, None);
-        }
-
-        // Subtle sunlit diagonal enamel gleam on upper-left quarter
-        let mut gleam = PathBuilder::new();
-        gleam.move_to(fw * 0.17, fh * 0.14);
-        gleam.line_to(fw * 0.48, fh * 0.14);
-        gleam.line_to(fw * 0.17, fh * 0.46);
-        gleam.close();
-        if let Some(gp) = gleam.finish() {
-            p.set_color_rgba8(255, 248, 224, 34);
-            pix.fill_path(&gp, &p, FillRule::Winding, t, None);
-        }
-
-        // Crisp dark inner bevel groove
-        p.set_color_rgba8(24, 16, 10, 185);
-        pix.stroke_path(
-            &inner,
-            &p,
-            &Stroke { width: (fw * 0.028).clamp(0.6, 1.5), ..Stroke::default() },
-            t,
-            None,
-        );
-    }
-
-    // 4) Embossed medieval heraldic emblem per faction (when readable, w >= 12)
-    if w >= 12 {
-        let draw_charge = |pix: &mut Pixmap, ox: f32, oy: f32, col: [u8; 3], a: u8| {
-            let mut cp = Paint { anti_alias: true, ..Paint::default() };
-            cp.set_color_rgba8(col[0], col[1], col[2], a);
-            let px = |u: f32| fw * u + ox;
-            let py = |v: f32| fh * v + oy;
-            let fill_poly = |pix: &mut Pixmap, pts: &[(f32, f32)]| {
-                let mut pb = PathBuilder::new();
-                pb.move_to(px(pts[0].0), py(pts[0].1));
-                for &(u, v) in &pts[1..] {
-                    pb.line_to(px(u), py(v));
-                }
-                pb.close();
-                if let Some(path) = pb.finish() {
-                    pix.fill_path(&path, &cp, FillRule::Winding, t, None);
-                }
-            };
-            match slot {
-                0 => {
-                    // Royal Crimson: Three-point medieval crown + heraldic chevron below
-                    fill_poly(
-                        pix,
-                        &[
-                            (0.28, 0.46),
-                            (0.25, 0.25),
-                            (0.39, 0.36),
-                            (0.50, 0.21),
-                            (0.61, 0.36),
-                            (0.75, 0.25),
-                            (0.72, 0.46),
-                        ],
-                    );
-                    fill_poly(pix, &[(0.28, 0.48), (0.72, 0.48), (0.72, 0.53), (0.28, 0.53)]);
-                    // Heraldic chevron
-                    fill_poly(
-                        pix,
-                        &[
-                            (0.24, 0.72),
-                            (0.50, 0.56),
-                            (0.76, 0.72),
-                            (0.72, 0.78),
-                            (0.50, 0.64),
-                            (0.28, 0.78),
-                        ],
-                    );
-                }
-                1 => {
-                    // Sunlit Gold: Heraldic Imperial Spread Eagle (swept pinions & fanned tail)
-                    fill_poly(
-                        pix,
-                        &[
-                            (0.50, 0.16), // crown of head
-                            (0.55, 0.19),
-                            (0.58, 0.22), // beak right
-                            (0.54, 0.25),
-                            (0.55, 0.31),
-                            (0.68, 0.22), // upper-right wing shoulder
-                            (0.81, 0.24), // outer-right top pinion
-                            (0.76, 0.31),
-                            (0.80, 0.36), // mid-right feather
-                            (0.71, 0.40),
-                            (0.75, 0.46), // lower-right feather
-                            (0.60, 0.45),
-                            (0.58, 0.57), // right flank
-                            (0.66, 0.68), // right talon
-                            (0.60, 0.69),
-                            (0.55, 0.63),
-                            (0.59, 0.77), // right tail fan
-                            (0.50, 0.73), // center tail notch
-                            (0.41, 0.77), // left tail fan
-                            (0.45, 0.63),
-                            (0.40, 0.69),
-                            (0.34, 0.68), // left talon
-                            (0.42, 0.57), // left flank
-                            (0.40, 0.45),
-                            (0.25, 0.46), // lower-left feather
-                            (0.29, 0.40),
-                            (0.20, 0.36), // mid-left feather
-                            (0.24, 0.31),
-                            (0.19, 0.24), // outer-left top pinion
-                            (0.32, 0.22), // upper-left wing shoulder
-                            (0.45, 0.31),
-                            (0.46, 0.21),
-                        ],
-                    );
-                }
-                2 => {
-                    // Forged Iron: Knightly Cross Patonce (flared arms)
-                    fill_poly(
-                        pix,
-                        &[
-                            (0.41, 0.20),
-                            (0.59, 0.20),
-                            (0.54, 0.40),
-                            (0.75, 0.36),
-                            (0.75, 0.54),
-                            (0.54, 0.50),
-                            (0.59, 0.76),
-                            (0.41, 0.76),
-                            (0.46, 0.50),
-                            (0.25, 0.54),
-                            (0.25, 0.36),
-                            (0.46, 0.40),
-                        ],
-                    );
-                }
-                3 => {
-                    // Royal Purple: Golden Fleur-de-Lis
-                    // Central lance petal
-                    fill_poly(
-                        pix,
-                        &[
-                            (0.50, 0.19),
-                            (0.57, 0.34),
-                            (0.54, 0.58),
-                            (0.50, 0.77),
-                            (0.46, 0.58),
-                            (0.43, 0.34),
-                        ],
-                    );
-                    // Left & right curled petals
-                    fill_poly(
-                        pix,
-                        &[
-                            (0.46, 0.56),
-                            (0.34, 0.44),
-                            (0.24, 0.37),
-                            (0.24, 0.50),
-                            (0.34, 0.59),
-                            (0.44, 0.63),
-                        ],
-                    );
-                    fill_poly(
-                        pix,
-                        &[
-                            (0.54, 0.56),
-                            (0.66, 0.44),
-                            (0.76, 0.37),
-                            (0.76, 0.50),
-                            (0.66, 0.59),
-                            (0.56, 0.63),
-                        ],
-                    );
-                    // Horizontal tie-bar
-                    fill_poly(pix, &[(0.32, 0.55), (0.68, 0.55), (0.68, 0.61), (0.32, 0.61)]);
-                }
-                _ => {
-                    // Sapphire Cobalt: Crenellated Fortress Tower + Star above
-                    fill_poly(
-                        pix,
-                        &[
-                            (0.30, 0.36),
-                            (0.37, 0.36),
-                            (0.37, 0.42),
-                            (0.46, 0.42),
-                            (0.46, 0.36),
-                            (0.54, 0.36),
-                            (0.54, 0.42),
-                            (0.63, 0.42),
-                            (0.63, 0.36),
-                            (0.70, 0.36),
-                            (0.70, 0.47),
-                            (0.65, 0.50),
-                            (0.67, 0.75),
-                            (0.33, 0.75),
-                            (0.35, 0.50),
-                            (0.30, 0.47),
-                        ],
-                    );
-                    // Heraldic 4-point star above tower
-                    fill_poly(
-                        pix,
-                        &[
-                            (0.50, 0.17),
-                            (0.53, 0.24),
-                            (0.60, 0.26),
-                            (0.53, 0.29),
-                            (0.50, 0.35),
-                            (0.47, 0.29),
-                            (0.40, 0.26),
-                            (0.47, 0.24),
-                        ],
-                    );
+    // Area-weighted 2x2 supersampled bilinear downsample for crisp details at every UI size
+    for py in 0..ph {
+        let row_out = py * pw;
+        for px in 0..pw {
+            let mut acc = [0.0f32; 4];
+            for sy in 0..2 {
+                let sv = ((py as f32) + 0.25 + 0.5 * sy as f32) * inv_h - 0.5;
+                let ly0 = (sv.floor() as i32).clamp(0, cell_h as i32 - 1) as usize;
+                let ly1 = (ly0 + 1).min(cell_h - 1);
+                let fy = (sv - sv.floor()).clamp(0.0, 1.0);
+                let r0 = ly0 * sw + src_x;
+                let r1 = ly1 * sw + src_x;
+                for sx in 0..2 {
+                    let su = ((px as f32) + 0.25 + 0.5 * sx as f32) * inv_w - 0.5;
+                    let lx0 = (su.floor() as i32).clamp(0, cell_w as i32 - 1) as usize;
+                    let lx1 = (lx0 + 1).min(cell_w - 1);
+                    let fx = (su - su.floor()).clamp(0.0, 1.0);
+                    let p00 = (r0 + lx0) * 4;
+                    let p10 = (r0 + lx1) * 4;
+                    let p01 = (r1 + lx0) * 4;
+                    let p11 = (r1 + lx1) * 4;
+                    for ch in 0..4 {
+                        let top = f32::from(s[p00 + ch])
+                            + (f32::from(s[p10 + ch]) - f32::from(s[p00 + ch])) * fx;
+                        let bot = f32::from(s[p01 + ch])
+                            + (f32::from(s[p11 + ch]) - f32::from(s[p01 + ch])) * fx;
+                        acc[ch] += top + (bot - top) * fy;
+                    }
                 }
             }
-        };
-
-        // Dark embossed drop shadow under emblem
-        let off = (fw * 0.025).clamp(0.5, 1.6);
-        draw_charge(&mut pix, off, off * 1.2, [16, 11, 8], 165);
-        // Primary metallic heraldic emblem
-        draw_charge(&mut pix, 0.0, 0.0, crest_rgb, 255);
-        // Crisp upper-left gleam highlight
-        draw_charge(&mut pix, -off * 0.35, -off * 0.35, hi_rgb, 110);
-
-        // Central golden boss on Iron Cross & arched gate on Cobalt Tower
-        if slot == 2 {
-            if let Some(c) = PathBuilder::from_circle(fw * 0.50, fh * 0.45, (fw * 0.07).clamp(1.2, 4.5)) {
-                p.set_color_rgba8(hi_rgb[0], hi_rgb[1], hi_rgb[2], 255);
-                pix.fill_path(&c, &p, FillRule::Winding, t, None);
+            let a = (acc[3] * 0.25).clamp(0.0, 255.0);
+            if a < 1.5 {
+                continue;
             }
-        } else if slot == 4 && w >= 22 {
-            let mut arch = PathBuilder::new();
-            arch.move_to(fw * 0.44, fh * 0.75);
-            arch.line_to(fw * 0.44, fh * 0.62);
-            arch.quad_to(fw * 0.50, fh * 0.55, fw * 0.56, fh * 0.62);
-            arch.line_to(fw * 0.56, fh * 0.75);
-            arch.close();
-            if let Some(ap) = arch.finish() {
-                p.set_color_rgba8(22, 44, 92, 235);
-                pix.fill_path(&ap, &p, FillRule::Winding, t, None);
-            }
-        }
-    }
-
-    // 5) Tiny gilded border rivets on larger shields (w >= 28)
-    if w >= 28 {
-        let rr = (fw * 0.022).clamp(0.8, 1.5);
-        for &(rx, ry) in &[
-            (0.14, 0.11),
-            (0.50, 0.10),
-            (0.86, 0.11),
-            (0.13, 0.50),
-            (0.87, 0.50),
-            (0.50, 0.89),
-        ] {
-            if let Some(dot) = PathBuilder::from_circle(fw * rx, fh * ry, rr) {
-                p.set_color_rgba8(255, 240, 186, 225);
-                pix.fill_path(&dot, &p, FillRule::Winding, t, None);
-            }
+            let af = a * (1.0 / 255.0);
+            let di = (row_out + px) * 4;
+            dst[di] = ((acc[0] * 0.25) * af).clamp(0.0, 255.0) as u8;
+            dst[di + 1] = ((acc[1] * 0.25) * af).clamp(0.0, 255.0) as u8;
+            dst[di + 2] = ((acc[2] * 0.25) * af).clamp(0.0, 255.0) as u8;
+            dst[di + 3] = a as u8;
         }
     }
 
