@@ -1,6 +1,7 @@
 //! Campaign map unit miniatures: articulated painted marching armies, painted
 //! horse-drawn medieval merchant wagons, and tall wooden flagpoles with live
-//! 6-faction heraldic waving pennants (`prop-camp-livestock.qoi`).
+//! 6-faction heraldic waving pennants (`prop-camp-livestock.qoi`), grounded
+//! with true silhouette-projected cast shadows (zero floating ovals).
 //!
 //! All static/cyclic 3x unit sprites (`flag` = 6 factions x 8 phases, `cart` /
 //! `cart_mini` = 2 orientations) are lazily rasterized once and cached in
@@ -10,16 +11,19 @@ use std::cell::RefCell;
 
 use l2_view::detail::SCALE;
 use l2_view::{Canvas, Clip};
-use tiny_skia::{Color, FillRule, GradientStop, Paint, PathBuilder, Pixmap, Point, RadialGradient, SpreadMode, Transform};
+use tiny_skia::Pixmap;
 
-use crate::original::art_pack;
+use crate::original::art_pack::{self, ShadowSpec};
 
-const FLAG_W: usize = 38;
+const FLAG_W: usize = 60;
 const FLAG_H: usize = 48;
-const CART_W: usize = 52;
-const CART_H: usize = 44;
-const CART_MINI_W: usize = 22;
-const CART_MINI_H: usize = 18;
+const FLAG_ANCHOR_X: i32 = 19;
+const CART_W: usize = 72;
+const CART_H: usize = 46;
+const CART_ANCHOR_X: i32 = 26;
+const CART_MINI_W: usize = 34;
+const CART_MINI_H: usize = 20;
+const CART_MINI_ANCHOR_X: i32 = 12;
 
 thread_local! {
     static FLAG_CACHE: RefCell<[Option<Pixmap>; 48]> = const { RefCell::new([const { None }; 48]) };
@@ -41,7 +45,7 @@ pub(super) fn flag(canvas: &mut Canvas, (cx, cy): (i32, i32), frame: usize, clip
     FLAG_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         let pix = cache[slot].get_or_insert_with(|| render_flag(faction, phase_idx as f32));
-        canvas.blit_detail(pix.data(), pw, cx - 12, cy - 18, clip);
+        canvas.blit_detail(pix.data(), pw, cx - (FLAG_ANCHOR_X - 7), cy - 18, clip);
     });
     true
 }
@@ -65,19 +69,35 @@ fn render_flag(faction: usize, phase: f32) -> Pixmap {
     let cell_w = 256usize;
     let sh = img.height;
 
-    draw_shadow(
-        &mut pix,
-        (FLAG_W as f32 * 0.42 + 2.0) * s,
-        (FLAG_H as f32 - 3.0) * s,
-        6.0 * s,
-        2.4 * s,
-        110,
-    );
-
     let dest_w = 34.0 * s;
     let dest_h = 42.0 * s;
-    let ox = (FLAG_W as f32 * 0.5) * s - dest_w * 0.5;
-    let oy = (FLAG_H as f32 - 2.0) * s - dest_h;
+    let pole_cx = (FLAG_ANCHOR_X as f32) * s;
+    let foot_y = (FLAG_H as f32 - 2.0) * s;
+
+    // Cast true silhouette of the wooden pole & pennant onto the ground (zero floating oval!)
+    art_pack::stamp_atlas_shadow(
+        &mut pix,
+        img,
+        cell_x,
+        cell_w,
+        pole_cx,
+        foot_y,
+        dest_w,
+        dest_h,
+        false,
+        ShadowSpec {
+            shear_x: 0.60,
+            squash_y: 0.28,
+            iso_slope: 0.0,
+            alpha: 82,
+            contact_alpha: 72,
+            contact_px: 2.2,
+            rgb: [24, 30, 16],
+        },
+    );
+
+    let ox = pole_cx - dest_w * 0.5;
+    let oy = foot_y - dest_h;
     let inv_w = cell_w as f32 / dest_w;
     let inv_h = sh as f32 / dest_h;
     let wave_ang = phase * (std::f32::consts::TAU / 8.0);
@@ -167,14 +187,35 @@ pub(super) fn cart(canvas: &mut Canvas, (cx, cy): (i32, i32), left: bool, clip: 
             let s = SCALE as f32;
             let img = art_pack::prop_camp_livestock();
             let sz = 40.0 * s;
-            draw_shadow(&mut pix, (CART_W as f32 * 0.5 + 2.5) * s, (CART_H as f32 - 5.0) * s, 16.0 * s, 6.5 * s, 118);
+            let ax = (CART_ANCHOR_X as f32) * s;
+            let fy = (CART_H as f32 - 3.0) * s;
+            art_pack::stamp_atlas_shadow(
+                &mut pix,
+                img,
+                4 * 256,
+                256,
+                ax,
+                fy,
+                sz,
+                sz,
+                left,
+                ShadowSpec {
+                    shear_x: 0.56,
+                    squash_y: 0.28,
+                    iso_slope: 0.16,
+                    alpha: 94,
+                    contact_alpha: 74,
+                    contact_px: 2.8,
+                    rgb: [24, 30, 16],
+                },
+            );
             art_pack::stamp_atlas_cell(
                 &mut pix,
                 img,
                 4 * 256,
                 256,
-                (CART_W as f32 * 0.5) * s,
-                (CART_H as f32 - 2.0) * s,
+                ax,
+                fy,
                 sz,
                 sz,
                 [1.02, 1.0, 0.96],
@@ -183,7 +224,7 @@ pub(super) fn cart(canvas: &mut Canvas, (cx, cy): (i32, i32), left: bool, clip: 
             );
             pix
         });
-        canvas.blit_detail(pix.data(), pw, cx - (CART_W as i32) / 2, cy - (CART_H as i32) + 8, clip);
+        canvas.blit_detail(pix.data(), pw, cx - CART_ANCHOR_X, cy - (CART_H as i32) + 9, clip);
     });
 }
 
@@ -202,14 +243,35 @@ pub(super) fn cart_mini(canvas: &mut Canvas, (cx, cy): (i32, i32), left: bool, c
             let s = SCALE as f32;
             let img = art_pack::prop_camp_livestock();
             let sz = 17.0 * s;
-            draw_shadow(&mut pix, (CART_MINI_W as f32 * 0.5 + 1.0) * s, (CART_MINI_H as f32 - 2.0) * s, 6.5 * s, 2.5 * s, 105);
+            let ax = (CART_MINI_ANCHOR_X as f32) * s;
+            let fy = (CART_MINI_H as f32 - 2.0) * s;
+            art_pack::stamp_atlas_shadow(
+                &mut pix,
+                img,
+                4 * 256,
+                256,
+                ax,
+                fy,
+                sz,
+                sz,
+                left,
+                ShadowSpec {
+                    shear_x: 0.55,
+                    squash_y: 0.28,
+                    iso_slope: 0.14,
+                    alpha: 88,
+                    contact_alpha: 64,
+                    contact_px: 1.8,
+                    rgb: [24, 30, 16],
+                },
+            );
             art_pack::stamp_atlas_cell(
                 &mut pix,
                 img,
                 4 * 256,
                 256,
-                (CART_MINI_W as f32 * 0.5) * s,
-                (CART_MINI_H as f32 - 1.0) * s,
+                ax,
+                fy,
                 sz,
                 sz,
                 [1.04, 1.02, 0.98],
@@ -218,7 +280,7 @@ pub(super) fn cart_mini(canvas: &mut Canvas, (cx, cy): (i32, i32), left: bool, c
             );
             pix
         });
-        canvas.blit_detail(pix.data(), pw, cx - (CART_MINI_W as i32) / 2, cy - (CART_MINI_H as i32) + 4, clip);
+        canvas.blit_detail(pix.data(), pw, cx - CART_MINI_ANCHOR_X, cy - (CART_MINI_H as i32) + 5, clip);
     });
 }
 
@@ -275,25 +337,4 @@ pub(super) fn army(
             clip,
         );
     }
-}
-
-fn draw_shadow(pix: &mut Pixmap, cx: f32, cy: f32, rx: f32, ry: f32, alpha: u8) {
-    let Some(path) = PathBuilder::from_circle(0.0, 0.0, 1.0) else { return };
-    let origin = Point::zero();
-    let paint = Paint {
-        shader: RadialGradient::new(
-            origin,
-            origin,
-            1.0,
-            vec![
-                GradientStop::new(0.0, Color::from_rgba8(22, 28, 16, alpha)),
-                GradientStop::new(1.0, Color::from_rgba8(22, 28, 16, 0)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        )
-        .unwrap(),
-        ..Paint::default()
-    };
-    pix.fill_path(&path, &paint, FillRule::Winding, Transform::from_row(rx, 0.0, 0.0, ry, cx, cy), None);
 }

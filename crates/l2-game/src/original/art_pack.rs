@@ -16,6 +16,9 @@ pub(crate) struct RawImage {
     pub height: usize,
     /// Straight (un-premultiplied) RGBA pixels (`width * height * 4`).
     pub rgba: Vec<u8>,
+    /// Lowest opaque pixel row (`alpha > 28`) per column, or `0` if fully transparent.
+    /// Precomputed once at decode time for pixel-exact grounded contact & silhouette shadows.
+    pub bottom_y: Vec<u16>,
 }
 
 pub(crate) struct Texture {
@@ -39,7 +42,16 @@ impl RgbaImage {
 impl RawImage {
     pub(crate) fn qoi(bytes: &[u8]) -> Self {
         let (width, height, rgba) = decode_qoi(bytes, false);
-        Self { width, height, rgba }
+        let mut bottom_y = vec![0u16; width];
+        for x in 0..width {
+            for y in (0..height).rev() {
+                if rgba[(y * width + x) * 4 + 3] > 28 {
+                    bottom_y[x] = y as u16;
+                    break;
+                }
+            }
+        }
+        Self { width, height, rgba, bottom_y }
     }
 }
 
@@ -315,6 +327,277 @@ pub(crate) fn stamp_atlas_cell(
 fn fast_floor(x: f32) -> i32 {
     let i = x as i32;
     i - i32::from(x < i as f32)
+}
+
+/// Parameters for an isometric ground-projected silhouette cast shadow + contour contact AO.
+#[derive(Clone, Copy)]
+pub(crate) struct ShadowSpec {
+    /// Horizontal shadow projection per unit height (`+x` = East).
+    pub shear_x: f32,
+    /// Vertical shadow squash per unit height (`-y` = North-East along ground plane).
+    pub squash_y: f32,
+    /// Isometric foundation rise from front center to side corners (0.0 for trees/poles, ~0.22 for buildings).
+    pub iso_slope: f32,
+    /// Peak cast shadow opacity (`0..=255`).
+    pub alpha: u8,
+    /// Contour-hugging ground-contact AO opacity (`0..=255`).
+    pub contact_alpha: u8,
+    /// Soft vertical feather radius in physical pixels for ground-contact AO.
+    pub contact_px: f32,
+    /// Shadow tint RGB (e.g. warm olive-charcoal on grass, cool slate-blue on snow).
+    pub rgb: [u8; 3],
+}
+
+impl ShadowSpec {
+    /// Compute the exact screen bounding box `(x0, y0, x1, y1)` touched by this shadow.
+    #[inline]
+    pub(crate) fn bounds(&self, cx: f32, foot_y: f32, dest_w: f32, dest_h: f32) -> (f32, f32, f32, f32) {
+        let half_w = dest_w * 0.5;
+        let x0 = cx - half_w - 2.0;
+        let x1 = cx + half_w + dest_h * self.shear_x + 2.0;
+        let y0 = foot_y - dest_h * self.squash_y - half_w * self.iso_slope - 2.0;
+        let y1 = foot_y + self.contact_px + 2.0;
+        (x0, y0, x1, y1)
+    }
+}
+
+/// Stamp an isometric silhouette cast shadow + contour-hugging ground contact AO
+/// into a `tiny_skia::Pixmap` (for cached unit/livestock sprites).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stamp_atlas_shadow(
+    dst: &mut Pixmap,
+    src: &RawImage,
+    cell_x: usize,
+    cell_w: usize,
+    cx: f32,
+    foot_y: f32,
+    dest_w: f32,
+    dest_h: f32,
+    flip_x: bool,
+    spec: ShadowSpec,
+) {
+    let dw = dst.width() as i32;
+    let dh = dst.height() as i32;
+    stamp_atlas_shadow_band_rgba(
+        dst.data_mut(),
+        dw as usize,
+        0,
+        dh,
+        src,
+        cell_x,
+        cell_w,
+        cx,
+        foot_y,
+        dest_w,
+        dest_h,
+        flip_x,
+        spec,
+        (0, 0, dw, dh),
+        false,
+    );
+}
+
+/// Stamp a true silhouette-projected directional cast shadow + tight contour-matched
+/// ground contact ambient occlusion into a horizontal RGBA row band `y in [y_offset .. y_offset + band_h)`.
+///
+/// When `opaque_dst` is true (campaign terrain Pixmap), blends directly over opaque pixels
+/// with fast multiply-tint. When false (transparent sprite Pixmap), writes premultiplied RGBA
+/// so the sprite can later be alpha-composited onto the canvas.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stamp_atlas_shadow_band_rgba(
+    data: &mut [u8],
+    pitch: usize,
+    y_offset: i32,
+    band_h: i32,
+    src: &RawImage,
+    cell_x: usize,
+    cell_w: usize,
+    cx: f32,
+    foot_y: f32,
+    dest_w: f32,
+    dest_h: f32,
+    flip_x: bool,
+    spec: ShadowSpec,
+    clip: (i32, i32, i32, i32),
+    opaque_dst: bool,
+) {
+    if (spec.alpha == 0 && spec.contact_alpha == 0)
+        || dest_w <= 1.0
+        || dest_h <= 1.0
+        || cell_w == 0
+        || cell_x + cell_w > src.width
+    {
+        return;
+    }
+    let dw = pitch as i32;
+    let sw = src.width;
+    let sh = src.height;
+    let inv_w = cell_w as f32 / dest_w;
+    let inv_h = sh as f32 / dest_h;
+    let scale_y = dest_h / sh as f32;
+    let y_origin = foot_y - dest_h;
+    let x_origin = cx - dest_w * 0.5;
+    let s = &src.rgba;
+
+    // Find this cell's lowest opaque row so the shadow touches the exact sprite base with zero gap!
+    let mut cell_max_y = 0u16;
+    for &by in &src.bottom_y[cell_x..cell_x + cell_w] {
+        if by > cell_max_y {
+            cell_max_y = by;
+        }
+    }
+    if cell_max_y == 0 {
+        return;
+    }
+    let front_gy = y_origin + (f32::from(cell_max_y) + 0.5) * scale_y;
+    let sr_tint = u16::from(spec.rgb[0]);
+    let sg_tint = u16::from(spec.rgb[1]);
+    let sb_tint = u16::from(spec.rgb[2]);
+
+    // Helper: blend shadow opacity `sa` (0..=255) into destination pixel `di`.
+    let blend_px = |data: &mut [u8], di: usize, sa: u16| {
+        if sa == 0 {
+            return;
+        }
+        if opaque_dst {
+            let inv = 255 - sa;
+            data[di] = ((sr_tint * sa + u16::from(data[di]) * inv + 127) / 255) as u8;
+            data[di + 1] = ((sg_tint * sa + u16::from(data[di + 1]) * inv + 127) / 255) as u8;
+            data[di + 2] = ((sb_tint * sa + u16::from(data[di + 2]) * inv + 127) / 255) as u8;
+        } else {
+            let sa_u = sa.min(255) as u8;
+            let pr = ((sr_tint * sa + 127) / 255) as u8;
+            let pg = ((sg_tint * sa + 127) / 255) as u8;
+            let pb = ((sb_tint * sa + 127) / 255) as u8;
+            let inv = 255 - u16::from(sa_u);
+            let na = sa_u.saturating_add(((u16::from(data[di + 3]) * inv + 127) / 255) as u8);
+            data[di] = pr.saturating_add(((u16::from(data[di]) * inv + 127) / 255) as u8).min(na);
+            data[di + 1] = pg.saturating_add(((u16::from(data[di + 1]) * inv + 127) / 255) as u8).min(na);
+            data[di + 2] = pb.saturating_add(((u16::from(data[di + 2]) * inv + 127) / 255) as u8).min(na);
+            data[di + 3] = na;
+        }
+    };
+
+    // -----------------------------------------------------------------------
+    // 1. Directional Isometric Silhouette Cast Shadow (exact 2-branch inverse!)
+    // -----------------------------------------------------------------------
+    if spec.alpha > 0 && spec.squash_y > 0.05 {
+        let half_w = dest_w * 0.5;
+        let max_v = dest_h * 0.96;
+        let sx0 = fast_floor(cx - half_w).max(clip.0).max(0);
+        let sx1 = (fast_floor(cx + half_w + max_v * spec.shear_x) + 1).min(clip.2).min(dw);
+        let sy0 = fast_floor(front_gy - max_v * spec.squash_y - half_w * spec.iso_slope)
+            .max(clip.1)
+            .max(y_offset);
+        let sy1 = (fast_floor(front_gy) + 1).min(clip.3).min(y_offset + band_h);
+
+        let det_pos = (spec.squash_y - spec.shear_x * spec.iso_slope).max(0.05);
+        let inv_det_pos = 1.0 / det_pos;
+        let inv_det_neg = 1.0 / (spec.squash_y + spec.shear_x * spec.iso_slope);
+        let inv_squash = 1.0 / spec.squash_y;
+        let inv_dest_h = 1.0 / dest_h;
+        let max_a = f32::from(spec.alpha);
+        let cw_i = cell_w as i32;
+        let sh_i = sh as i32;
+
+        if sx0 < sx1 && sy0 < sy1 {
+            for py in sy0..sy1 {
+                let dy = front_gy - (py as f32 + 0.5);
+                if dy < 0.0 {
+                    continue;
+                }
+                let row_dst = (py - y_offset) as usize * pitch;
+                for px in sx0..sx1 {
+                    let dx = (px as f32 + 0.5) - cx;
+                    let (u_rel, v_above, base_y_u) = if dx * spec.squash_y >= dy * spec.shear_x {
+                        let u = (dx * spec.squash_y - dy * spec.shear_x) * inv_det_pos;
+                        let by = front_gy - u * spec.iso_slope;
+                        (u, (by - (py as f32 + 0.5)) * inv_squash, by)
+                    } else {
+                        let u = (dx * spec.squash_y - dy * spec.shear_x) * inv_det_neg;
+                        let by = front_gy + u * spec.iso_slope;
+                        (u, (by - (py as f32 + 0.5)) * inv_squash, by)
+                    };
+                    if v_above < 0.0 || u_rel < -half_w || u_rel > half_w {
+                        continue;
+                    }
+                    let src_py = base_y_u - v_above;
+                    let sv = (src_py - y_origin) * inv_h;
+                    let iy = fast_floor(sv);
+                    if iy < 0 || iy >= sh_i {
+                        continue;
+                    }
+                    let mut su = (u_rel + half_w) * inv_w;
+                    if flip_x {
+                        su = (cell_w as f32 - 1.0) - su;
+                    }
+                    let lx = fast_floor(su);
+                    if lx < 0 || lx >= cw_i {
+                        continue;
+                    }
+                    // 2-tap vertical anti-alias of the sprite's silhouette alpha for soft shadow edges
+                    let a0 = s[(iy as usize * sw + cell_x + lx as usize) * 4 + 3];
+                    let iy2 = (iy as usize + 1).min(sh - 1);
+                    let a1 = s[(iy2 * sw + cell_x + lx as usize) * 4 + 3];
+                    let a_avg = (u16::from(a0) + u16::from(a1)) >> 1;
+                    if a_avg < 12 {
+                        continue;
+                    }
+                    // Slightly soften shadow opacity with height so tips diffuse naturally
+                    let h_frac = (v_above * inv_dest_h).clamp(0.0, 1.0);
+                    let fade = 1.0 - 0.36 * h_frac;
+                    let sa = ((max_a * fade * f32::from(a_avg)) * (1.0 / 255.0)) as u16;
+                    blend_px(data, (row_dst + px as usize) * 4, sa);
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // 2. Contour-Matched Ground Contact AO (hugs actual wall/rock/trunk base!)
+    // -----------------------------------------------------------------------
+    if spec.contact_alpha > 0 && spec.contact_px >= 1.0 {
+        let ax0 = fast_floor(x_origin).max(clip.0).max(0);
+        let ax1 = (fast_floor(x_origin + dest_w) + 1).min(clip.2).min(dw);
+        // Only apply ground contact AO to columns that actually reach the ground plane
+        // (prevents overhanging tree branches or eaves from getting contact AO in mid-air).
+        let max_ground_rise = if spec.iso_slope > 0.10 {
+            (sh as f32 * 0.28) as u16
+        } else {
+            (sh as f32 * 0.14) as u16
+        };
+        let min_grounded_y = cell_max_y.saturating_sub(max_ground_rise);
+        let inv_r = 1.0 / spec.contact_px;
+        let max_ca = f32::from(spec.contact_alpha);
+
+        for px in ax0..ax1 {
+            let mut su = ((px as f32 + 0.5) - x_origin) * inv_w;
+            if flip_x {
+                su = (cell_w as f32 - 1.0) - su;
+            }
+            let lx = fast_floor(su);
+            if lx < 0 || lx >= cell_w as i32 {
+                continue;
+            }
+            let by = src.bottom_y[cell_x + lx as usize];
+            if by < min_grounded_y {
+                continue;
+            }
+            let gy = y_origin + (f32::from(by) + 0.5) * scale_y;
+            let py0 = fast_floor(gy - 1.0).max(clip.1).max(y_offset);
+            let py1 = (fast_floor(gy + spec.contact_px) + 1).min(clip.3).min(y_offset + band_h);
+            for py in py0..py1 {
+                let d = ((py as f32 + 0.5) - gy).max(0.0) * inv_r;
+                if d >= 1.0 {
+                    continue;
+                }
+                let fall = (1.0 - d) * (1.0 - d);
+                let sa = (max_ca * fall) as u16;
+                let di = ((py - y_offset) as usize * pitch + px as usize) * 4;
+                blend_px(data, di, sa);
+            }
+        }
+    }
 }
 
 /// Stamp a single cell `[cell_x .. cell_x + cell_w]` from a horizontal sprite atlas

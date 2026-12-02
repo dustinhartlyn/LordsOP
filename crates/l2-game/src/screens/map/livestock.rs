@@ -1,8 +1,8 @@
 //! Painted isometric grazing cattle and sheep herds inside active campaign
 //! pastures (`prop-camp-livestock.qoi` cells 0..4), with gentle grazing motion
-//! and grounded contact shadows.
+//! and true silhouette-projected directional ground shadows (zero floating ovals).
 //!
-//! Each distinct `(cell, size, flip)` herd sprite (with its soft contact shadow
+//! Each distinct `(cell, size, flip)` herd sprite (with its silhouette shadow
 //! baked in) is lazily rasterized once into a thread-local cache so scrolling
 //! blits every visible pasture with zero heap allocations and zero resampling.
 
@@ -11,12 +11,13 @@ use std::cell::RefCell;
 use l2_view::campaign::{self, Viewport, Zoom};
 use l2_view::detail::SCALE;
 use l2_view::{Canvas, Clip};
-use tiny_skia::{Color, FillRule, GradientStop, Paint, PathBuilder, Pixmap, Point, RadialGradient, SpreadMode, Transform};
+use tiny_skia::Pixmap;
 
-use crate::original::art_pack;
+use crate::original::art_pack::{self, ShadowSpec};
 
-const SPRITE_W: usize = 28;
-const SPRITE_H: usize = 26;
+const SPRITE_W: usize = 40;
+const SPRITE_H: usize = 28;
+const ANCHOR_X: i32 = 14;
 const FOOT_OFFSET_Y: i32 = (SPRITE_H as i32) - 3;
 
 type HerdKey = (usize, u8, bool);
@@ -86,17 +87,10 @@ pub(super) fn draw(
                 cache.push((key, render_herd(cell, f32::from(sz_log), flip)));
                 cache.len() - 1
             };
-            // Very slow, calm pasture wander (never jittery!)
             let phase = (tick as f32 * 0.04 + (seed as f32 * 0.001) + gi as f32 * 2.1).sin();
             let fx = cx + (dx + phase * 1.4).round() as i32;
             let fy = cy + (dy + 6.0).round() as i32;
-            canvas.blit_detail(
-                cache[idx].1.data(),
-                pw,
-                fx - (SPRITE_W as i32) / 2,
-                fy - FOOT_OFFSET_Y,
-                clip,
-            );
+            canvas.blit_detail(cache[idx].1.data(), pw, fx - ANCHOR_X, fy - FOOT_OFFSET_Y, clip);
         }
     });
 }
@@ -107,10 +101,29 @@ fn render_herd(cell: usize, sz_log: f32, flip: bool) -> Pixmap {
     let mut pix = Pixmap::new(pw, ph).unwrap();
     let s = SCALE as f32;
     let img = art_pack::prop_camp_livestock();
-    let px = (SPRITE_W as f32 * 0.5) * s;
+    let px = (ANCHOR_X as f32) * s;
     let py = (FOOT_OFFSET_Y as f32) * s;
     let sz = sz_log * s;
-    draw_shadow(&mut pix, px + 1.5 * s, py - 2.0 * s, sz * 0.38, sz * 0.14);
+    art_pack::stamp_atlas_shadow(
+        &mut pix,
+        img,
+        cell * 256,
+        256,
+        px,
+        py,
+        sz,
+        sz,
+        flip,
+        ShadowSpec {
+            shear_x: 0.56,
+            squash_y: 0.28,
+            iso_slope: 0.14,
+            alpha: 86,
+            contact_alpha: 68,
+            contact_px: 2.2,
+            rgb: [24, 30, 16],
+        },
+    );
     art_pack::stamp_atlas_cell(
         &mut pix,
         img,
@@ -125,25 +138,4 @@ fn render_herd(cell: usize, sz_log: f32, flip: bool) -> Pixmap {
         flip,
     );
     pix
-}
-
-fn draw_shadow(pix: &mut Pixmap, cx: f32, cy: f32, rx: f32, ry: f32) {
-    let Some(path) = PathBuilder::from_circle(0.0, 0.0, 1.0) else { return };
-    let origin = Point::zero();
-    let paint = Paint {
-        shader: RadialGradient::new(
-            origin,
-            origin,
-            1.0,
-            vec![
-                GradientStop::new(0.0, Color::from_rgba8(22, 28, 16, 100)),
-                GradientStop::new(1.0, Color::from_rgba8(22, 28, 16, 0)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        )
-        .unwrap(),
-        ..Paint::default()
-    };
-    pix.fill_path(&path, &paint, FillRule::Winding, Transform::from_row(rx, 0.0, 0.0, ry, cx, cy), None);
 }
