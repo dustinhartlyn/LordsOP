@@ -1243,6 +1243,11 @@ pub(crate) fn misc_widget(canvas: &mut Canvas, frame: usize, x: i32, y: i32) -> 
         0x18 => { icon_badge(canvas, x, y, 14, 14, 11); true }
         // Diplomacy royal wax seal (SEAL_FRAME = 0x1D)
         0x1D => { icon_badge(canvas, x - 2, y - 2, 28, 28, 6); true }
+        // Skirmish battle ratings realm shields (SHIELD_FRAME0 = 8 -> frames 8..=13)
+        8..=13 => {
+            mini_shield(canvas, x, y + 4, 28, 32, frame - 8);
+            true
+        }
         // Realm shields (0x55..=0x5A)
         0x55..=0x5A => {
             let shield_idx = frame.saturating_sub(0x55);
@@ -1528,17 +1533,109 @@ pub(crate) fn room_backdrop(canvas: &mut Canvas, name: &str) -> bool {
             }
             true
         }
-        "score1.pl8" | "score2.pl8" => {
+        "score1.pl8" => {
+            use crate::screens::ratings::{COL_PITCH, COL_W, COL_X0};
+            use l2_sim::Troop;
             let hall = art_pack::room_hall();
             art_pack::blit_region_to_canvas(canvas, hall, 0, 0, hall.width, hall.height, 0, 0, 640, 480, true);
             rule(canvas, 0, 0, 640, 480, [16, 11, 7, 115]);
             panel(canvas, 81, 45, 463, 375, Surface::DarkOak, Border::RivetedGold);
-            for y in [100, 260] {
+            // Exact troop column order matching STRENGTH_WEIGHT / TROOPS*.ENG:
+            let cols = [
+                Troop::Peasants,
+                Troop::Crossbowmen,
+                Troop::Macemen,
+                Troop::Swordsmen,
+                Troop::Pikemen,
+                Troop::Archers,
+                Troop::Knights,
+            ];
+            for (bi, &y) in [100i32, 260].iter().enumerate() {
                 panel(canvas, 99, y, 425, 139, Surface::Stone, Border::Gold);
+                // Subtle gold divider beneath player name/score header
+                rule(canvas, 109, y + 36, 405, 1, [196, 160, 96, 145]);
+                // Troop column headers right above the 7 numeric columns
+                let clip = l2_view::Clip { x0: 100, y0: y + 26, x1: 523, y1: y + 74 };
+                for (c, &troop) in cols.iter().enumerate() {
+                    let cx = COL_X0 + c as i32 * COL_PITCH + COL_W / 2;
+                    let shield = if bi == 0 { 1 } else { 2 };
+                    super::figures_detail::draw_map_troop(canvas, troop, shield, 2, 0, (cx, y + 76), clip);
+                }
                 for yy in [y + 74, y + 96, y + 116] {
                     rule(canvas, 109, yy, 405, 1, [168, 136, 82, 120]);
                 }
             }
+            true
+        }
+        "score2.pl8" => {
+            use crate::screens::ratings::{MINE_BOX, MINE_Y0, ROW_PITCH, TOP_BOX, TOP_Y0};
+            let hall = art_pack::room_hall();
+            art_pack::blit_region_to_canvas(canvas, hall, 0, 0, hall.width, hall.height, 0, 0, 640, 480, true);
+            // Rich atmospheric vignette so the Hall of Banners glows behind the two ledger frames
+            rule(canvas, 0, 0, 640, 480, [14, 10, 7, 108]);
+
+            // Four distinct heraldic banner shields mounted symmetrically on the left & right hall walls,
+            // vertically centered against TOP_BOX (y=10..280) and MINE_BOX (y=300..470)
+            for &(bx, shields) in &[(32, [(88i32, 0usize), (332, 1)]), (552, [(88, 4), (332, 3)])] {
+                for &(by, sh_id) in &shields {
+                    panel(canvas, bx - 6, by - 10, 68, 108, Surface::DarkOak, Border::Gold);
+                    rule(canvas, bx, by - 4, 56, 96, [44, 24, 18, 150]);
+                    mini_shield(canvas, bx + 4, by + 6, 48, 56, sh_id);
+                    rule(canvas, bx + 8, by + 72, 40, 2, [212, 174, 96, 185]);
+                    rule(canvas, bx + 14, by + 78, 28, 1, [186, 148, 78, 145]);
+                }
+            }
+
+            // Top leaderboard panel — pixel-aligned to TOP_BOX (130, 10, 380, 270)
+            let (tx, ty, tw, th) = TOP_BOX;
+            panel(canvas, tx, ty, tw, th, Surface::DarkOak, Border::RivetedGold);
+            // Gilded divider beneath "The Hall of Banners" heading (y = 22..46)
+            rule(canvas, tx + 18, ty + 44, tw - 36, 2, [218, 180, 102, 195]);
+            // Recessed stone scroll card housing all 10 top scores (rows y = 70..250)
+            let lx = tx + 18;
+            let lw = tw - 36;
+            panel(canvas, lx, TOP_Y0 - 8, lw, 10 * ROW_PITCH + 10, Surface::Stone, Border::Gold);
+            for row in 0..10 {
+                let ry = TOP_Y0 + row * ROW_PITCH - 3;
+                if row % 2 == 1 {
+                    rule(canvas, lx + 4, ry, lw - 8, ROW_PITCH, [26, 20, 14, 58]);
+                }
+                if row > 0 {
+                    rule(canvas, lx + 8, ry, lw - 16, 1, [176, 144, 86, 85]);
+                }
+                // Gold rank pips for top 3 champions, bronze pips for 4..10 (left of NAME_X = 200)
+                let pip = if row == 0 {
+                    [246, 206, 92, 235]
+                } else if row == 1 {
+                    [214, 218, 226, 225]
+                } else if row == 2 {
+                    [204, 142, 84, 225]
+                } else {
+                    [168, 138, 86, 145]
+                };
+                rule(canvas, lx + 16, ry + 7, 8, 6, pip);
+            }
+            // Subtle vertical column rule separating Name (x=200) and Score (x=400)
+            rule(canvas, 382, TOP_Y0 - 4, 1, 10 * ROW_PITCH + 2, [186, 152, 92, 115]);
+
+            // Bottom personal rank panel — pixel-aligned to MINE_BOX (130, 300, 380, 170)
+            let (mx, my, mw, mh) = MINE_BOX;
+            panel(canvas, mx, my, mw, mh, Surface::DarkOak, Border::RivetedGold);
+            // Gilded divider beneath player's Rank heading (y = 312..336)
+            rule(canvas, mx + 18, my + 44, mw - 36, 2, [218, 180, 102, 195]);
+            // Recessed stone scroll card housing the player's 5 personal scores (rows y = 360..440)
+            panel(canvas, lx, MINE_Y0 - 8, lw, 5 * ROW_PITCH + 10, Surface::Stone, Border::Gold);
+            for row in 0..5 {
+                let ry = MINE_Y0 + row * ROW_PITCH - 3;
+                if row % 2 == 1 {
+                    rule(canvas, lx + 4, ry, lw - 8, ROW_PITCH, [26, 20, 14, 58]);
+                }
+                if row > 0 {
+                    rule(canvas, lx + 8, ry, lw - 16, 1, [176, 144, 86, 85]);
+                }
+                rule(canvas, lx + 16, ry + 7, 8, 6, [188, 152, 86, 155]);
+            }
+            rule(canvas, 382, MINE_Y0 - 4, 1, 5 * ROW_PITCH + 2, [186, 152, 92, 115]);
             true
         }
         "grtnoble.pl8" => {
