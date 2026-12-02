@@ -1,9 +1,21 @@
 //! Articulated high-resolution AoE2/EE medieval soldiers and siege engines.
-//! Every soldier is composed from real painted concept-art parts (body/torso,
-//! independent back & front legs or warhorse legs, shield, and unique weapon)
-//! with live 6-faction heraldic livery recoloring, true striding/galloping walks,
-//! dynamic bowstring & arrow drawing, and 4 varied weapon-specific combat moves
-//! per troop type (zero paper-cutout shaking and zero slash-arc strokes).
+//!
+//! Features true 16-direction target aiming, weapon-authentic melee & ranged
+//! choreography, and realistic per-troop defensive stances:
+//! - Archers & Crossbowmen aim directly at their target when shooting; in
+//!   hand-to-hand melee they sling their bow/crossbow across their back, draw
+//!   a forged combat knife & small round buckler, and raise the buckler high
+//!   when defending.
+//! - Peasants grip their pitchfork like a two-handed spear thrusting straight
+//!   along the target vector, and hold it cross-body in a staff parry when defending.
+//! - Macemen wind high overhead and pound down hard onto their opponent, raising
+//!   their iron-bossed buckler high when defending.
+//! - Pikemen drive deep two-handed spear thrusts straight along the target axis,
+//!   and drop into a braced defensive pike guard when defending.
+//! - Swordsmen deliver targeted slashes & lunges and lock their kite shield
+//!   forward with sword in high parry when defending.
+//! - Mounted Knights couch their lance straight at the target and angle their
+//!   heraldic kite shield across their flank when defending.
 
 use std::cell::RefCell;
 use std::f32::consts::TAU;
@@ -20,14 +32,15 @@ use super::art_pack;
 const W: usize = 64;
 const H: usize = 64;
 const CELL: usize = 128;
-const CACHE: usize = 1024;
+const CACHE: usize = 2048;
 type Rgb = [u8; 3];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {
     troop: Troop,
     team: Colour,
-    facing: u8,
+    /// 16-way compass aim direction (0 = East, 4 = South, 8 = West, 12 = North)
+    aim16: u8,
     motion: u8,
     step: u8,
     combo: u8,
@@ -42,51 +55,71 @@ thread_local! {
     static ATLAS: RefCell<[Option<Entry>; CACHE]> = const { RefCell::new([const { None }; CACHE]) };
 }
 
+/// Quantize a `(dx, dy)` vector to 16 crisp compass directions (0=E, 4=S, 8=W, 12=N).
+#[inline]
+fn quantize_aim16(dx: f32, dy: f32) -> u8 {
+    let ang = dy.atan2(dx).rem_euclid(TAU);
+    ((ang / TAU * 16.0).round() as u8) & 15
+}
+
+/// Convert legacy 8-way `facing` (0=N, 1=NE, 2=E, 3=SE, 4=S, 5=SW, 6=W, 7=NW) to `aim16`.
+#[inline]
+fn facing_to_aim16(facing: u8) -> u8 {
+    let (u, v) = FACING_DELTA[(facing & 7) as usize];
+    quantize_aim16(u as f32, v as f32)
+}
+
 pub(crate) fn draw_troop(
     canvas: &mut Canvas,
     fighter: &Fighter,
     team: Colour,
     pose: Pose,
     tick: u32,
+    aim_delta: Option<(i32, i32)>,
     (x, y): (i32, i32),
 ) {
     let (motion, step, combo) = match fighter.anim {
         Motion::Idle => {
-            // Subtle idle breathing / weight shift (never frozen)
             let idle_step = ((tick / 16 + pose.index as u32 * 3) % 4) as u8;
             (0, idle_step, (pose.index as u8) & 3)
         }
-        Motion::Walking => {
-            // Smooth 8-frame articulated stride / horse gallop cycle
-            (1, (pose.phase / 3) % 8, 0)
-        }
+        Motion::Walking => (1, (pose.phase / 3) % 8, 0),
         Motion::Attacking => {
             if pose.defending {
-                // Active defensive shield/weapon guard shifting organically
                 let guard_step = ((tick / 8 + pose.index as u32) % 4) as u8;
-                (6, guard_step, ((pose.index as u32 + tick / 24) & 3) as u8)
+                (6, guard_step, ((pose.index as u32 + tick / 24) & 1) as u8)
             } else {
-                // 4 varied unique-weapon attack combos changing smoothly between strike cycles
                 let cycle = tick / 18;
                 let c = (((pose.index as u32).wrapping_mul(7).wrapping_add(cycle))
-                    ^ ((cycle / 3).wrapping_mul(5))) & 3;
+                    ^ ((cycle / 3).wrapping_mul(5)))
+                    & 3;
                 let s = ((pose.phase / 3) % 6) as u8;
                 (2, s, c as u8)
             }
         }
         Motion::Shooting => {
+            // Map reload timer into crisp 6-step draw -> aim -> hold -> loose cycle
             let s = (pose.swing / 4).min(5) as u8;
             (3, s, ((pose.index as u32 + tick / 32) & 1) as u8)
         }
         Motion::Shovelling => (4, (pose.phase / 3) % 6, 0),
         Motion::Dying => (5, (pose.corpse / 4).min(5) as u8, (pose.index as u8) & 1),
     };
-    let facing = match fighter.anim {
+
+    let fallback_facing = match fighter.anim {
         Motion::Walking | Motion::Dying | Motion::Shovelling => fighter.facing,
         Motion::Idle if fighter.troop == Troop::Knights => fighter.facing,
         _ => fighter.facing_drawn,
     } & 7;
-    let key = Key { troop: fighter.troop, team, facing, motion, step, combo };
+
+    let aim16 = match aim_delta {
+        Some((dx, dy)) if (dx | dy) != 0 && matches!(fighter.anim, Motion::Attacking | Motion::Shooting) => {
+            quantize_aim16(dx as f32, dy as f32)
+        }
+        _ => facing_to_aim16(fallback_facing),
+    };
+
+    let key = Key { troop: fighter.troop, team, aim16, motion, step, combo };
     draw_cached_clipped(canvas, key, x - 16, y - 24, FIELD_CLIP);
 }
 
@@ -111,7 +144,7 @@ pub(crate) fn draw_map_troop(
     let key = Key {
         troop,
         team,
-        facing: facing & 7,
+        aim16: facing_to_aim16(facing),
         motion: 1,
         step: phase % 8,
         combo: 0,
@@ -135,7 +168,7 @@ pub(crate) fn draw_siege_engine(
     let key = Key {
         troop: fighter.troop,
         team,
-        facing: fighter.facing & 7,
+        aim16: facing_to_aim16(fighter.facing),
         motion,
         step,
         combo: 0,
@@ -149,7 +182,7 @@ fn draw_cached_clipped(canvas: &mut Canvas, key: Key, ox: i32, oy: i32, clip: Cl
     }
     let slot = (key.troop as usize * 1021
         ^ key.team as usize * 6791
-        ^ key.facing as usize * 17
+        ^ key.aim16 as usize * 31
         ^ key.motion as usize * 389
         ^ key.step as usize * 131
         ^ key.combo as usize * 53)
@@ -205,7 +238,7 @@ fn engine_slot(troop: Troop) -> Option<usize> {
     }
 }
 
-/// Articulated pose for a soldier (angles in degrees, offsets in logical pixels in facing-right local space).
+/// Articulated pose for a soldier (angles in degrees, offsets in logical pixels in local facing space).
 #[derive(Clone, Copy, Default)]
 struct RigPose {
     body_dx: f32,
@@ -221,49 +254,48 @@ struct RigPose {
     weapon_dx: f32,
     weapon_dy: f32,
     weapon_deg: f32,
-    bow_draw: f32, // 0..1 string draw for Archer (draws live bowstring + feathered arrow!)
+    bow_draw: f32,     // 0..1 string draw for Archer (draws live bowstring + arrow!)
+    bolt_loaded: bool, // Draw loaded steel quarrel on Crossbow while aiming
+    ranged_melee: bool, // Archer/Crossbowman in close combat: bow/xbow on back, knife + buckler out!
     dim: f32,
 }
 
-fn compute_rig_pose(troop: Troop, k: Key) -> RigPose {
+/// Compute authentic target-directed rig poses for all 7 medieval troop types.
+/// `pitch_deg` is the vertical elevation angle to the target in local facing-forward space:
+///   `-76°` = straight North, `-45°` = NE/NW, `0°` = East/West, `+45°` = SE/SW, `+76°` = straight South.
+fn compute_rig_pose(troop: Troop, k: Key, pitch_deg: f32) -> RigPose {
     let mut r = RigPose { dim: 1.0, ..RigPose::default() };
     let mounted = troop == Troop::Knights;
+    let pitch_rad = pitch_deg.to_radians();
+    let (p_sin, p_cos) = pitch_rad.sin_cos();
 
-    // Rest weapon angles (each weapon part's painted default orientation):
-    // Peasant pitchfork: vertical -> tilt slightly forward +12° at rest
-    // Archer longbow: vertical facing right -> 0°
-    // Crossbow: horizontal right -> +10° at rest
-    // Pikeman pike: horizontal right -> -42° carried diagonally upward at rest
-    // Maceman mace: vertical up -> +25° carried ready
-    // Swordsman sword: vertical up -> +32° carried ready
-    // Knight lance: horizontal left -> +18° angled upward at rest (note Knight faces left natively!)
+    // Rest carry angles (matching each weapon's native sprite orientation in soldiers-parts.qoi)
     let rest_w_deg = match troop {
-        Troop::Peasants => 10.0,
-        Troop::Archers => 0.0,
-        Troop::Crossbowmen => 12.0,
-        Troop::Pikemen => -42.0,
-        Troop::Macemen => 24.0,
-        Troop::Swordsmen => 30.0,
-        Troop::Knights => 20.0,
+        Troop::Peasants => 18.0,    // pitchfork upright slightly forward
+        Troop::Archers => -8.0,     // longbow held at ease
+        Troop::Crossbowmen => 16.0, // crossbow carried angled slightly down
+        Troop::Pikemen => -48.0,    // pike carried angled upward on shoulder
+        Troop::Macemen => 18.0,     // morningstar held upright at ready
+        Troop::Swordsmen => 24.0,   // broadsword held ready
+        Troop::Knights => 22.0,     // lance carried angled upward (Knight faces left natively!)
         _ => 0.0,
     };
     r.weapon_deg = rest_w_deg;
 
     match k.motion {
         0 => {
-            // Idle: subtle alive breathing & gentle weapon readiness
+            // Idle: alive subtle breathing & ready stance
             let breath = [0.0, -0.35, -0.5, -0.2][k.step as usize % 4];
             r.body_dy = breath;
             r.weapon_dy = breath * 0.8;
-            r.weapon_deg = rest_w_deg + breath * 4.0;
+            r.weapon_deg = rest_w_deg + breath * 3.5;
             r.shield_dy = breath * 0.6;
         }
         1 => {
-            // Walking / Galloping: genuine 8-frame articulated limb stride (zero shaking!)
+            // Walking / Galloping: smooth 8-frame articulated stride
             let theta = (k.step as f32 / 8.0) * TAU;
             let (s, c) = theta.sin_cos();
             if mounted {
-                // Authentic 4-beat warhorse gallop
                 let s_hind = (theta + 1.85).sin();
                 let c_hind = (theta + 1.85).cos();
                 r.front_leg_deg = s * 34.0;
@@ -272,10 +304,9 @@ fn compute_rig_pose(troop: Troop, k: Key) -> RigPose {
                 r.back_leg_dy = (-c_hind).max(0.0) * -1.8;
                 r.body_dy = -s.max(0.0) * 1.9;
                 r.body_deg = (theta + 0.5).sin() * 6.5;
-                r.weapon_deg = 12.0 + r.body_deg * 0.6;
+                r.weapon_deg = 16.0 + r.body_deg * 0.6;
                 r.shield_dy = r.body_dy * 0.7;
             } else {
-                // Smooth alternating biped marching stride
                 r.back_leg_deg = -s * 28.0;
                 r.back_leg_dy = (-c).max(0.0) * -2.2;
                 r.front_leg_deg = s * 28.0;
@@ -286,258 +317,271 @@ fn compute_rig_pose(troop: Troop, k: Key) -> RigPose {
                 r.shield_dy = r.body_dy;
                 r.weapon_dx = s * 1.8;
                 r.weapon_dy = r.body_dy;
-                r.weapon_deg = rest_w_deg + s * 12.0;
+                r.weapon_deg = rest_w_deg + s * 10.0;
             }
         }
         2 => {
-            // Multi-move unique-weapon melee combat: 4 distinct choreographed moves per troop!
+            // Target-directed, weapon-authentic melee attacks!
             let i = (k.step as usize) % 6;
             match troop {
-                Troop::Swordsmen => match k.combo & 3 {
-                    0 => {
-                        // Move 0: High Diagonal Downward Cleave
-                        r.weapon_deg = [-20.0, -96.0, -108.0, 62.0, 84.0, 36.0][i];
-                        r.weapon_dx = [-1.0, -3.5, -2.0, 5.5, 4.5, 1.5][i];
-                        r.weapon_dy = [0.0, -4.5, -5.0, 2.5, 3.0, 0.5][i];
-                        r.body_deg = [-2.0, -9.0, -6.0, 12.0, 9.0, 2.0][i];
-                        r.body_dx = [0.0, -1.5, -0.5, 3.5, 2.5, 0.5][i];
-                        r.front_leg_deg = [0.0, -10.0, -5.0, 22.0, 16.0, 6.0][i];
-                        r.back_leg_deg = [0.0, 8.0, 6.0, -20.0, -14.0, -4.0][i];
-                        r.shield_dx = [0.0, 2.5, 3.0, -1.5, -1.0, 0.0][i];
-                        r.shield_dy = [0.0, -2.0, -2.0, 1.0, 0.5, 0.0][i];
+                Troop::Peasants => {
+                    // PEASANT: Uses pitchfork strictly as a TWO-HANDED SPEAR thrusting straight at the target!
+                    // Native pitchfork points UP (-90°), so +90° + pitch_deg points tines dead straight at target!
+                    let spear_ang = 90.0 + pitch_deg;
+                    match k.combo & 1 {
+                        0 => {
+                            // Committed two-handed spear lunge straight along target vector
+                            let thrust = [-3.0, -7.5, 11.5, 13.0, 5.5, -0.5][i];
+                            let ang_var = [-8.0, -4.0, 0.0, 0.0, 2.0, -6.0][i];
+                            r.weapon_deg = spear_ang + ang_var;
+                            r.weapon_dx = 6.5 + thrust * p_cos;
+                            r.weapon_dy = 2.0 + thrust * p_sin;
+                            r.body_deg = [-4.0, -9.0, 14.0, 16.0, 8.0, 1.0][i];
+                            r.body_dx = [-1.0, -2.5, 4.0, 4.5, 2.0, 0.0][i] * p_cos.max(0.35);
+                            r.body_dy = [0.0, 0.0, 1.2, 1.4, 0.6, 0.0][i] * p_sin;
+                            r.front_leg_deg = [-4.0, -10.0, 26.0, 28.0, 14.0, 4.0][i];
+                            r.back_leg_deg = [4.0, 10.0, -24.0, -26.0, -12.0, -4.0][i];
+                        }
+                        _ => {
+                            // Rapid two-handed pitchfork double-jab directly toward target!
+                            let thrust = [-4.5, 9.0, -2.0, 12.0, 4.5, -1.0][i];
+                            r.weapon_deg = spear_ang + [-5.0, 0.0, -4.0, 2.0, 0.0, -6.0][i];
+                            r.weapon_dx = 6.5 + thrust * p_cos;
+                            r.weapon_dy = 2.0 + thrust * p_sin;
+                            r.body_deg = [-3.0, 11.0, 2.0, 15.0, 7.0, 1.0][i];
+                            r.body_dx = [-1.0, 3.0, 0.0, 4.0, 1.5, 0.0][i] * p_cos.max(0.35);
+                            r.front_leg_deg = [0.0, 18.0, 6.0, 24.0, 12.0, 2.0][i];
+                            r.back_leg_deg = [0.0, -16.0, -6.0, -22.0, -10.0, -2.0][i];
+                        }
                     }
-                    1 => {
-                        // Move 1: Wide Horizontal Gut Slash
-                        r.weapon_deg = [55.0, 108.0, 92.0, 12.0, -28.0, 20.0][i];
-                        r.weapon_dx = [-2.0, -4.5, 2.0, 7.0, 3.5, 0.5][i];
-                        r.weapon_dy = [1.5, 2.0, 1.0, 0.0, -1.5, 0.5][i];
-                        r.body_deg = [-5.0, -8.0, 4.0, 11.0, 6.0, 1.0][i];
-                        r.body_dx = [-1.0, -2.0, 1.5, 4.0, 2.0, 0.0][i];
-                        r.front_leg_deg = [-6.0, -12.0, 10.0, 24.0, 14.0, 4.0][i];
-                        r.back_leg_deg = [4.0, 10.0, -8.0, -18.0, -10.0, -2.0][i];
+                }
+                Troop::Macemen => {
+                    // MACEMAN: Heavy committed OVERHEAD POUNDING blows straight down onto the target!
+                    // Native mace points UP (-90°). Wind high back (-105°..-125°), then smash hard down into target!
+                    let impact_ang = 90.0 + pitch_deg * 0.65;
+                    match k.combo & 2 {
+                        0 => {
+                            // Crushing heavy overhead morningstar pound onto target
+                            r.weapon_deg = [
+                                -22.0,
+                                -108.0,
+                                -124.0,
+                                impact_ang - 12.0,
+                                impact_ang + 14.0,
+                                28.0,
+                            ][i];
+                            let reach = [-1.5, -4.0, -3.0, 9.0, 8.0, 1.5][i];
+                            r.weapon_dx = 5.0 + reach * p_cos;
+                            r.weapon_dy = [-1.5, -7.5, -8.5, -1.5, 1.0, 0.0][i] + reach.max(0.0) * p_sin * 0.55;
+                            r.body_deg = [-4.0, -14.0, -11.0, 18.0, 14.0, 3.0][i];
+                            r.body_dx = [-0.5, -2.0, -1.0, 4.5, 3.5, 0.5][i];
+                            r.body_dy = [0.0, -1.0, -1.2, 1.5, 1.8, 0.0][i];
+                            r.front_leg_deg = [0.0, -12.0, -6.0, 26.0, 20.0, 6.0][i];
+                            r.back_leg_deg = [0.0, 10.0, 8.0, -24.0, -18.0, -4.0][i];
+                            r.shield_dx = [0.5, 2.5, 3.0, -1.0, -0.5, 0.5][i];
+                            r.shield_dy = [-1.0, -2.5, -2.5, 0.5, 0.5, -0.5][i];
+                        }
+                        _ => {
+                            // Buckler shove + crushing downward pound onto target!
+                            r.shield_dx = [0.5, 6.5, 5.5, 1.0, 0.0, 0.5][i];
+                            r.shield_dy = [-1.0, -2.5, -2.0, 0.0, 0.0, -0.5][i];
+                            r.shield_deg = [0.0, 18.0, 12.0, 0.0, 0.0, 0.0][i];
+                            r.weapon_deg = [
+                                -10.0,
+                                -86.0,
+                                -112.0,
+                                impact_ang - 6.0,
+                                impact_ang + 16.0,
+                                24.0,
+                            ][i];
+                            let reach = [-1.0, -3.5, -2.5, 9.5, 8.5, 1.5][i];
+                            r.weapon_dx = 5.0 + reach * p_cos;
+                            r.weapon_dy = [-1.0, -6.5, -7.5, -1.0, 1.2, 0.0][i] + reach.max(0.0) * p_sin * 0.55;
+                            r.body_deg = [0.0, -8.0, -9.0, 16.0, 12.0, 2.0][i];
+                            r.front_leg_deg = [0.0, 10.0, -4.0, 26.0, 18.0, 4.0][i];
+                            r.back_leg_deg = [0.0, -8.0, 6.0, -22.0, -14.0, -4.0][i];
+                        }
                     }
-                    2 => {
-                        // Move 2: Piercing Forward Sword Thrust
-                        r.weapon_deg = [68.0, 86.0, 90.0, 90.0, 86.0, 44.0][i];
-                        r.weapon_dx = [-2.5, -5.0, 9.5, 11.0, 5.5, 1.0][i];
-                        r.weapon_dy = [1.0, 1.5, 0.5, 0.5, 1.0, 0.5][i];
-                        r.body_deg = [-3.0, -6.0, 14.0, 15.0, 8.0, 2.0][i];
-                        r.body_dx = [-1.0, -2.0, 4.5, 5.0, 2.5, 0.5][i];
-                        r.front_leg_deg = [-4.0, -8.0, 26.0, 28.0, 14.0, 4.0][i];
-                        r.back_leg_deg = [4.0, 10.0, -24.0, -26.0, -12.0, -4.0][i];
-                        r.shield_dx = [0.0, 1.5, -2.5, -2.5, -1.0, 0.0][i];
+                }
+                Troop::Swordsmen => {
+                    // SWORDSMAN: Decisive target-directed downward cleave, forward lunging thrust & shield slam!
+                    let thrust_ang = 90.0 + pitch_deg;
+                    match k.combo & 3 {
+                        0 | 3 => {
+                            // High diagonal knightly cleave straight onto target
+                            r.weapon_deg = [
+                                -16.0,
+                                -98.0,
+                                -112.0,
+                                thrust_ang - 16.0,
+                                thrust_ang + 18.0,
+                                32.0,
+                            ][i];
+                            let reach = [-1.0, -3.5, -2.0, 8.0, 7.0, 1.5][i];
+                            r.weapon_dx = 3.5 + reach * p_cos;
+                            r.weapon_dy = [0.0, -5.0, -5.5, 2.0, 3.0, 0.5][i] + reach.max(0.0) * p_sin * 0.55;
+                            r.body_deg = [-2.0, -10.0, -7.0, 14.0, 10.0, 2.0][i];
+                            r.body_dx = [0.0, -1.5, -0.5, 4.0, 2.5, 0.5][i];
+                            r.front_leg_deg = [0.0, -10.0, -5.0, 24.0, 16.0, 6.0][i];
+                            r.back_leg_deg = [0.0, 8.0, 6.0, -22.0, -14.0, -4.0][i];
+                            r.shield_dx = [0.5, 3.0, 3.5, -1.0, -0.5, 0.5][i];
+                            r.shield_dy = [-0.5, -2.5, -2.5, 0.5, 0.5, 0.0][i];
+                        }
+                        1 => {
+                            // Piercing straight-arm sword lunge directly along target vector!
+                            let thrust = [-3.0, -6.5, 11.0, 12.5, 5.5, 0.5][i];
+                            r.weapon_deg = thrust_ang + [-12.0, -4.0, 0.0, 0.0, 2.0, -10.0][i];
+                            r.weapon_dx = 4.0 + thrust * p_cos;
+                            r.weapon_dy = 1.5 + thrust * p_sin;
+                            r.body_deg = [-3.0, -7.0, 15.0, 16.0, 8.0, 2.0][i];
+                            r.body_dx = [-1.0, -2.0, 4.5, 5.0, 2.5, 0.5][i] * p_cos.max(0.35);
+                            r.front_leg_deg = [-4.0, -8.0, 26.0, 28.0, 14.0, 4.0][i];
+                            r.back_leg_deg = [4.0, 10.0, -24.0, -26.0, -12.0, -4.0][i];
+                            r.shield_dx = [0.5, 2.0, -2.0, -2.0, -0.5, 0.0][i];
+                        }
+                        _ => {
+                            // Kite shield slam + fast targeted cut
+                            r.shield_dx = [0.0, -1.5, 8.0, 6.5, 2.0, 0.0][i];
+                            r.shield_dy = [-0.5, -2.0, -2.5, -1.5, -0.5, 0.0][i];
+                            r.shield_deg = [0.0, -10.0, 18.0, 10.0, 4.0, 0.0][i];
+                            let reach = [-2.0, -3.0, -2.0, 8.5, 6.5, 1.0][i];
+                            r.weapon_deg = [
+                                40.0,
+                                -68.0,
+                                -84.0,
+                                thrust_ang - 6.0,
+                                thrust_ang + 14.0,
+                                24.0,
+                            ][i];
+                            r.weapon_dx = 3.5 + reach * p_cos;
+                            r.weapon_dy = reach.max(0.0) * p_sin * 0.55;
+                            r.body_deg = [0.0, -5.0, 10.0, 14.0, 6.0, 1.0][i];
+                            r.front_leg_deg = [0.0, -6.0, 20.0, 24.0, 12.0, 4.0][i];
+                            r.back_leg_deg = [0.0, 6.0, -18.0, -20.0, -10.0, -2.0][i];
+                        }
                     }
-                    _ => {
-                        // Move 3: Heraldic Kite Shield Slam + Fast Upward Riposte
-                        r.shield_dx = [0.0, -2.0, 7.5, 6.0, 2.0, 0.0][i];
-                        r.shield_dy = [0.0, -1.5, -2.5, -1.5, -0.5, 0.0][i];
-                        r.shield_deg = [0.0, -12.0, 18.0, 10.0, 4.0, 0.0][i];
-                        r.weapon_deg = [48.0, 95.0, 112.0, -18.0, -42.0, 18.0][i];
-                        r.weapon_dx = [-2.0, -3.0, -2.5, 6.0, 4.5, 1.0][i];
-                        r.body_deg = [0.0, -4.0, 9.0, 11.0, 5.0, 1.0][i];
-                        r.front_leg_deg = [0.0, -6.0, 18.0, 22.0, 12.0, 4.0][i];
-                        r.back_leg_deg = [0.0, 6.0, -16.0, -18.0, -10.0, -2.0][i];
+                }
+                Troop::Pikemen => {
+                    // PIKEMAN: Levels long pike directly along target vector and drives deep two-handed thrusts!
+                    let thrust = [-3.0, -7.5, 12.0, 14.0, 6.0, -0.5][i];
+                    let ang_var = if (k.combo & 1) == 0 {
+                        [-6.0, -3.0, 0.0, 0.0, -2.0, -8.0][i]
+                    } else {
+                        [6.0, 4.0, 0.0, 0.0, 2.0, -6.0][i]
+                    };
+                    r.weapon_deg = pitch_deg + ang_var;
+                    r.weapon_dx = thrust * p_cos;
+                    r.weapon_dy = thrust * p_sin;
+                    r.body_deg = [-4.0, -9.0, 14.0, 16.0, 8.0, 1.0][i];
+                    r.body_dx = [-1.0, -2.5, 4.0, 4.5, 2.0, 0.0][i] * p_cos.max(0.35);
+                    r.front_leg_deg = [-6.0, -10.0, 26.0, 28.0, 14.0, 4.0][i];
+                    r.back_leg_deg = [6.0, 10.0, -24.0, -26.0, -12.0, -4.0][i];
+                }
+                Troop::Knights => {
+                    // KNIGHT: Native faces LEFT -> local forward X is NEGATIVE, target angle is `-pitch_deg`!
+                    match k.combo & 1 {
+                        0 => {
+                            // Couched lance charge thrust aimed straight at the target!
+                            let thrust = [-3.0, -6.5, 12.0, 13.5, 5.5, -0.5][i];
+                            r.weapon_deg = -pitch_deg + [6.0, 3.0, 0.0, 0.0, 2.0, 8.0][i];
+                            r.weapon_dx = -thrust * p_cos;
+                            r.weapon_dy = thrust * p_sin;
+                            r.body_dx = -[-1.5, -3.0, 4.5, 5.0, 2.0, 0.0][i] * p_cos.max(0.4);
+                            r.body_deg = [2.0, 5.0, -8.0, -9.0, -3.0, 0.0][i];
+                            r.front_leg_deg = [-12.0, -22.0, 28.0, 32.0, 14.0, 4.0][i];
+                            r.back_leg_deg = [10.0, 18.0, -24.0, -28.0, -12.0, -4.0][i];
+                        }
+                        _ => {
+                            // High overhead cavalry lance strike aimed down onto target!
+                            r.weapon_deg = [
+                                18.0,
+                                60.0,
+                                72.0,
+                                -pitch_deg - 12.0,
+                                -pitch_deg - 24.0,
+                                14.0,
+                            ][i];
+                            let reach = [-1.5, -3.0, -1.5, 8.0, 6.5, 1.0][i];
+                            r.weapon_dx = -reach * p_cos;
+                            r.weapon_dy = [0.0, -4.5, -5.0, 2.0, 3.0, 0.5][i] + reach.max(0.0) * p_sin * 0.5;
+                            r.body_deg = [2.0, 9.0, 7.0, -9.0, -6.0, -1.0][i];
+                            r.front_leg_deg = [0.0, 16.0, 20.0, -16.0, -10.0, 0.0][i];
+                            r.back_leg_deg = [0.0, -12.0, -14.0, 14.0, 8.0, 0.0][i];
+                        }
                     }
-                },
-                Troop::Macemen => match k.combo & 3 {
-                    0 => {
-                        // Move 0: Crushing Overhead Morningstar Smash
-                        r.weapon_deg = [-18.0, -104.0, -118.0, 68.0, 88.0, 32.0][i];
-                        r.weapon_dx = [-1.5, -4.0, -2.5, 5.5, 4.5, 1.0][i];
-                        r.weapon_dy = [0.0, -5.0, -5.5, 3.0, 3.5, 0.5][i];
-                        r.body_deg = [-3.0, -11.0, -8.0, 14.0, 10.0, 2.0][i];
-                        r.body_dx = [0.0, -1.5, -0.5, 3.5, 2.5, 0.5][i];
-                        r.front_leg_deg = [0.0, -12.0, -6.0, 24.0, 16.0, 6.0][i];
-                        r.back_leg_deg = [0.0, 10.0, 8.0, -22.0, -14.0, -4.0][i];
+                }
+                // ARCHERS & CROSSBOWMEN IN HAND-TO-HAND MELEE:
+                // Sling bow/crossbow diagonally across their back, pull out forged fighting knife
+                // + small round buckler shield, and stab/slash directly toward the opponent!
+                Troop::Archers | Troop::Crossbowmen => {
+                    r.ranged_melee = true;
+                    match k.combo & 1 {
+                        0 => {
+                            // Fast lunging knife stab directly along target vector (buckler guarding chest!)
+                            let thrust = [-2.5, -5.0, 8.5, 9.5, 4.0, 0.0][i];
+                            r.weapon_deg = pitch_deg + [-8.0, -4.0, 0.0, 0.0, 4.0, -4.0][i];
+                            r.weapon_dx = thrust * p_cos;
+                            r.weapon_dy = thrust * p_sin;
+                            r.shield_dx = [1.5, 2.5, 0.5, 0.0, 1.0, 1.5][i];
+                            r.shield_dy = [-1.5, -2.0, -1.0, -1.0, -1.5, -1.5][i];
+                            r.body_deg = [-2.0, -6.0, 12.0, 13.0, 6.0, 1.0][i];
+                            r.body_dx = [-0.5, -1.5, 3.0, 3.5, 1.5, 0.0][i] * p_cos.max(0.35);
+                            r.front_leg_deg = [-4.0, -8.0, 22.0, 24.0, 12.0, 4.0][i];
+                            r.back_leg_deg = [4.0, 8.0, -20.0, -22.0, -10.0, -2.0][i];
+                        }
+                        _ => {
+                            // Buckler guard + rapid diagonal knife slash across target!
+                            let reach = [-1.5, -3.5, 6.5, 7.5, 3.0, 0.5][i];
+                            r.weapon_deg = [
+                                pitch_deg - 42.0,
+                                pitch_deg - 72.0,
+                                pitch_deg + 14.0,
+                                pitch_deg + 42.0,
+                                pitch_deg + 18.0,
+                                pitch_deg - 10.0,
+                            ][i];
+                            r.weapon_dx = reach * p_cos;
+                            r.weapon_dy = reach * p_sin;
+                            r.shield_dx = [2.0, 3.5, 3.0, 1.5, 1.5, 1.5][i];
+                            r.shield_dy = [-2.0, -3.0, -2.5, -1.5, -1.5, -1.5][i];
+                            r.body_deg = [-3.0, -7.0, 10.0, 12.0, 6.0, 1.0][i];
+                            r.front_leg_deg = [0.0, -8.0, 18.0, 22.0, 10.0, 4.0][i];
+                            r.back_leg_deg = [0.0, 8.0, -16.0, -18.0, -8.0, -2.0][i];
+                        }
                     }
-                    1 => {
-                        // Move 1: Buckler Shield Bash + Heavy Follow-through
-                        r.shield_dx = [0.0, -2.0, 8.0, 6.5, 2.5, 0.0][i];
-                        r.shield_deg = [0.0, -14.0, 22.0, 12.0, 4.0, 0.0][i];
-                        r.weapon_deg = [20.0, -64.0, -82.0, 58.0, 74.0, 28.0][i];
-                        r.weapon_dx = [-1.0, -3.5, -2.5, 6.0, 4.5, 1.0][i];
-                        r.body_deg = [0.0, -5.0, 8.0, 13.0, 7.0, 1.0][i];
-                        r.front_leg_deg = [0.0, -6.0, 16.0, 24.0, 12.0, 4.0][i];
-                        r.back_leg_deg = [0.0, 6.0, -14.0, -20.0, -10.0, -2.0][i];
-                    }
-                    2 => {
-                        // Move 2: Low Sweeping Flail Uppercut
-                        r.weapon_deg = [82.0, 128.0, 110.0, -12.0, -58.0, 10.0][i];
-                        r.weapon_dx = [-1.5, -3.0, 2.0, 6.5, 3.0, 0.5][i];
-                        r.weapon_dy = [2.5, 4.0, 2.0, -2.0, -4.0, 0.0][i];
-                        r.body_deg = [4.0, 8.0, 10.0, -4.0, -7.0, 0.0][i];
-                        r.front_leg_deg = [6.0, 12.0, 20.0, 14.0, 6.0, 2.0][i];
-                        r.back_leg_deg = [-4.0, -10.0, -18.0, -12.0, -6.0, -2.0][i];
-                    }
-                    _ => {
-                        // Move 3: Guarded Heavy Side Cleave
-                        r.shield_dx = [2.5, 3.5, 3.5, 2.0, 1.5, 1.0][i];
-                        r.shield_dy = [-2.0, -3.0, -3.0, -2.0, -1.5, -0.5][i];
-                        r.weapon_deg = [-30.0, -76.0, 48.0, 76.0, 46.0, 24.0][i];
-                        r.weapon_dx = [-1.0, -2.5, 5.5, 6.5, 3.5, 0.5][i];
-                        r.body_deg = [-2.0, -6.0, 9.0, 10.0, 5.0, 1.0][i];
-                        r.front_leg_deg = [0.0, -6.0, 18.0, 20.0, 10.0, 2.0][i];
-                        r.back_leg_deg = [0.0, 6.0, -16.0, -18.0, -8.0, -2.0][i];
-                    }
-                },
-                Troop::Pikemen => match k.combo & 3 {
-                    0 => {
-                        // Move 0: Full-Reach High Pike Thrust
-                        r.weapon_deg = [-14.0, -6.0, -2.0, -2.0, -8.0, -24.0][i];
-                        r.weapon_dx = [-2.5, -6.5, 11.5, 13.0, 5.5, -0.5][i];
-                        r.weapon_dy = [-0.5, -1.0, -1.5, -1.5, -0.5, 0.0][i];
-                        r.body_deg = [-4.0, -8.0, 13.0, 14.0, 7.0, 1.0][i];
-                        r.body_dx = [-1.0, -2.5, 4.0, 4.5, 2.0, 0.0][i];
-                        r.front_leg_deg = [-6.0, -10.0, 26.0, 28.0, 14.0, 4.0][i];
-                        r.back_leg_deg = [6.0, 10.0, -24.0, -26.0, -12.0, -4.0][i];
-                    }
-                    1 => {
-                        // Move 1: Low Gut Lunge
-                        r.weapon_deg = [8.0, 14.0, 10.0, 10.0, 6.0, -16.0][i];
-                        r.weapon_dx = [-2.0, -6.0, 10.5, 12.0, 5.0, 0.0][i];
-                        r.weapon_dy = [2.0, 3.0, 2.5, 2.5, 1.5, 0.5][i];
-                        r.body_deg = [2.0, 0.0, 16.0, 16.0, 9.0, 2.0][i];
-                        r.body_dy = [0.5, 1.0, 2.0, 2.0, 1.0, 0.0][i];
-                        r.front_leg_deg = [4.0, -4.0, 28.0, 30.0, 16.0, 4.0][i];
-                        r.back_leg_deg = [-4.0, 6.0, -26.0, -26.0, -14.0, -4.0][i];
-                    }
-                    2 => {
-                        // Move 2: Overhead Polearm Chop
-                        r.weapon_deg = [-48.0, -74.0, -82.0, 22.0, 34.0, -18.0][i];
-                        r.weapon_dx = [-1.0, -3.0, -1.5, 6.0, 4.5, 0.5][i];
-                        r.weapon_dy = [-2.0, -5.0, -5.5, 2.0, 2.5, 0.0][i];
-                        r.body_deg = [-4.0, -10.0, -8.0, 12.0, 8.0, 1.0][i];
-                        r.front_leg_deg = [0.0, -10.0, -6.0, 22.0, 14.0, 4.0][i];
-                        r.back_leg_deg = [0.0, 8.0, 6.0, -20.0, -12.0, -4.0][i];
-                    }
-                    _ => {
-                        // Move 3: Braced Anti-Cavalry Upward Skewering Thrust
-                        r.weapon_deg = [-34.0, -30.0, -24.0, -24.0, -28.0, -36.0][i];
-                        r.weapon_dx = [-2.0, -5.5, 9.5, 11.0, 4.5, 0.0][i];
-                        r.weapon_dy = [1.0, 2.0, -3.5, -4.0, -1.5, 0.0][i];
-                        r.body_deg = [-6.0, -10.0, 6.0, 8.0, 2.0, -2.0][i];
-                        r.front_leg_deg = [8.0, 12.0, 24.0, 24.0, 14.0, 6.0][i];
-                        r.back_leg_deg = [-8.0, -12.0, -22.0, -22.0, -12.0, -6.0][i];
-                    }
-                },
-                Troop::Peasants => match k.combo & 3 {
-                    0 => {
-                        // Move 0: Two-handed Pitchfork Forward Thrust
-                        r.weapon_deg = [52.0, 82.0, 88.0, 88.0, 80.0, 32.0][i];
-                        r.weapon_dx = [-2.0, -5.5, 9.0, 10.5, 4.5, 0.5][i];
-                        r.weapon_dy = [1.0, 1.5, 0.5, 0.5, 1.0, 0.5][i];
-                        r.body_deg = [-3.0, -7.0, 14.0, 15.0, 8.0, 2.0][i];
-                        r.front_leg_deg = [-4.0, -8.0, 24.0, 26.0, 14.0, 4.0][i];
-                        r.back_leg_deg = [4.0, 8.0, -22.0, -24.0, -12.0, -4.0][i];
-                    }
-                    1 => {
-                        // Move 1: High Overhead Pitchfork Slam
-                        r.weapon_deg = [-16.0, -78.0, -90.0, 56.0, 74.0, 24.0][i];
-                        r.weapon_dx = [-1.0, -3.0, -2.0, 5.0, 4.0, 0.5][i];
-                        r.weapon_dy = [0.0, -4.5, -5.0, 2.5, 3.0, 0.5][i];
-                        r.body_deg = [-2.0, -9.0, -6.0, 12.0, 8.0, 1.0][i];
-                        r.front_leg_deg = [0.0, -10.0, -4.0, 20.0, 14.0, 4.0][i];
-                        r.back_leg_deg = [0.0, 8.0, 6.0, -18.0, -12.0, -4.0][i];
-                    }
-                    2 => {
-                        // Move 2: Wide Horizontal Fork Sweep
-                        r.weapon_deg = [60.0, 114.0, 96.0, 16.0, -24.0, 18.0][i];
-                        r.weapon_dx = [-2.0, -4.0, 2.0, 6.5, 3.0, 0.5][i];
-                        r.body_deg = [-4.0, -7.0, 4.0, 10.0, 5.0, 1.0][i];
-                        r.front_leg_deg = [-4.0, -10.0, 10.0, 22.0, 12.0, 4.0][i];
-                        r.back_leg_deg = [4.0, 8.0, -8.0, -16.0, -10.0, -2.0][i];
-                    }
-                    _ => {
-                        // Move 3: Rapid Double-Jab
-                        r.weapon_deg = [76.0, 86.0, 78.0, 88.0, 72.0, 26.0][i];
-                        r.weapon_dx = [-2.5, 7.5, -1.5, 9.5, 3.0, 0.0][i];
-                        r.body_deg = [2.0, 11.0, 4.0, 14.0, 6.0, 1.0][i];
-                        r.front_leg_deg = [4.0, 18.0, 8.0, 24.0, 10.0, 2.0][i];
-                        r.back_leg_deg = [-4.0, -16.0, -8.0, -22.0, -10.0, -2.0][i];
-                    }
-                },
-                Troop::Knights => match k.combo & 3 {
-                    0 => {
-                        // Move 0: Couched Lance Full-Speed Charge Thrust (Knight native faces LEFT)
-                        r.weapon_deg = [12.0, 4.0, -2.0, -2.0, 4.0, 14.0][i];
-                        r.weapon_dx = [3.0, 6.0, -11.5, -13.0, -5.0, 0.5][i];
-                        r.body_dx = [1.5, 3.0, -4.5, -5.0, -2.0, 0.0][i];
-                        r.body_deg = [2.0, 4.0, -7.0, -8.0, -3.0, 0.0][i];
-                        r.front_leg_deg = [-12.0, -22.0, 28.0, 32.0, 14.0, 4.0][i];
-                        r.back_leg_deg = [10.0, 18.0, -24.0, -28.0, -12.0, -4.0][i];
-                    }
-                    1 => {
-                        // Move 1: High Overhead Lance Strike
-                        r.weapon_deg = [24.0, 66.0, 76.0, -26.0, -38.0, 12.0][i];
-                        r.weapon_dx = [1.5, 3.0, 1.0, -6.5, -5.0, -1.0][i];
-                        r.weapon_dy = [0.0, -4.5, -5.0, 2.5, 3.0, 0.5][i];
-                        r.body_deg = [2.0, 8.0, 6.0, -9.0, -6.0, -1.0][i];
-                        r.front_leg_deg = [0.0, 14.0, 18.0, -16.0, -10.0, 0.0][i];
-                        r.back_leg_deg = [0.0, -10.0, -12.0, 14.0, 8.0, 0.0][i];
-                    }
-                    2 => {
-                        // Move 2: Warhorse Rearing Slam!
-                        r.body_deg = [4.0, 16.0, 22.0, -4.0, -8.0, 0.0][i];
-                        r.body_dy = [-0.5, -3.5, -4.8, 0.5, 1.0, 0.0][i];
-                        r.front_leg_deg = [10.0, 36.0, 48.0, -18.0, -12.0, 0.0][i];
-                        r.front_leg_dy = [-1.0, -4.5, -6.0, 0.5, 0.5, 0.0][i];
-                        r.back_leg_deg = [-6.0, -18.0, -22.0, 8.0, 6.0, 0.0][i];
-                        r.weapon_deg = [20.0, 46.0, 56.0, -20.0, -32.0, 10.0][i];
-                        r.shield_dy = [-0.5, -3.0, -4.0, 0.5, 0.5, 0.0][i];
-                    }
-                    _ => {
-                        // Move 3: Sweeping Cavalry Flank Strike + Shield Guard
-                        r.shield_dx = [-1.0, -4.5, -6.0, -4.0, -1.5, 0.0][i];
-                        r.shield_deg = [0.0, -10.0, -16.0, -10.0, -4.0, 0.0][i];
-                        r.weapon_deg = [-28.0, -52.0, -18.0, 32.0, 46.0, 16.0][i];
-                        r.weapon_dx = [2.0, 4.0, -5.5, -8.0, -3.5, 0.0][i];
-                        r.body_deg = [3.0, 5.0, -6.0, -7.0, -3.0, 0.0][i];
-                        r.front_leg_deg = [-8.0, -16.0, 20.0, 22.0, 10.0, 2.0][i];
-                        r.back_leg_deg = [8.0, 14.0, -18.0, -20.0, -8.0, -2.0][i];
-                    }
-                },
-                // Archer & Crossbowman in close melee: clubbing with bowstave / heavy crossbow stock!
-                _ => match k.combo & 1 {
-                    0 => {
-                        r.weapon_deg = [-14.0, -66.0, -78.0, 48.0, 64.0, 20.0][i];
-                        r.weapon_dx = [-1.0, -2.5, -1.5, 5.0, 4.0, 0.5][i];
-                        r.body_deg = [-2.0, -7.0, -5.0, 11.0, 7.0, 1.0][i];
-                        r.front_leg_deg = [0.0, -8.0, -4.0, 18.0, 12.0, 4.0][i];
-                        r.back_leg_deg = [0.0, 6.0, 4.0, -16.0, -10.0, -2.0][i];
-                    }
-                    _ => {
-                        r.weapon_deg = [20.0, 44.0, 34.0, -16.0, -24.0, 12.0][i];
-                        r.weapon_dx = [-2.0, -4.0, 6.0, 7.5, 3.0, 0.5][i];
-                        r.body_deg = [-3.0, -6.0, 10.0, 12.0, 6.0, 1.0][i];
-                        r.front_leg_deg = [-4.0, -8.0, 20.0, 22.0, 12.0, 4.0][i];
-                        r.back_leg_deg = [4.0, 8.0, -18.0, -20.0, -10.0, -2.0][i];
-                    }
-                },
+                }
+                _ => {}
             }
         }
         3 => {
-            // Shooting (Archer longbow draw-aim-release; Crossbowman crank-aim-fire!)
+            // SHOOTING: Bow & Crossbow point DIRECTLY along `pitch_deg` at the target!
             let i = (k.step as usize) % 6;
             if troop == Troop::Archers {
-                r.bow_draw = [0.15, 0.58, 0.96, 1.0, 0.0, 0.0][i];
-                r.weapon_deg = [-8.0, -3.0, 0.0, 0.0, -12.0, -6.0][i];
-                r.weapon_dx = [0.0, 1.5, 2.8, 2.8, 1.5, 0.5][i];
-                r.weapon_dy = [0.5, -1.0, -1.5, -1.5, -0.5, 0.0][i];
-                r.body_deg = [-2.0, -5.0, -7.0, -7.0, 3.0, 0.0][i];
-                r.front_leg_deg = [6.0, 10.0, 14.0, 14.0, 10.0, 6.0][i];
-                r.back_leg_deg = [-6.0, -10.0, -14.0, -14.0, -10.0, -6.0][i];
+                // Smooth nock -> raise & draw straight at target -> full hold -> loose!
+                r.bow_draw = [0.18, 0.62, 0.96, 1.0, 0.0, 0.0][i];
+                let aim_wobble = [-6.0, -2.0, 0.0, 0.0, -8.0, -3.0][i];
+                r.weapon_deg = pitch_deg + aim_wobble;
+                let push = [0.5, 2.2, 3.4, 3.4, 2.0, 1.0][i];
+                r.weapon_dx = push * p_cos;
+                r.weapon_dy = push * p_sin - 0.8;
+                r.body_deg = [-2.0, -5.0, -6.5, -6.5, 2.5, 0.0][i] + pitch_deg * 0.14;
+                r.front_leg_deg = [8.0, 12.0, 15.0, 15.0, 10.0, 8.0][i];
+                r.back_leg_deg = [-8.0, -12.0, -15.0, -15.0, -10.0, -8.0][i];
             } else {
-                // Crossbowman: dip to wind/load -> level to aim -> crisp shot recoil
-                r.weapon_deg = [28.0, 18.0, 2.0, 0.0, -10.0, 6.0][i];
-                r.weapon_dx = [-1.0, 0.0, 2.5, 2.8, -1.8, 0.5][i];
-                r.weapon_dy = [2.0, 1.2, -0.8, -1.0, -1.5, 0.0][i];
-                r.body_deg = [6.0, 3.0, 0.0, -1.0, -6.0, 0.0][i];
-                r.front_leg_deg = [8.0, 8.0, 12.0, 12.0, 10.0, 6.0][i];
-                r.back_leg_deg = [-8.0, -8.0, -12.0, -12.0, -10.0, -6.0][i];
+                // Crossbowman: dip to load -> raise & aim straight along `pitch_deg` -> crisp recoil kick!
+                r.bolt_loaded = matches!(i, 1 | 2 | 3);
+                let load_bias = [24.0, 8.0, 0.0, 0.0, -9.0, 6.0][i];
+                r.weapon_deg = pitch_deg * [0.35, 0.75, 1.0, 1.0, 0.85, 0.55][i] + load_bias;
+                let push = [-0.8, 0.8, 3.0, 3.2, -1.8, 0.5][i];
+                r.weapon_dx = push * p_cos;
+                r.weapon_dy = push * p_sin + [1.6, 0.4, -0.6, -0.6, -1.0, 0.2][i];
+                r.body_deg = [6.0, 2.0, 0.0, -1.0, -6.0, 0.0][i] + pitch_deg * 0.12;
+                r.front_leg_deg = [8.0, 10.0, 14.0, 14.0, 10.0, 8.0][i];
+                r.back_leg_deg = [-8.0, -10.0, -14.0, -14.0, -10.0, -8.0][i];
             }
         }
         4 => {
-            // Shovelling / Filling moat: rhythmic digging forward bend
+            // Shovelling / Filling moat
             let i = (k.step as usize) % 6;
             r.body_deg = [6.0, 18.0, 24.0, 14.0, 4.0, 6.0][i];
             r.body_dy = [0.5, 2.0, 2.8, 1.5, 0.2, 0.5][i];
@@ -547,7 +591,7 @@ fn compute_rig_pose(troop: Troop, k: Key) -> RigPose {
             r.back_leg_deg = [-8.0, -14.0, -18.0, -12.0, -8.0, -8.0][i];
         }
         5 => {
-            // Dying: realistic articulated collapse (buckling knees, weapon drops, body falls)
+            // Dying collapse
             let t = (k.step as f32 / 4.0).min(1.0);
             let dir = if k.combo == 0 { 1.0 } else { -1.0 };
             r.body_deg = dir * t * 84.0;
@@ -566,17 +610,85 @@ fn compute_rig_pose(troop: Troop, k: Key) -> RigPose {
             r.dim = 1.0 - t * 0.26;
         }
         _ => {
-            // Motion 6: Active defensive guard / shield parry!
+            // Motion 6: REALISTIC PER-TROOP DEFENSIVE GUARD / SHIELD BLOCK!
             let i = (k.step as usize) % 4;
-            let brace = [0.0, 1.2, 0.6, -0.4][i];
-            r.body_deg = -4.0 - brace * 2.0;
-            r.shield_dx = 3.2 + brace;
-            r.shield_dy = -2.2 - brace * 0.4;
-            r.shield_deg = -10.0 - brace * 4.0;
-            r.weapon_deg = rest_w_deg - 16.0 - brace * 5.0;
-            r.weapon_dx = -1.5;
-            r.front_leg_deg = 12.0;
-            r.back_leg_deg = -12.0;
+            let brace = [0.0, 1.4, 0.8, -0.3][i];
+            match troop {
+                Troop::Archers | Troop::Crossbowmen => {
+                    // Bow/crossbow slung on back, small buckler raised HIGH & FORWARD blocking attacks,
+                    // steel fighting knife held tucked close in defensive guard!
+                    r.ranged_melee = true;
+                    r.body_deg = -6.0 - brace * 2.0;
+                    r.body_dy = 0.8;
+                    r.shield_dx = 5.2 + brace * 1.1;
+                    r.shield_dy = -4.2 - brace * 0.5;
+                    r.shield_deg = -14.0 - brace * 4.0;
+                    r.weapon_deg = pitch_deg * 0.35 - 38.0 - brace * 4.0;
+                    r.weapon_dx = -2.2;
+                    r.weapon_dy = 1.0;
+                    r.front_leg_deg = 16.0;
+                    r.back_leg_deg = -14.0;
+                }
+                Troop::Swordsmen => {
+                    // Heraldic kite shield locked HIGH & FORWARD across chest/face, sword cocked in high parry!
+                    r.body_deg = -5.0 - brace * 2.0;
+                    r.body_dy = 0.9;
+                    r.shield_dx = 4.6 + brace * 1.2;
+                    r.shield_dy = -3.8 - brace * 0.5;
+                    r.shield_deg = -12.0 - brace * 4.0;
+                    r.weapon_deg = -26.0 - brace * 5.0;
+                    r.weapon_dx = -2.0;
+                    r.weapon_dy = -1.5;
+                    r.front_leg_deg = 16.0;
+                    r.back_leg_deg = -15.0;
+                }
+                Troop::Macemen => {
+                    // Iron-bossed buckler punched HIGH & FORWARD toward attacker, mace cocked back ready to counter!
+                    r.body_deg = -5.0 - brace * 2.0;
+                    r.body_dy = 0.7;
+                    r.shield_dx = 4.8 + brace * 1.1;
+                    r.shield_dy = -4.0 - brace * 0.5;
+                    r.shield_deg = -14.0 - brace * 4.0;
+                    r.weapon_deg = -34.0 - brace * 5.0;
+                    r.weapon_dx = -2.5;
+                    r.weapon_dy = -1.8;
+                    r.front_leg_deg = 15.0;
+                    r.back_leg_deg = -14.0;
+                }
+                Troop::Peasants => {
+                    // Two-handed defensive staff/pitchfork parry held diagonally across chest!
+                    r.body_deg = -6.0 - brace * 2.0;
+                    r.body_dy = 1.0;
+                    r.weapon_deg = 32.0 + pitch_deg * 0.22 - brace * 4.0;
+                    r.weapon_dx = 9.5 + brace * 0.8;
+                    r.weapon_dy = -1.0 - brace * 0.4;
+                    r.front_leg_deg = 16.0;
+                    r.back_leg_deg = -16.0;
+                }
+                Troop::Pikemen => {
+                    // Low braced anti-charge defensive pike guard angled firmly toward attacker!
+                    r.body_deg = -7.0 - brace * 1.5;
+                    r.body_dy = 1.4;
+                    r.weapon_deg = pitch_deg * 0.45 - 16.0 - brace * 3.0;
+                    r.weapon_dx = 3.5 + brace * 0.8;
+                    r.weapon_dy = 1.2;
+                    r.front_leg_deg = 20.0;
+                    r.back_leg_deg = -18.0;
+                }
+                Troop::Knights => {
+                    // Warhorse braced back slightly, kite shield angled forward across chest/flank, lance raised!
+                    r.body_deg = 5.0 + brace * 1.8;
+                    r.shield_dx = -4.2 - brace * 1.0;
+                    r.shield_dy = -2.2 - brace * 0.4;
+                    r.shield_deg = 12.0 + brace * 3.5;
+                    r.weapon_deg = 36.0 + brace * 4.0;
+                    r.weapon_dx = 2.0;
+                    r.weapon_dy = -1.5;
+                    r.front_leg_deg = 12.0;
+                    r.back_leg_deg = -10.0;
+                }
+                _ => {}
+            }
         }
     }
     r
@@ -588,14 +700,24 @@ fn paint(p: &mut Pixmap, k: Key) {
         return;
     }
     let Some(slot) = troop_slot(k.troop) else { return };
-    let (u, v) = FACING_DELTA[k.facing as usize];
-    let (uf, vf) = (u as f32, v as f32);
-    // Master parts face 3/4 right except Knight (native 3/4 left) -> flip cleanly by facing!
-    let flip_x = if k.troop == Troop::Knights { uf > 0.0 } else { uf < 0.0 };
-    let north_back = vf < -0.25;
+
+    // Decode exact 16-way aim vector (0=E, 4=S, 8=W, 12=N)
+    let aim_rad = k.aim16 as f32 * (TAU / 16.0);
+    let (adx, ady) = (aim_rad.cos(), aim_rad.sin());
     let mounted = k.troop == Troop::Knights;
 
-    let rig = compute_rig_pose(k.troop, k);
+    // Master parts face 3/4 right except Knight (native 3/4 left).
+    // For pure North (aim16=12) or South (aim16=4), face naturally right-3/4 (left-3/4 for Knight).
+    let flip_x = if mounted {
+        adx > 0.08
+    } else {
+        adx < -0.08
+    };
+    let north_back = ady < -0.35;
+
+    // Vertical aim elevation pitch in local facing-forward space [-76° .. +76°]
+    let pitch_deg = ady.atan2(adx.abs().max(0.22)).to_degrees().clamp(-76.0, 76.0);
+    let rig = compute_rig_pose(k.troop, k, pitch_deg);
     let livery = LIVERY[k.team as usize];
     let shade = if north_back { 0.94 } else { 1.04 } * rig.dim;
 
@@ -604,9 +726,7 @@ fn paint(p: &mut Pixmap, k: Key) {
     let s = SCALE as f32;
     let cx = 32.0_f32;
     let foot_y = 48.0_f32;
-    // Map local facing-right offsets cleanly to screen-space X (respecting flip_x)
     let sx_sign = if flip_x { -1.0 } else { 1.0 };
-    // Uniform scale factor mapping 128x128 part cells into crisp AoE2 battle stature
     let unit_scale = if mounted { 0.42 } else { 0.34 };
     let part_px = CELL as f32 * unit_scale * s;
 
@@ -623,8 +743,8 @@ fn paint(p: &mut Pixmap, k: Key) {
     // Anchor coordinates in logical pixels (relative to cx, foot_y)
     let (body_y, hip_y, back_hip_x, front_hip_x, shield_ox, shield_oy, weap_ox, weap_oy) = match k.troop {
         Troop::Peasants => (foot_y - 23.0, foot_y - 14.5, -2.5, 2.5, 0.0, 0.0, -7.2, -23.5),
-        Troop::Archers => (foot_y - 23.0, foot_y - 14.5, -2.6, 2.6, 0.0, 0.0, 7.6, -24.5),
-        Troop::Crossbowmen => (foot_y - 23.0, foot_y - 14.5, -2.6, 2.8, 0.0, 0.0, 4.8, -22.0),
+        Troop::Archers => (foot_y - 23.0, foot_y - 14.5, -2.6, 2.6, 5.8, -21.5, 7.6, -24.5),
+        Troop::Crossbowmen => (foot_y - 23.0, foot_y - 14.5, -2.6, 2.8, 5.8, -21.5, 4.8, -22.0),
         Troop::Pikemen => (foot_y - 23.5, foot_y - 14.5, -2.5, 2.6, 0.0, 0.0, 2.0, -22.5),
         Troop::Macemen => (foot_y - 23.5, foot_y - 14.5, -2.5, 2.5, 6.8, -21.5, -5.8, -23.0),
         Troop::Swordsmen => (foot_y - 23.5, foot_y - 16.2, -2.4, 2.4, 4.8, -21.5, -4.8, -23.0),
@@ -635,6 +755,30 @@ fn paint(p: &mut Pixmap, k: Key) {
 
     let bx = cx + rig.body_dx * sx_sign;
     let by = body_y + rig.body_dy;
+
+    // 0. If Archer or Crossbowman is in close melee (`ranged_melee`), sling their bow/crossbow
+    //    diagonally across their BACK (behind the torso)!
+    if rig.ranged_melee {
+        let back_x = bx - 3.6 * sx_sign;
+        let back_y = foot_y - 24.5 + rig.body_dy;
+        let slung_deg = if k.troop == Troop::Archers { -34.0 } else { -126.0 };
+        blit_part(
+            p,
+            parts,
+            mask,
+            slot,
+            4,
+            back_x * s,
+            back_y * s,
+            64.0,
+            64.0,
+            part_px * 0.88,
+            livery,
+            shade * 0.88,
+            flip_x,
+            ((slung_deg + rig.body_deg * 0.6) * sx_sign).to_radians(),
+        );
+    }
 
     // 1. Back Leg (pivoted at hip (64, 28) in Col 1)
     blit_part(
@@ -690,55 +834,186 @@ fn paint(p: &mut Pixmap, k: Key) {
         (rig.body_deg * sx_sign).to_radians(),
     );
 
-    // 4. Shield (Col 3 — Maceman buckler, Swordsman & Knight heraldic kite shield)
-    if matches!(k.troop, Troop::Macemen | Troop::Swordsmen | Troop::Knights) {
-        let shx = bx + (shield_ox + rig.shield_dx) * sx_sign;
-        let shy = foot_y + shield_oy + rig.body_dy + rig.shield_dy;
+    // 4. Shield (Maceman buckler, Swordsman/Knight heraldic kite shield, OR Archer/Crossbowman small melee buckler!)
+    let draw_shield_before_weapon = k.motion != 6; // When defending, raise shield OVER weapon/chest!
+    let paint_shield = |p: &mut Pixmap| {
+        if matches!(k.troop, Troop::Macemen | Troop::Swordsmen | Troop::Knights) {
+            let shx = bx + (shield_ox + rig.shield_dx) * sx_sign;
+            let shy = foot_y + shield_oy + rig.body_dy + rig.shield_dy;
+            blit_part(
+                p,
+                parts,
+                mask,
+                slot,
+                3,
+                shx * s,
+                shy * s,
+                64.0,
+                64.0,
+                part_px,
+                livery,
+                shade * 1.03,
+                flip_x,
+                (rig.shield_deg * sx_sign).to_radians(),
+            );
+        } else if rig.ranged_melee {
+            // Compact iron-rimmed round buckler shield (reusing Maceman Row 4 Col 3 at 0.78x!)
+            let shx = bx + (shield_ox + rig.shield_dx) * sx_sign;
+            let shy = foot_y + shield_oy + rig.body_dy + rig.shield_dy;
+            blit_part(
+                p,
+                parts,
+                mask,
+                4, // Maceman's painted wooden/iron buckler
+                3,
+                shx * s,
+                shy * s,
+                64.0,
+                64.0,
+                part_px * 0.78,
+                livery,
+                shade * 1.02,
+                flip_x,
+                (rig.shield_deg * sx_sign).to_radians(),
+            );
+        }
+    };
+
+    if draw_shield_before_weapon {
+        paint_shield(p);
+    }
+
+    // 5. Weapon — either drawn steel combat knife (for Archer/Crossbowman in melee) or troop's primary weapon!
+    if rig.ranged_melee {
+        let kx = bx + (2.0 + rig.weapon_dx * 0.58) * sx_sign;
+        let ky = foot_y - 22.0 + rig.body_dy + rig.weapon_dy * 0.65;
+        draw_combat_knife(p, kx, ky, sx_sign, rig.weapon_deg);
+    } else {
+        let wx = bx + (weap_ox + rig.weapon_dx) * sx_sign;
+        let wy = foot_y + weap_oy + rig.body_dy + rig.weapon_dy;
+        let w_scale = match k.troop {
+            Troop::Pikemen | Troop::Knights => part_px * 1.06,
+            _ => part_px * 0.94,
+        };
         blit_part(
             p,
             parts,
             mask,
             slot,
-            3,
-            shx * s,
-            shy * s,
+            4,
+            wx * s,
+            wy * s,
             64.0,
             64.0,
-            part_px,
+            w_scale,
             livery,
-            shade * 1.03,
+            shade * 1.05,
             flip_x,
-            (rig.shield_deg * sx_sign).to_radians(),
+            (rig.weapon_deg * sx_sign).to_radians(),
         );
+
+        // 6. Live taut bowstring + nocked feathered arrow for Archer (aimed straight along target!)
+        if k.troop == Troop::Archers && k.motion != 5 {
+            draw_archer_string_and_arrow(p, wx, wy, sx_sign, rig.weapon_deg, rig.bow_draw, unit_scale * 0.94);
+        }
+        // 7. Loaded gleaming steel bolt on Crossbow tiller while aiming at target!
+        if k.troop == Troop::Crossbowmen && rig.bolt_loaded {
+            draw_crossbow_bolt(p, wx, wy, sx_sign, rig.weapon_deg);
+        }
     }
 
-    // 5. Unique Weapon (Col 4) — pivots dynamically through every combat move!
-    let wx = bx + (weap_ox + rig.weapon_dx) * sx_sign;
-    let wy = foot_y + weap_oy + rig.body_dy + rig.weapon_dy;
-    let w_scale = match k.troop {
-        Troop::Pikemen | Troop::Knights => part_px * 1.06,
-        _ => part_px * 0.94,
-    };
-    blit_part(
-        p,
-        parts,
-        mask,
-        slot,
-        4,
-        wx * s,
-        wy * s,
-        64.0,
-        64.0,
-        w_scale,
-        livery,
-        shade * 1.05,
-        flip_x,
-        (rig.weapon_deg * sx_sign).to_radians(),
-    );
+    // When actively defending (`k.motion == 6`), render shield IN FRONT of chest & weapon!
+    if !draw_shield_before_weapon {
+        paint_shield(p);
+    }
+}
 
-    // 6. Live taut bowstring + nocked feathered arrow for Archer!
-    if k.troop == Troop::Archers && k.motion != 5 {
-        draw_archer_string_and_arrow(p, wx, wy, sx_sign, rig.weapon_deg, rig.bow_draw, unit_scale * 0.94);
+/// Crisp forged medieval combat knife / rondel dagger for Archers & Crossbowmen in melee!
+fn draw_combat_knife(p: &mut Pixmap, hx: f32, hy: f32, sx_sign: f32, deg: f32) {
+    let rad = (deg * sx_sign).to_radians();
+    let (sin_a, cos_a) = rad.sin_cos();
+    let xf = |lx: f32, ly: f32| {
+        let mx = lx * sx_sign;
+        (hx + mx * cos_a - ly * sin_a, hy + mx * sin_a + ly * cos_a)
+    };
+    let t = Transform::from_scale(SCALE as f32, SCALE as f32);
+    let mut paint = Paint { anti_alias: true, ..Paint::default() };
+
+    let mut fill_poly = |p: &mut Pixmap, pts: &[(f32, f32)], col: Color| {
+        let mut pb = PathBuilder::new();
+        let p0 = xf(pts[0].0, pts[0].1);
+        pb.move_to(p0.0, p0.1);
+        for &(u, v) in &pts[1..] {
+            let pt = xf(u, v);
+            pb.line_to(pt.0, pt.1);
+        }
+        pb.close();
+        if let Some(path) = pb.finish() {
+            paint.set_color(col);
+            p.fill_path(&path, &paint, FillRule::Winding, t, None);
+        }
+    };
+
+    // Dark forged outline around blade & guard
+    fill_poly(
+        p,
+        &[(-4.2, -1.5), (0.6, -1.6), (0.6, -3.3), (2.4, -3.3), (2.4, -1.9), (12.8, 0.0), (2.4, 1.9), (2.4, 3.3), (0.6, 3.3), (0.6, 1.6), (-4.2, 1.5)],
+        Color::from_rgba8(24, 20, 18, 240),
+    );
+    // Wrapped dark-leather grip + bronze pommel
+    fill_poly(
+        p,
+        &[(-3.6, -1.0), (0.8, -1.0), (0.8, 1.0), (-3.6, 1.0)],
+        Color::from_rgba8(96, 62, 36, 255),
+    );
+    // Brass crossguard
+    fill_poly(
+        p,
+        &[(0.9, -2.7), (2.2, -2.7), (2.2, 2.7), (0.9, 2.7)],
+        Color::from_rgba8(204, 162, 74, 255),
+    );
+    // Upper sunlit steel blade bevel
+    fill_poly(
+        p,
+        &[(2.2, -1.35), (12.0, 0.0), (2.2, 0.0)],
+        Color::from_rgba8(232, 238, 246, 255),
+    );
+    // Lower shaded steel blade bevel
+    fill_poly(
+        p,
+        &[(2.2, 0.0), (12.0, 0.0), (2.2, 1.35)],
+        Color::from_rgba8(148, 158, 174, 255),
+    );
+}
+
+fn draw_crossbow_bolt(p: &mut Pixmap, wx: f32, wy: f32, sx_sign: f32, deg: f32) {
+    let rad = (deg * sx_sign).to_radians();
+    let (sin_a, cos_a) = rad.sin_cos();
+    let xf = |lx: f32, ly: f32| {
+        let mx = lx * sx_sign;
+        (wx + mx * cos_a - ly * sin_a, wy + mx * sin_a + ly * cos_a)
+    };
+    let t = Transform::from_scale(SCALE as f32, SCALE as f32);
+    let tail = xf(1.0, -0.5);
+    let tip = xf(13.5, -0.5);
+    let mut pb = PathBuilder::new();
+    pb.move_to(tail.0, tail.1);
+    pb.line_to(tip.0, tip.1);
+    if let Some(path) = pb.finish() {
+        let mut paint = Paint { anti_alias: true, ..Paint::default() };
+        paint.set_color(Color::from_rgba8(196, 152, 92, 255));
+        p.stroke_path(
+            &path,
+            &paint,
+            &Stroke { width: 1.0, line_cap: LineCap::Round, ..Stroke::default() },
+            t,
+            None,
+        );
+    }
+    if let Some(c) = PathBuilder::from_circle(tip.0, tip.1, 1.3) {
+        let mut paint = Paint { anti_alias: true, ..Paint::default() };
+        paint.set_color(Color::from_rgba8(236, 242, 250, 255));
+        p.fill_path(&c, &paint, FillRule::Winding, t, None);
     }
 }
 
@@ -760,7 +1035,7 @@ fn draw_archer_string_and_arrow(
     };
     let top_nock = xform(-10.0, -52.0);
     let bot_nock = xform(-10.0, 52.0);
-    let nock_pull = -10.0 - draw * 26.0;
+    let nock_pull = -10.0 - draw * 28.0;
     let mid_string = xform(nock_pull, 0.0);
 
     let t = Transform::from_scale(SCALE as f32, SCALE as f32);
@@ -779,16 +1054,15 @@ fn draw_archer_string_and_arrow(
             None,
         );
     }
-    // Draw nocked wooden arrow with white fletching & steel broadhead while drawing/aiming!
     if draw > 0.12 {
         let arrow_tail = xform(nock_pull - 2.0, 0.0);
-        let arrow_tip = xform(nock_pull + 48.0, 0.0);
+        let arrow_tip = xform(nock_pull + 50.0, 0.0);
         let mut ap = PathBuilder::new();
         ap.move_to(arrow_tail.0, arrow_tail.1);
         ap.line_to(arrow_tip.0, arrow_tip.1);
         if let Some(path) = ap.finish() {
             let mut paint = Paint { anti_alias: true, ..Paint::default() };
-            paint.set_color(Color::from_rgba8(178, 128, 72, 255));
+            paint.set_color(Color::from_rgba8(186, 134, 76, 255));
             p.stroke_path(
                 &path,
                 &paint,
@@ -797,10 +1071,29 @@ fn draw_archer_string_and_arrow(
                 None,
             );
         }
+        // White feather fletching
+        let fl_a = xform(nock_pull + 2.0, -4.5);
+        let fl_b = xform(nock_pull + 2.0, 4.5);
+        let mut fp = PathBuilder::new();
+        fp.move_to(arrow_tail.0, arrow_tail.1);
+        fp.line_to(fl_a.0, fl_a.1);
+        fp.move_to(arrow_tail.0, arrow_tail.1);
+        fp.line_to(fl_b.0, fl_b.1);
+        if let Some(path) = fp.finish() {
+            let mut paint = Paint { anti_alias: true, ..Paint::default() };
+            paint.set_color(Color::from_rgba8(244, 240, 228, 235));
+            p.stroke_path(
+                &path,
+                &paint,
+                &Stroke { width: 0.85, line_cap: LineCap::Round, ..Stroke::default() },
+                t,
+                None,
+            );
+        }
         // Steel broadhead tip
         if let Some(tip_c) = PathBuilder::from_circle(arrow_tip.0, arrow_tip.1, 1.35) {
             let mut paint = Paint { anti_alias: true, ..Paint::default() };
-            paint.set_color(Color::from_rgba8(226, 234, 244, 255));
+            paint.set_color(Color::from_rgba8(230, 238, 248, 255));
             p.fill_path(&tip_c, &paint, FillRule::Winding, t, None);
         }
     }
@@ -848,7 +1141,6 @@ fn blit_part(
         let row = py as usize * pitch;
         for px in x0..x1 {
             let rx = (px as f32 + 0.5) - screen_px;
-            // Inverse rotate around the part's exact anatomical pivot
             let ux = rx * cos_a + ry * sin_a;
             let uy = -rx * sin_a + ry * cos_a;
 
@@ -905,7 +1197,6 @@ fn blit_part(
 }
 
 fn paint_engine(p: &mut Pixmap, k: Key, _slot: usize) {
-    // Old pre-overhaul siege-engines.qoi deleted; clean flat placeholder until new painted siege engines are added.
     let cx = 32.0;
     let foot_y = 48.0;
     shadow(p, (cx + 2.5, foot_y - 2.0), (16.0, 8.0));

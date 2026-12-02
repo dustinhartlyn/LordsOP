@@ -991,6 +991,8 @@ static PROP_SIEGE_STONE: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-siege-stone.qoi")));
 static PROP_BATTLE_PROPS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-battle-props.qoi")));
+static PROP_BATTLE_CANOPY: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-battle-canopy.qoi")));
 static PROP_WORLD_PROPS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-world-props.qoi")));
 static PROP_CAMP_FOREST: LazyLock<RawImage> =
@@ -1046,6 +1048,7 @@ pub(crate) fn prop_siege_wood() -> &'static RawImage { &PROP_SIEGE_WOOD }
 pub(crate) fn prop_siege_stone() -> &'static RawImage { &PROP_SIEGE_STONE }
 #[allow(dead_code)]
 pub(crate) fn prop_battle_props() -> &'static RawImage { &PROP_BATTLE_PROPS }
+pub(crate) fn prop_battle_canopy() -> &'static RawImage { &PROP_BATTLE_CANOPY }
 #[allow(dead_code)]
 pub(crate) fn prop_world_props() -> &'static RawImage { &PROP_WORLD_PROPS }
 pub(crate) fn prop_camp_forest() -> &'static RawImage { &PROP_CAMP_FOREST }

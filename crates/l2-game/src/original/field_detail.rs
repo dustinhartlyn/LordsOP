@@ -564,32 +564,31 @@ fn render_ground(
             let rd_val = sample_grid(&a.road, wx + warp_x * 0.65, wy + warp_y * 0.65);
             let rk_val = sample_grid(&a.rock_collar, swx, swy);
 
-            // Base pastoral sunlit meadow grass — dual-phase orthogonal texture blend
-            // eliminates any periodic 256px texture tile seam across wide open plains!
+            // Uniform continuous seamless meadow grass base layer (zero block seams!)
+            // tex-grass.qoi is mathematically C1-seamless; blend subtle multi-scale
+            // rolling pasture warmth without switching between mismatched texture blocks.
             let g0 = grass.sample_u8(tx, ty);
-            // Rotated/transposed + shifted secondary grass sample breaks all grid periodicity
-            let g1 = grass.sample_u8(ty + 113, -tx + 197);
+            let g_macro = grass.sample_u8((tx >> 1) + 73, (ty >> 1) + 119);
             let wh = wheat.sample_u8(tx + 19, ty + 37);
             let ea = earth.sample_u8(tx, ty);
             let ea1 = earth.sample_u8(ty + 71, -tx + 139);
 
-            let phase_mix = smoothstep(0.28, 0.72, n_macro);
-            let mut r = f32::from(g0[0]) * (1.0 - phase_mix) + f32::from(g1[0]) * phase_mix;
-            let mut g = f32::from(g0[1]) * (1.0 - phase_mix) + f32::from(g1[1]) * phase_mix;
-            let mut b = f32::from(g0[2]) * (1.0 - phase_mix) + f32::from(g1[2]) * phase_mix;
+            let mut r = f32::from(g0[0]) * 0.78 + f32::from(g_macro[0]) * 0.22;
+            let mut g = f32::from(g0[1]) * 0.78 + f32::from(g_macro[1]) * 0.22;
+            let mut b = f32::from(g0[2]) * 0.78 + f32::from(g_macro[2]) * 0.22;
 
             let ea_r = f32::from(ea[0]) * 0.55 + f32::from(ea1[0]) * 0.45;
             let ea_g = f32::from(ea[1]) * 0.55 + f32::from(ea1[1]) * 0.45;
             let ea_b = f32::from(ea[2]) * 0.55 + f32::from(ea1[2]) * 0.45;
 
-            // Warm golden-olive dry meadow variation
-            let dry_patch = smoothstep(0.48, 0.80, n_macro) * 0.30;
-            r += (f32::from(wh[0]) * 0.86 - r) * dry_patch;
-            g += (f32::from(wh[1]) * 0.92 - g) * dry_patch;
-            b += (f32::from(wh[2]) * 0.76 - b) * dry_patch;
+            // Very smooth, gentle rolling sunlit meadow hue variation (never patchy blocks)
+            let warm_meadow = smoothstep(0.38, 0.84, n_macro) * 0.22;
+            r += (f32::from(wh[0]) * 0.82 - r) * warm_meadow;
+            g += (f32::from(wh[1]) * 0.90 - g) * warm_meadow;
+            b += (f32::from(wh[2]) * 0.72 - b) * warm_meadow;
 
             // Gentle sunlit rolling undulation across open plains (sun from upper-left)
-            let undul = 0.91 + 0.17 * n_macro + 0.06 * (n_med - 0.5);
+            let undul = 0.94 + 0.12 * n_macro + 0.04 * (n_med - 0.5);
             r *= undul;
             g *= undul;
             b *= undul * 0.98;
@@ -608,18 +607,22 @@ fn render_ground(
                 }
             }
 
-            // Woodland mossy forest floor + dappled canopy shade + warm leaf litter
+            // Deep shaded woodland understory + soft cast forest-edge shadow falling SE onto meadow
+            let wd_nw = sample_grid(&a.wood, swx - 0.42, swy - 0.48);
+            if wd_nw > 0.28 && wd_val < 0.38 {
+                let fsh = smoothstep(0.28, 0.74, wd_nw) * (1.0 - smoothstep(0.10, 0.38, wd_val)) * 0.36;
+                r *= 1.0 - fsh;
+                g *= 1.0 - fsh;
+                b *= 1.0 - fsh * 0.85;
+            }
             if wd_val > 0.04 {
-                let wt = smoothstep(0.08, 0.62, wd_val);
-                let leaf_warm = smoothstep(0.55, 0.82, n_med) * 0.28 * wt;
-                let floor_r = f32::from(ea[0]) * 0.52 + r * 0.36 + 22.0 * leaf_warm;
-                let floor_g = f32::from(ea[1]) * 0.50 + g * 0.48 + 8.0 * leaf_warm;
-                let floor_b = f32::from(ea[2]) * 0.44 + b * 0.36;
-                // Dappled sunlight spots filtering through leaves
-                let dapple = 0.84 + 0.22 * smoothstep(0.52, 0.78, n_med);
-                r += (floor_r * dapple - r) * (wt * 0.78);
-                g += (floor_g * dapple - g) * (wt * 0.78);
-                b += (floor_b * dapple - b) * (wt * 0.78);
+                let wt = smoothstep(0.06, 0.58, wd_val);
+                let floor_r = ea_r * 0.32 + r * 0.24;
+                let floor_g = ea_g * 0.34 + g * 0.34;
+                let floor_b = ea_b * 0.26 + b * 0.24;
+                r += (floor_r - r) * (wt * 0.88);
+                g += (floor_g - g) * (wt * 0.88);
+                b += (floor_b - b) * (wt * 0.88);
             }
 
             // Grounded earth/gravel collar beneath boulders & hedges
@@ -881,9 +884,11 @@ fn render_obstacles(
     clip: (i32, i32, i32, i32),
 ) {
     let forest = art_pack::prop_camp_forest();
+    let canopy = art_pack::prop_battle_canopy();
     let world_props = art_pack::prop_world_props();
     let battle_props = art_pack::prop_battle_props();
     let forest_cw = forest.width / 8;
+    let canopy_cw = canopy.width / 4;
     let world_cw = world_props.width / 4;
     let battle_cw = battle_props.width / 4;
 
@@ -893,7 +898,8 @@ fn render_obstacles(
     let min_row = ((clip.1 / CELL_PX as i32) - 2).max(-(cam.y as i32));
     let max_row = ((clip.3 / CELL_PX as i32) + 3).min((DIM - 1) as i32 - cam.y as i32);
 
-    let mut items: Vec<PropDraw<'_>> = Vec::with_capacity(256);
+    let mut items: Vec<PropDraw<'_>> = Vec::with_capacity(384);
+    let mut canopy_items: Vec<PropDraw<'_>> = Vec::with_capacity(512);
 
     for rel_y in min_row..=max_row {
         let my = (cam.y as i32 + rel_y) as usize;
@@ -910,38 +916,88 @@ fn render_obstacles(
             let h0 = hash_u32(mx as i32, my as i32, 701);
 
             if c.terrain == id::WOODLAND {
-                // Count orthogonal woodland neighbors so forest edges taper organically
-                let mut adj = 0u8;
-                if my > 0 && field.cells[(my - 1) * DIM + mx].terrain == id::WOODLAND { adj += 1; }
-                if my + 1 < DIM && field.cells[(my + 1) * DIM + mx].terrain == id::WOODLAND { adj += 1; }
-                if mx > 0 && field.cells[my * DIM + mx - 1].terrain == id::WOODLAND { adj += 1; }
-                if mx + 1 < DIM && field.cells[my * DIM + mx + 1].terrain == id::WOODLAND { adj += 1; }
+                let n_wood = my > 0 && field.cells[(my - 1) * DIM + mx].terrain == id::WOODLAND;
+                let s_wood = my + 1 < DIM && field.cells[(my + 1) * DIM + mx].terrain == id::WOODLAND;
+                let w_wood = mx > 0 && field.cells[my * DIM + mx - 1].terrain == id::WOODLAND;
+                let e_wood = mx + 1 < DIM && field.cells[my * DIM + mx + 1].terrain == id::WOODLAND;
+                let adj = u8::from(n_wood) + u8::from(s_wood) + u8::from(w_wood) + u8::from(e_wood);
 
-                // Breathable medieval woodland: 2 trees on interior cells, 1-2 on borders
-                // so troops marching through forest remain readable among trunks & dappled shadows
-                let count = if adj >= 3 { 2 } else if (h0 & 3) == 0 { 2 } else { 1 };
-                for k in 0..count {
-                    let hk = hash_u32(mx as i32 * 3 + k as i32, my as i32 * 5 + 11, 809);
-                    let jx = ((hk & 0xff) as f32 / 255.0 - 0.5) * (CELL_PX as f32 * 0.72);
-                    let jy = (((hk >> 8) & 0xff) as f32 / 255.0 - 0.5) * (CELL_PX as f32 * 0.62);
-                    let tree_slot = ((hk >> 16) as usize) % 8;
-                    let scale = if adj <= 2 { 0.80 } else { 0.92 }
-                        + (((hk >> 20) & 0x1f) as f32 / 31.0) * 0.28;
-                    let size = CELL_PX as f32 * 1.18 * scale;
-                    // Subtle painterly foliage warmth variety per tree
-                    let warm = (((hk >> 25) & 0x0f) as f32 / 15.0 - 0.5) * 0.12;
-                    let tint = [1.0 + warm, 1.0 + warm * 0.4, 0.98 - warm * 0.5];
+                // Along the southern forest edge (facing the viewer!), place subtle dark tree
+                // trunks tucked underneath the overhanging leafy eaves so the forest edge feels
+                // grounded and three-dimensional — ZERO trunks ever show inside the dense forest!
+                if !s_wood {
+                    let edge_slot = match h0 % 3 {
+                        0 => 4, // sturdy oak trunk
+                        1 => 5, // ash trunk
+                        _ => 0, // pine trunk
+                    };
+                    let jx = (((h0 >> 6) & 0x1f) as f32 / 31.0 - 0.5) * 34.0;
+                    let sz = CELL_PX as f32 * (0.92 + ((h0 >> 12) & 0x0f) as f32 * 0.015);
                     items.push(PropDraw {
                         src: forest,
-                        cell_x: tree_slot * forest_cw,
+                        cell_x: edge_slot * forest_cw,
                         cell_w: forest_cw,
                         cx: tile_x + CELL_PX as f32 * 0.5 + jx,
-                        foot_y: tile_y + CELL_PX as f32 * 0.78 + jy,
+                        foot_y: tile_y + CELL_PX as f32 * 0.96,
+                        dest_w: sz,
+                        dest_h: sz * 1.04,
+                        tint: [0.80, 0.84, 0.78],
+                        flip_x: (h0 & 1) != 0,
+                        shadow: TREE_SHADOW,
+                    });
+                }
+
+                // Dense interlocking overhead forest canopies:
+                // 3 big overlapping crowns per interior tile, 2 along outer edges so the
+                // forest forms a continuous billowing sea of treetops viewed from above!
+                let count = if adj >= 3 { 3 } else { 2 };
+                for k in 0..count {
+                    let hk = hash_u32(mx as i32 * 5 + k as i32, my as i32 * 7 + 13, 829);
+                    let jx = ((hk & 0xff) as f32 / 255.0 - 0.5) * (CELL_PX as f32 * 0.88);
+                    let jy = (((hk >> 8) & 0xff) as f32 / 255.0 - 0.5) * (CELL_PX as f32 * 0.84);
+                    // Weighted mix: 42% lush emerald oak, 26% sunlit beech, 22% dark spruce, 10% warm autumn oak
+                    let pick = (hk >> 16) % 20;
+                    let crown_slot = if pick < 8 {
+                        0
+                    } else if pick < 13 {
+                        1
+                    } else if pick < 18 {
+                        2
+                    } else {
+                        3
+                    };
+                    let base_sc = if adj >= 3 { 1.48 } else { 1.24 };
+                    let sc = base_sc + (((hk >> 21) & 0x1f) as f32 / 31.0) * 0.44;
+                    let size = CELL_PX as f32 * sc;
+                    // Subtle warm/cool canopy lighting variety so adjacent crowns separate clearly
+                    let var = (((hk >> 26) & 0x0f) as f32 / 15.0 - 0.5) * 0.16;
+                    let lift = if k == count - 1 { 1.04 } else { 0.92 };
+                    let tint = [
+                        (lift + var).clamp(0.75, 1.15),
+                        (lift + var * 0.5).clamp(0.75, 1.15),
+                        (lift - var * 0.4).clamp(0.72, 1.12),
+                    ];
+                    // Raise canopy slightly above southern edge trunks so eaves overhang them cleanly
+                    let edge_lift = if !s_wood { -14.0 } else { 0.0 };
+                    canopy_items.push(PropDraw {
+                        src: canopy,
+                        cell_x: crown_slot * canopy_cw,
+                        cell_w: canopy_cw,
+                        cx: tile_x + CELL_PX as f32 * 0.5 + jx,
+                        foot_y: tile_y + CELL_PX as f32 * 0.85 + jy + edge_lift,
                         dest_w: size,
-                        dest_h: size * 1.08,
+                        dest_h: size * 0.94,
                         tint,
                         flip_x: (hk & 0x1000) != 0,
-                        shadow: TREE_SHADOW,
+                        shadow: ShadowSpec {
+                            shear_x: 0.24,
+                            squash_y: 0.20,
+                            iso_slope: 0.0,
+                            alpha: 72,
+                            contact_alpha: 0,
+                            contact_px: 0.0,
+                            rgb: [14, 24, 12],
+                        },
                     });
                 }
             } else if is_rock_cell(c.terrain, c.gfx) {
@@ -1072,8 +1128,49 @@ fn render_obstacles(
             true,
         );
     }
-    // Pass 3b: Stamp every tree, boulder crag, hedge & fence back-to-front!
+    // Pass 3b: Stamp every ground prop (edge trunks, boulder crags, hedges & fences) back-to-front!
     for it in &items {
+        stamp_atlas_cell_band_rgba(
+            data,
+            pitch,
+            0,
+            VIEW_PH as i32,
+            it.src,
+            it.cell_x,
+            it.cell_w,
+            it.cx,
+            it.foot_y,
+            it.dest_w,
+            it.dest_h,
+            it.tint,
+            0.0,
+            it.flip_x,
+            clip,
+        );
+    }
+
+    // Pass 3c: Dense overhead forest canopy sea — painted OVER the edge trunks so
+    // only lush overlapping treetops are visible across the dense forest interior!
+    canopy_items.sort_by(|a, b| a.foot_y.total_cmp(&b.foot_y));
+    for it in &canopy_items {
+        // Soft canopy-on-canopy depth shadow before each overlapping crown
+        stamp_atlas_shadow_band_rgba(
+            data,
+            pitch,
+            0,
+            VIEW_PH as i32,
+            it.src,
+            it.cell_x,
+            it.cell_w,
+            it.cx,
+            it.foot_y,
+            it.dest_w,
+            it.dest_h,
+            it.flip_x,
+            it.shadow,
+            clip,
+            true,
+        );
         stamp_atlas_cell_band_rgba(
             data,
             pitch,

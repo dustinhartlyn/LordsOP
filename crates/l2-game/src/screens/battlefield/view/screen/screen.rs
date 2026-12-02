@@ -366,7 +366,40 @@ impl Screen for BattlefieldScreen {
                 if figure.troop.is_siege() {
                     crate::original::draw_siege_engine(canvas, figure, team, pose, at);
                 } else {
-                    crate::original::draw_troop(canvas, figure, team, pose, live.runner.tick, at);
+                    let sim = &live.runner.sim.figures[figure.sim];
+                    let find_sim = |sim_idx: usize| {
+                        live.runner
+                            .fighters
+                            .get(sim_idx)
+                            .filter(|o| o.sim == sim_idx)
+                            .or_else(|| live.runner.fighters.iter().find(|o| o.sim == sim_idx))
+                    };
+                    let aim_delta = match figure.anim {
+                        l2_sim::Motion::Attacking => sim.opponent.and_then(find_sim).map(|o| {
+                            (i32::from(o.x) - i32::from(figure.x), i32::from(o.y) - i32::from(figure.y))
+                        }),
+                        l2_sim::Motion::Shooting => sim
+                            .target
+                            .and_then(find_sim)
+                            .map(|o| {
+                                (i32::from(o.x) - i32::from(figure.x), i32::from(o.y) - i32::from(figure.y))
+                            })
+                            .or_else(|| {
+                                let dx = i32::from(figure.target.0) - i32::from(figure.x);
+                                let dy = i32::from(figure.target.1) - i32::from(figure.y);
+                                ((dx | dy) != 0).then_some((dx, dy))
+                            }),
+                        _ => None,
+                    };
+                    crate::original::draw_troop(
+                        canvas,
+                        figure,
+                        team,
+                        pose,
+                        live.runner.tick,
+                        aim_delta,
+                        at,
+                    );
                 }
             }
             // Draw flying arrows, crossbow bolts, fire arrows, catapult boulders, debris, fire & oil at full 3x detail!
