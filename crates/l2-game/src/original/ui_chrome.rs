@@ -465,6 +465,31 @@ pub(crate) fn path_orb(canvas: &mut Canvas, cx: i32, cy: i32, rgba: [u8; 4], act
     canvas.blit_detail(pix.data(), side, cx - R, cy - R, clip);
 }
 
+/// Crisp 3x right-pointing Play triangle icon centered at `(cx, cy)`.
+pub(crate) fn play_triangle(canvas: &mut Canvas, cx: i32, cy: i32, r: i32, rgba: [u8; 4]) {
+    if !canvas.has_detail() || r <= 1 {
+        return;
+    }
+    let pad = r + 2;
+    let side = (pad * 2) as usize * SCALE;
+    let Some(mut pix) = Pixmap::new(side as u32, side as u32) else { return };
+    let t = Transform::from_scale(SCALE as f32, SCALE as f32);
+    let m = pad as f32;
+    let rf = r as f32;
+    let mut pb = PathBuilder::new();
+    pb.move_to(m - rf * 0.72, m - rf * 0.92);
+    pb.line_to(m + rf * 0.96, m);
+    pb.line_to(m - rf * 0.72, m + rf * 0.92);
+    pb.close();
+    if let Some(path) = pb.finish() {
+        let mut p = Paint { anti_alias: true, ..Paint::default() };
+        p.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
+        pix.fill_path(&path, &p, FillRule::Winding, t, None);
+    }
+    let clip = Clip::new(cx - pad, cy - pad, cx + pad, cy + pad);
+    canvas.blit_detail(pix.data(), side, cx - pad, cy - pad, clip);
+}
+
 /// Painterly, physically-shaded 3x medieval heater shield sampled from the
 /// bundled `ui-shields.qoi` atlas for all 5 noble houses (0=Crimson Crown,
 /// 1=Gold Eagle, 2=Iron Cross & Boss, 3=Purple Fleur-de-Lis, 4=Cobalt Keep).

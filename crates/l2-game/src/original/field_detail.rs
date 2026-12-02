@@ -922,84 +922,70 @@ fn render_obstacles(
                 let e_wood = mx + 1 < DIM && field.cells[my * DIM + mx + 1].terrain == id::WOODLAND;
                 let adj = u8::from(n_wood) + u8::from(s_wood) + u8::from(w_wood) + u8::from(e_wood);
 
-                // Along the southern forest edge (facing the viewer!), place subtle dark tree
-                // trunks tucked underneath the overhanging leafy eaves so the forest edge feels
-                // grounded and three-dimensional — ZERO trunks ever show inside the dense forest!
+                let hk = hash_u32(mx as i32 * 5 + 3, my as i32 * 7 + 13, 829);
+                let jx = ((hk & 0xff) as f32 / 255.0 - 0.5) * (CELL_PX as f32 * 0.46);
+                let jy = (((hk >> 8) & 0xff) as f32 / 255.0 - 0.5) * (CELL_PX as f32 * 0.42);
+                let tree_cx = tile_x + CELL_PX as f32 * 0.5 + jx;
+
+                // Along the southern forest edge (facing the viewer!), tuck a subtle gnarled
+                // oak trunk right underneath the overhanging edge canopy — ZERO trunks inside!
                 if !s_wood {
-                    let edge_slot = match h0 % 3 {
-                        0 => 4, // sturdy oak trunk
-                        1 => 5, // ash trunk
-                        _ => 0, // pine trunk
-                    };
-                    let jx = (((h0 >> 6) & 0x1f) as f32 / 31.0 - 0.5) * 34.0;
-                    let sz = CELL_PX as f32 * (0.92 + ((h0 >> 12) & 0x0f) as f32 * 0.015);
+                    let edge_slot = if (h0 & 1) == 0 { 4 } else { 5 };
+                    let sz = CELL_PX as f32 * 0.92;
                     items.push(PropDraw {
                         src: forest,
                         cell_x: edge_slot * forest_cw,
                         cell_w: forest_cw,
-                        cx: tile_x + CELL_PX as f32 * 0.5 + jx,
-                        foot_y: tile_y + CELL_PX as f32 * 0.96,
+                        cx: tree_cx,
+                        foot_y: tile_y + CELL_PX as f32 * 1.00,
                         dest_w: sz,
-                        dest_h: sz * 1.04,
-                        tint: [0.80, 0.84, 0.78],
-                        flip_x: (h0 & 1) != 0,
+                        dest_h: sz * 0.98,
+                        tint: [0.76, 0.80, 0.72],
+                        flip_x: (h0 & 2) != 0,
                         shadow: TREE_SHADOW,
                     });
                 }
 
-                // Dense interlocking overhead forest canopies:
-                // 3 big overlapping crowns per interior tile, 2 along outer edges so the
-                // forest forms a continuous billowing sea of treetops viewed from above!
-                let count = if adj >= 3 { 3 } else { 2 };
-                for k in 0..count {
-                    let hk = hash_u32(mx as i32 * 5 + k as i32, my as i32 * 7 + 13, 829);
-                    let jx = ((hk & 0xff) as f32 / 255.0 - 0.5) * (CELL_PX as f32 * 0.88);
-                    let jy = (((hk >> 8) & 0xff) as f32 / 255.0 - 0.5) * (CELL_PX as f32 * 0.84);
-                    // Weighted mix: 42% lush emerald oak, 26% sunlit beech, 22% dark spruce, 10% warm autumn oak
-                    let pick = (hk >> 16) % 20;
-                    let crown_slot = if pick < 8 {
-                        0
-                    } else if pick < 13 {
-                        1
-                    } else if pick < 18 {
-                        2
-                    } else {
-                        3
-                    };
-                    let base_sc = if adj >= 3 { 1.48 } else { 1.24 };
-                    let sc = base_sc + (((hk >> 21) & 0x1f) as f32 / 31.0) * 0.44;
-                    let size = CELL_PX as f32 * sc;
-                    // Subtle warm/cool canopy lighting variety so adjacent crowns separate clearly
-                    let var = (((hk >> 26) & 0x0f) as f32 / 15.0 - 0.5) * 0.16;
-                    let lift = if k == count - 1 { 1.04 } else { 0.92 };
-                    let tint = [
-                        (lift + var).clamp(0.75, 1.15),
-                        (lift + var * 0.5).clamp(0.75, 1.15),
-                        (lift - var * 0.4).clamp(0.72, 1.12),
-                    ];
-                    // Raise canopy slightly above southern edge trunks so eaves overhang them cleanly
-                    let edge_lift = if !s_wood { -14.0 } else { 0.0 };
-                    canopy_items.push(PropDraw {
-                        src: canopy,
-                        cell_x: crown_slot * canopy_cw,
-                        cell_w: canopy_cw,
-                        cx: tile_x + CELL_PX as f32 * 0.5 + jx,
-                        foot_y: tile_y + CELL_PX as f32 * 0.85 + jy + edge_lift,
-                        dest_w: size,
-                        dest_h: size * 0.94,
-                        tint,
-                        flip_x: (hk & 0x1000) != 0,
-                        shadow: ShadowSpec {
-                            shear_x: 0.24,
-                            squash_y: 0.20,
-                            iso_slope: 0.0,
-                            alpha: 72,
-                            contact_alpha: 0,
-                            contact_px: 0.0,
-                            rgb: [14, 24, 12],
-                        },
-                    });
-                }
+                // ONE stately, billowing interlocking overhead tree crown per woodland cell
+                // (sized 1.48x..1.84x cell width so adjacent crowns overlap smoothly by ~35%
+                // into a calm, dense, continuous forest canopy — zero jumbled clutter!)
+                let pick = (hk >> 16) % 10;
+                let crown_slot = if pick < 4 {
+                    0 // Ancient emerald oak
+                } else if pick < 7 {
+                    1 // Sunlit beech
+                } else if pick < 9 {
+                    2 // Deep highland spruce
+                } else {
+                    3 // Mature warm-moss linden
+                };
+                let base_sc = if adj >= 3 { 1.56 } else { 1.38 };
+                let sc = base_sc + (((hk >> 21) & 0x1f) as f32 / 31.0) * 0.30;
+                let size = CELL_PX as f32 * sc;
+                let var = (((hk >> 26) & 0x0f) as f32 / 15.0 - 0.5) * 0.08;
+                let tint = [1.0 + var, 1.0 + var * 0.5, 1.0 - var * 0.3];
+                // Lift southern-edge canopies slightly so trunks peek naturally under the eaves
+                let edge_lift = if !s_wood { -16.0 } else { 0.0 };
+                canopy_items.push(PropDraw {
+                    src: canopy,
+                    cell_x: crown_slot * canopy_cw,
+                    cell_w: canopy_cw,
+                    cx: tree_cx,
+                    foot_y: tile_y + CELL_PX as f32 * 0.86 + jy + edge_lift,
+                    dest_w: size,
+                    dest_h: size * 0.96,
+                    tint,
+                    flip_x: (hk & 0x1000) != 0,
+                    shadow: ShadowSpec {
+                        shear_x: 0.22,
+                        squash_y: 0.18,
+                        iso_slope: 0.0,
+                        alpha: 86,
+                        contact_alpha: 0,
+                        contact_px: 0.0,
+                        rgb: [12, 22, 10],
+                    },
+                });
             } else if is_rock_cell(c.terrain, c.gfx) {
                 // Mossy boulder crags (`prop-world-props` cells 2 & 3)
                 let slot = if (h0 & 1) == 0 { 2 } else { 3 };

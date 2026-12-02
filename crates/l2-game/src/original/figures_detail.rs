@@ -80,30 +80,48 @@ pub(crate) fn draw_troop(
 ) {
     let (motion, step, combo) = match fighter.anim {
         Motion::Idle => {
-            let idle_step = ((tick / 16 + pose.index as u32 * 3) % 4) as u8;
+            let idle_step = ((tick / 20 + pose.index as u32 * 3) % 4) as u8;
             (0, idle_step, (pose.index as u8) & 3)
         }
-        Motion::Walking => (1, (pose.phase / 3) % 8, 0),
+        Motion::Walking => (1, (pose.phase / 4) % 8, 0),
         Motion::Attacking => {
             if pose.defending {
-                let guard_step = ((tick / 8 + pose.index as u32) % 4) as u8;
-                (6, guard_step, ((pose.index as u32 + tick / 24) & 1) as u8)
+                let guard_step = ((tick / 14 + pose.index as u32) % 4) as u8;
+                (6, guard_step, ((pose.index as u32 + tick / 40) & 1) as u8)
             } else {
-                let cycle = tick / 18;
+                // Map the simulation's full 40-tick melee exchange cycle (0.64 s at 62.5 FPS)
+                // with deliberate wind-up, crisp impact, and grounded recovery — never fast-forward!
+                let t = pose.phase % 40;
+                let s = match t {
+                    0..=7 => 0,
+                    8..=15 => 1,
+                    16..=21 => 2,
+                    22..=28 => 3,
+                    29..=34 => 4,
+                    _ => 5,
+                };
+                let cycle = tick / 40;
                 let c = (((pose.index as u32).wrapping_mul(7).wrapping_add(cycle))
                     ^ ((cycle / 3).wrapping_mul(5)))
                     & 3;
-                let s = ((pose.phase / 3) % 6) as u8;
                 (2, s, c as u8)
             }
         }
         Motion::Shooting => {
-            // Map reload timer into crisp 6-step draw -> aim -> hold -> loose cycle
-            let s = (pose.swing / 4).min(5) as u8;
-            (3, s, ((pose.index as u32 + tick / 32) & 1) as u8)
+            // Map the full ~60-80 tick reload_counter cleanly:
+            // reload_counter resets to 0 on the exact tick a missile fires!
+            let s = match pose.swing {
+                0..=9 => 4,   // crisp release / recoil follow-through
+                10..=19 => 5, // recover / reach for next arrow or bolt
+                20..=31 => 0, // nock arrow / load crossbow
+                32..=43 => 1, // raise & half-draw toward target
+                44..=53 => 2, // full draw steady aim straight at target
+                _ => 3,       // locked full draw right before firing
+            };
+            (3, s, ((pose.index as u32 + tick / 48) & 1) as u8)
         }
-        Motion::Shovelling => (4, (pose.phase / 3) % 6, 0),
-        Motion::Dying => (5, (pose.corpse / 4).min(5) as u8, (pose.index as u8) & 1),
+        Motion::Shovelling => (4, ((pose.phase % 36) / 6) as u8, 0),
+        Motion::Dying => (5, (pose.corpse / 5).min(5) as u8, (pose.index as u8) & 1),
     };
 
     let fallback_facing = match fighter.anim {
@@ -755,6 +773,124 @@ fn paint(p: &mut Pixmap, k: Key) {
 
     let bx = cx + rig.body_dx * sx_sign;
     let by = body_y + rig.body_dy;
+    let body_rad = (rig.body_deg * sx_sign).to_radians();
+    let (b_sin, b_cos) = body_rad.sin_cos();
+    let torso_pt = |lx: f32, ly: f32| -> (f32, f32) {
+        let mx = lx * sx_sign;
+        (bx + mx * b_cos - ly * b_sin, by + mx * b_sin + ly * b_cos)
+    };
+
+    // Exact anatomical shoulder joints in logical pixels (tucked naturally into cleaned torsos!)
+    let (near_sh, far_sh, arm_len, sleeve_col, cuff_col, hand_col) = match k.troop {
+        Troop::Peasants => (
+            torso_pt(-4.1, -5.5),
+            torso_pt(3.7, -5.5),
+            (5.3, 5.3),
+            scale_rgb(livery, 0.78),
+            [184, 148, 118], // rolled linen / tanned forearm
+            [192, 148, 114], // bare peasant hand
+        ),
+        Troop::Archers => (
+            torso_pt(-3.9, -5.5),
+            torso_pt(3.5, -5.5),
+            (5.3, 5.3),
+            scale_rgb(livery, 0.72),
+            [102, 70, 44],   // dark leather archer bracer
+            [152, 112, 80],  // leather shooting glove
+        ),
+        Troop::Crossbowmen => (
+            torso_pt(-3.9, -5.5),
+            torso_pt(3.7, -5.5),
+            (5.3, 5.3),
+            scale_rgb(livery, 0.74),
+            [96, 68, 46],    // padded leather cuff
+            [146, 110, 80],  // gloved hand
+        ),
+        Troop::Pikemen => (
+            torso_pt(-3.9, -5.8),
+            torso_pt(3.6, -5.8),
+            (5.5, 5.5),
+            [106, 110, 120], // dark chainmail upper sleeve
+            [130, 134, 144], // burnished steel vambrace
+            [112, 116, 126], // steel gauntlet
+        ),
+        Troop::Macemen => (
+            torso_pt(-4.0, -5.8),
+            torso_pt(3.6, -5.8),
+            (5.5, 5.5),
+            [86, 98, 122],   // dark steel-blue chainmail matching torso
+            [110, 120, 142], // darkened steel vambrace
+            [96, 104, 120],  // iron gauntlet
+        ),
+        Troop::Swordsmen => (
+            torso_pt(-3.9, -5.8),
+            torso_pt(3.6, -5.8),
+            (5.5, 5.5),
+            [122, 122, 128], // burnished steel/mail sleeve
+            [144, 146, 152], // plate vambrace
+            [126, 128, 134], // knightly gauntlet
+        ),
+        Troop::Knights => (
+            torso_pt(2.6, -11.0),
+            torso_pt(-2.8, -10.8),
+            (5.9, 5.9),
+            [146, 152, 164], // plate rerebrace blending out of pauldron
+            [166, 172, 186], // polished steel vambrace
+            [138, 144, 156], // steel gauntlet
+        ),
+        _ => (
+            torso_pt(-4.0, -5.7),
+            torso_pt(3.6, -5.7),
+            (5.3, 5.3),
+            [120, 124, 134],
+            [138, 142, 152],
+            [122, 126, 136],
+        ),
+    };
+
+    // Precompute exact weapon world origin & grip target points so both IK arms lock
+    // pixel-accurately onto the moving weapon shaft/hilt, bowstring, and shield!
+    let wx = bx + (weap_ox + rig.weapon_dx) * sx_sign;
+    let wy = foot_y + weap_oy + rig.body_dy + rig.weapon_dy;
+    let w_mul = if matches!(k.troop, Troop::Pikemen | Troop::Knights) { 1.06 } else { 0.94 };
+    let w_scale_px = part_px * w_mul;
+    let w_sc_log = unit_scale * w_mul;
+    let weap_rad = (rig.weapon_deg * sx_sign).to_radians();
+    let (w_sin, w_cos) = weap_rad.sin_cos();
+    let weap_pt = |lx: f32, ly: f32| -> (f32, f32) {
+        let mx = lx * sx_sign * w_sc_log;
+        let my = ly * w_sc_log;
+        (wx + mx * w_cos - my * w_sin, wy + mx * w_sin + my * w_cos)
+    };
+
+    let kx = bx + (2.0 + rig.weapon_dx * 0.58) * sx_sign;
+    let ky = foot_y - 22.0 + rig.body_dy + rig.weapon_dy * 0.65;
+    let knife_pt = |lx: f32, ly: f32| -> (f32, f32) {
+        let mx = lx * sx_sign;
+        (kx + mx * w_cos - ly * w_sin, ky + mx * w_sin + ly * w_cos)
+    };
+
+    let shx = bx + (shield_ox + rig.shield_dx) * sx_sign;
+    let shy = foot_y + shield_oy + rig.body_dy + rig.shield_dy;
+
+    let (far_hand, near_hand) = if rig.ranged_melee {
+        // Archer & Crossbowman in melee: off-hand holds buckler, weapon hand grips steel knife hilt!
+        ((shx - 1.2 * sx_sign, shy + 0.8), knife_pt(-1.6, 0.0))
+    } else {
+        match k.troop {
+            Troop::Peasants => (weap_pt(0.0, -8.0), weap_pt(0.0, 22.0)),
+            Troop::Archers => (
+                weap_pt(4.0, 0.0),
+                weap_pt(-10.0 - rig.bow_draw * 28.0, 0.0),
+            ),
+            Troop::Crossbowmen => (weap_pt(14.0, 4.0), weap_pt(-18.0, 4.0)),
+            Troop::Pikemen => (weap_pt(12.0, 0.0), weap_pt(-18.0, 0.0)),
+            Troop::Macemen => ((shx - 1.2 * sx_sign, shy + 0.8), weap_pt(0.0, 22.0)),
+            Troop::Swordsmen => ((shx - 1.2 * sx_sign, shy + 0.8), weap_pt(0.0, 24.0)),
+            Troop::Knights => ((shx + 1.2 * sx_sign, shy + 0.8), weap_pt(16.0, 0.0)),
+            _ => ((shx, shy), weap_pt(0.0, 18.0)),
+        }
+    };
 
     // 0. If Archer or Crossbowman is in close melee (`ranged_melee`), sling their bow/crossbow
     //    diagonally across their BACK (behind the torso)!
@@ -816,6 +952,22 @@ fn paint(p: &mut Pixmap, k: Key) {
         (rig.front_leg_deg * sx_sign).to_radians(),
     );
 
+    // 2b. Far/Off-hand Articulated IK Arm behind torso (for shield/bow/forward shaft grip!)
+    let far_arm_in_front = matches!(k.troop, Troop::Peasants | Troop::Pikemen) || k.motion == 6;
+    if !far_arm_in_front && k.motion != 5 {
+        draw_ik_arm(
+            p,
+            far_sh,
+            far_hand,
+            arm_len.0,
+            arm_len.1,
+            sx_sign,
+            scale_rgb(sleeve_col, 0.82 * shade),
+            scale_rgb(cuff_col, 0.84 * shade),
+            scale_rgb(hand_col, 0.88 * shade),
+        );
+    }
+
     // 3. Body / Torso + Head (or Warhorse + Rider) in Col 0
     blit_part(
         p,
@@ -831,15 +983,13 @@ fn paint(p: &mut Pixmap, k: Key) {
         livery,
         shade,
         flip_x,
-        (rig.body_deg * sx_sign).to_radians(),
+        body_rad,
     );
 
     // 4. Shield (Maceman buckler, Swordsman/Knight heraldic kite shield, OR Archer/Crossbowman small melee buckler!)
-    let draw_shield_before_weapon = k.motion != 6; // When defending, raise shield OVER weapon/chest!
+    let draw_shield_before_weapon = k.motion != 6;
     let paint_shield = |p: &mut Pixmap| {
         if matches!(k.troop, Troop::Macemen | Troop::Swordsmen | Troop::Knights) {
-            let shx = bx + (shield_ox + rig.shield_dx) * sx_sign;
-            let shy = foot_y + shield_oy + rig.body_dy + rig.shield_dy;
             blit_part(
                 p,
                 parts,
@@ -857,14 +1007,11 @@ fn paint(p: &mut Pixmap, k: Key) {
                 (rig.shield_deg * sx_sign).to_radians(),
             );
         } else if rig.ranged_melee {
-            // Compact iron-rimmed round buckler shield (reusing Maceman Row 4 Col 3 at 0.78x!)
-            let shx = bx + (shield_ox + rig.shield_dx) * sx_sign;
-            let shy = foot_y + shield_oy + rig.body_dy + rig.shield_dy;
             blit_part(
                 p,
                 parts,
                 mask,
-                4, // Maceman's painted wooden/iron buckler
+                4,
                 3,
                 shx * s,
                 shy * s,
@@ -885,16 +1032,8 @@ fn paint(p: &mut Pixmap, k: Key) {
 
     // 5. Weapon — either drawn steel combat knife (for Archer/Crossbowman in melee) or troop's primary weapon!
     if rig.ranged_melee {
-        let kx = bx + (2.0 + rig.weapon_dx * 0.58) * sx_sign;
-        let ky = foot_y - 22.0 + rig.body_dy + rig.weapon_dy * 0.65;
         draw_combat_knife(p, kx, ky, sx_sign, rig.weapon_deg);
     } else {
-        let wx = bx + (weap_ox + rig.weapon_dx) * sx_sign;
-        let wy = foot_y + weap_oy + rig.body_dy + rig.weapon_dy;
-        let w_scale = match k.troop {
-            Troop::Pikemen | Troop::Knights => part_px * 1.06,
-            _ => part_px * 0.94,
-        };
         blit_part(
             p,
             parts,
@@ -905,16 +1044,16 @@ fn paint(p: &mut Pixmap, k: Key) {
             wy * s,
             64.0,
             64.0,
-            w_scale,
+            w_scale_px,
             livery,
             shade * 1.05,
             flip_x,
-            (rig.weapon_deg * sx_sign).to_radians(),
+            weap_rad,
         );
 
         // 6. Live taut bowstring + nocked feathered arrow for Archer (aimed straight along target!)
         if k.troop == Troop::Archers && k.motion != 5 {
-            draw_archer_string_and_arrow(p, wx, wy, sx_sign, rig.weapon_deg, rig.bow_draw, unit_scale * 0.94);
+            draw_archer_string_and_arrow(p, wx, wy, sx_sign, rig.weapon_deg, rig.bow_draw, w_sc_log);
         }
         // 7. Loaded gleaming steel bolt on Crossbow tiller while aiming at target!
         if k.troop == Troop::Crossbowmen && rig.bolt_loaded {
@@ -922,9 +1061,212 @@ fn paint(p: &mut Pixmap, k: Key) {
         }
     }
 
-    // When actively defending (`k.motion == 6`), render shield IN FRONT of chest & weapon!
+    // 8. Foreground Articulated 2-Bone IK Arms & Hands gripping weapon shafts/hilts & raised shields!
+    if k.motion != 5 {
+        if far_arm_in_front {
+            draw_ik_arm(
+                p,
+                far_sh,
+                far_hand,
+                arm_len.0,
+                arm_len.1,
+                sx_sign,
+                scale_rgb(sleeve_col, 0.90 * shade),
+                scale_rgb(cuff_col, 0.92 * shade),
+                scale_rgb(hand_col, 0.96 * shade),
+            );
+        }
+        // Near/Primary weapon arm (connects near shoulder -> elbow -> hand gripping hilt/shaft/bowstring!)
+        draw_ik_arm(
+            p,
+            near_sh,
+            near_hand,
+            arm_len.0,
+            arm_len.1,
+            sx_sign,
+            scale_rgb(sleeve_col, shade),
+            scale_rgb(cuff_col, shade),
+            scale_rgb(hand_col, shade),
+        );
+    }
+
+    // When actively defending (`k.motion == 6`), render raised shield IN FRONT of chest & weapon!
     if !draw_shield_before_weapon {
         paint_shield(p);
+    }
+}
+
+#[inline]
+fn scale_rgb(c: Rgb, mul: f32) -> Rgb {
+    [
+        (f32::from(c[0]) * mul).clamp(0.0, 255.0) as u8,
+        (f32::from(c[1]) * mul).clamp(0.0, 255.0) as u8,
+        (f32::from(c[2]) * mul).clamp(0.0, 255.0) as u8,
+    ]
+}
+
+/// Analytical 2-bone Inverse Kinematics arm (upper sleeve + bent elbow + forearm + gripping hand)
+/// rendered cleanly at 3x scale so every soldier's arms & hands physically move with their weapon!
+#[allow(clippy::too_many_arguments)]
+fn draw_ik_arm(
+    p: &mut Pixmap,
+    sh: (f32, f32),
+    hand: (f32, f32),
+    l1: f32,
+    l2: f32,
+    sx_sign: f32,
+    upper_col: Rgb,
+    fore_col: Rgb,
+    hand_col: Rgb,
+) {
+    let dx = hand.0 - sh.0;
+    let dy = hand.1 - sh.1;
+    let raw_d = dx.hypot(dy).max(0.5);
+    let max_reach = (l1 + l2) * 0.98;
+    // If target hand is slightly beyond natural reach, clamp elbow smoothly along the line
+    let d = raw_d.min(max_reach);
+    let ux = dx / raw_d;
+    let uy = dy / raw_d;
+
+    // Law of cosines for exact elbow bend (elbows naturally drop downward & back!)
+    let cos_a = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
+    let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
+    // Pick the perpendicular direction that drops the elbow downward (+Y)
+    let px1 = -uy;
+    let py1 = ux;
+    let bend = if py1 > 0.0 || (py1.abs() < 0.15 && px1 * sx_sign < 0.0) { 1.0 } else { -1.0 };
+    let ex = sh.0 + (ux * cos_a + px1 * bend * sin_a) * l1;
+    let ey = sh.1 + (uy * cos_a + py1 * bend * sin_a) * l1;
+
+    let t = Transform::from_scale(SCALE as f32, SCALE as f32);
+    let mut paint = Paint { anti_alias: true, ..Paint::default() };
+
+    let mk_seg = |a: (f32, f32), b: (f32, f32)| -> Option<tiny_skia::Path> {
+        let mut pb = PathBuilder::new();
+        pb.move_to(a.0, a.1);
+        pb.line_to(b.0, b.1);
+        pb.finish()
+    };
+
+    let upper_path = mk_seg(sh, (ex, ey));
+    let fore_path = mk_seg((ex, ey), hand);
+
+    // Pass 1: Unified soft dark-tinted silhouette edge around BOTH bones + hand
+    // (drawn first so there is ZERO harsh black cartoon seam ring at the elbow or wrist!)
+    let u_edge = scale_rgb(upper_col, 0.24);
+    let f_edge = scale_rgb(fore_col, 0.24);
+    let h_edge = scale_rgb(hand_col, 0.26);
+    if let Some(ref path) = upper_path {
+        paint.set_color_rgba8(u_edge[0], u_edge[1], u_edge[2], 195);
+        p.stroke_path(
+            path,
+            &paint,
+            &Stroke { width: 3.35, line_cap: LineCap::Round, ..Stroke::default() },
+            t,
+            None,
+        );
+    }
+    if let Some(ref path) = fore_path {
+        paint.set_color_rgba8(f_edge[0], f_edge[1], f_edge[2], 195);
+        p.stroke_path(
+            path,
+            &paint,
+            &Stroke { width: 2.75, line_cap: LineCap::Round, ..Stroke::default() },
+            t,
+            None,
+        );
+    }
+    if let Some(outline) = PathBuilder::from_circle(hand.0, hand.1, 1.72) {
+        paint.set_color_rgba8(h_edge[0], h_edge[1], h_edge[2], 205);
+        p.fill_path(&outline, &paint, FillRule::Winding, t, None);
+    }
+
+    // Pass 2: Cylindrical underside form-shadow across both arm segments
+    let u_sh = scale_rgb(upper_col, 0.66);
+    let f_sh = scale_rgb(fore_col, 0.66);
+    if let Some(ref path) = upper_path {
+        paint.set_color_rgba8(u_sh[0], u_sh[1], u_sh[2], 255);
+        p.stroke_path(
+            path,
+            &paint,
+            &Stroke { width: 2.65, line_cap: LineCap::Round, ..Stroke::default() },
+            t,
+            None,
+        );
+    }
+    if let Some(ref path) = fore_path {
+        paint.set_color_rgba8(f_sh[0], f_sh[1], f_sh[2], 255);
+        p.stroke_path(
+            path,
+            &paint,
+            &Stroke { width: 2.15, line_cap: LineCap::Round, ..Stroke::default() },
+            t,
+            None,
+        );
+    }
+
+    // Pass 3: Main sunlit painterly body shifted slightly up-left toward sunlight
+    let upper_lit = mk_seg((sh.0 - 0.18, sh.1 - 0.24), (ex - 0.18, ey - 0.24));
+    let fore_lit = mk_seg((ex - 0.18, ey - 0.24), (hand.0 - 0.18, hand.1 - 0.24));
+    if let Some(ref path) = upper_lit {
+        paint.set_color_rgba8(upper_col[0], upper_col[1], upper_col[2], 245);
+        p.stroke_path(
+            path,
+            &paint,
+            &Stroke { width: 2.05, line_cap: LineCap::Round, ..Stroke::default() },
+            t,
+            None,
+        );
+    }
+    if let Some(ref path) = fore_lit {
+        paint.set_color_rgba8(fore_col[0], fore_col[1], fore_col[2], 245);
+        p.stroke_path(
+            path,
+            &paint,
+            &Stroke { width: 1.65, line_cap: LineCap::Round, ..Stroke::default() },
+            t,
+            None,
+        );
+    }
+
+    // Pass 4: Crisp top-left sunlit ridge catchlight matching the sprite lighting direction
+    let u_hi = scale_rgb(upper_col, 1.32);
+    let f_hi = scale_rgb(fore_col, 1.32);
+    if let Some(path) = mk_seg((sh.0 - 0.42, sh.1 - 0.48), (ex - 0.42, ey - 0.48)) {
+        paint.set_color_rgba8(u_hi[0], u_hi[1], u_hi[2], 150);
+        p.stroke_path(
+            &path,
+            &paint,
+            &Stroke { width: 0.85, line_cap: LineCap::Round, ..Stroke::default() },
+            t,
+            None,
+        );
+    }
+    if let Some(path) = mk_seg((ex - 0.36, ey - 0.42), (hand.0 - 0.36, hand.1 - 0.42)) {
+        paint.set_color_rgba8(f_hi[0], f_hi[1], f_hi[2], 150);
+        p.stroke_path(
+            &path,
+            &paint,
+            &Stroke { width: 0.72, line_cap: LineCap::Round, ..Stroke::default() },
+            t,
+            None,
+        );
+    }
+
+    // Pass 5: Compact shaded hand / leather glove / steel gauntlet wrapping the weapon grip
+    let h_sh = scale_rgb(hand_col, 0.72);
+    if let Some(fist) = PathBuilder::from_circle(hand.0, hand.1, 1.38) {
+        paint.set_color_rgba8(h_sh[0], h_sh[1], h_sh[2], 255);
+        p.fill_path(&fist, &paint, FillRule::Winding, t, None);
+    }
+    if let Some(fist_lit) = PathBuilder::from_circle(hand.0 - 0.18, hand.1 - 0.22, 1.08) {
+        paint.set_color_rgba8(hand_col[0], hand_col[1], hand_col[2], 255);
+        p.fill_path(&fist_lit, &paint, FillRule::Winding, t, None);
+    }
+    if let Some(knuckle) = PathBuilder::from_circle(hand.0 - 0.38, hand.1 - 0.40, 0.56) {
+        let hi = scale_rgb(hand_col, 1.28);
+        paint.set_color_rgba8(hi[0], hi[1], hi[2], 175);
+        p.fill_path(&knuckle, &paint, FillRule::Winding, t, None);
     }
 }
 

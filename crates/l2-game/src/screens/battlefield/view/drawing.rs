@@ -149,11 +149,15 @@ pub(super) fn draw_column_chrome(
         // [0] Pause (480), [1] Retreat (512), [2] Sally/Gate (544), [3] Charge (576), [4] Autocalc (608)
         let bx = |i: i32| 0x1E0 + i * 32 + 2;
         let by = 0x1C0 + 2;
-        // 0: Pause
+        // 0: Pause / Play (shows Play triangle when paused, Pause bars when running)
         ui_chrome::card(canvas, bx(0), by, 28, 28, if paused { Surface::Gold } else { Surface::Bronze }, paused, None);
         let p_ink = if paused { [32, 20, 10, 255] } else { [248, 236, 204, 255] };
-        ui_chrome::rule(canvas, bx(0) + 8, by + 7, 4, 14, p_ink);
-        ui_chrome::rule(canvas, bx(0) + 16, by + 7, 4, 14, p_ink);
+        if paused {
+            ui_chrome::play_triangle(canvas, bx(0) + 15, by + 14, 7, p_ink);
+        } else {
+            ui_chrome::rule(canvas, bx(0) + 8, by + 7, 4, 14, p_ink);
+            ui_chrome::rule(canvas, bx(0) + 16, by + 7, 4, 14, p_ink);
+        }
         // 1: Retreat
         ui_chrome::card(canvas, bx(1), by, 28, 28, Surface::Bronze, false, None);
         ui_chrome::icon_lines(

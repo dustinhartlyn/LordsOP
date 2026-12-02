@@ -281,45 +281,9 @@ impl SetupScreen {
         };
         self.name.draw_caret(canvas, NAME_X, NAME_Y, ink, &text::FontMetrics::of(pen.assets));
         if native {
-            const HOUSE_NAMES: [&str; 5] = [
-                "House of Crimson",
-                "House of Gold",
-                "House of Iron",
-                "House of Purple",
-                "House of Cobalt",
-            ];
-            // Gilded heraldic house caption centered in the open band above the 5 shields
-            pen.body_centred(
-                canvas,
-                80,
-                114,
-                480,
-                HOUSE_NAMES[self.shield % 5],
-                font::HIGHLIGHT,
-            );
             for i in 0..5 {
                 let x = SHIELD_X + i as i32 * SHIELD_STEP;
                 let selected = i == self.shield;
-                if selected || i == self.selected {
-                    let center = x + SHIELD_W / 2;
-                    if canvas.has_detail() {
-                        let col = if selected { [248, 214, 108] } else { [186, 152, 92] };
-                        crate::original::ui_chrome::icon_lines(
-                            canvas,
-                            center,
-                            SHIELD_Y - 12,
-                            &[(-6, -3, 0, 3), (0, 3, 6, -3), (-4, -5, 0, -1), (0, -1, 4, -5)],
-                            col,
-                        );
-                    } else {
-                        let ink = if selected { 0xFB } else { 0x24 };
-                        for span in 1..=5 {
-                            canvas.fill_rect(
-                                center - (5 - span), SHIELD_Y - 13 + span, 11 - 2 * span, 1, ink,
-                            );
-                        }
-                    }
-                }
                 crate::original::draw_shield(canvas, x, SHIELD_Y, i, selected);
             }
             return;
