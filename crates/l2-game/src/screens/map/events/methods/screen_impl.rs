@@ -352,19 +352,32 @@ impl Screen for MapScreen {
                                 Some(what) => {
                                     let on = ctx.issue(crate::command::ToggleIndustry { county: county as usize, what });
                                     let player = ctx.game.player;
-                                    ctx.game.messages.enqueue(
-                                        crate::message::Record {
-                                            to: 0,
-                                            from: player,
-                                            group: industry::toggle_message_group(what, on),
-                                            variant: 0,
-                                            category: crate::message::category::TIP,
-                                            county: 0,
-                                            spare: 0,
-                                            payload: 0,
-                                        },
-                                        player,
-                                    );
+                                    let rec = crate::message::Record {
+                                        to: 0,
+                                        from: player,
+                                        group: industry::toggle_message_group(what, on),
+                                        variant: 0,
+                                        category: crate::message::category::TIP,
+                                        county: 0,
+                                        spare: 0,
+                                        payload: 0,
+                                    };
+                                    let read = Ctx { game: ctx.game, assets: ctx.assets };
+                                    let label = crate::screens::message::message_title(&read, &rec);
+                                    let text = if label.is_empty() {
+                                        format!("{} {}", toggle_name(what), if on { "enabled" } else { "paused" })
+                                    } else {
+                                        label.to_owned()
+                                    };
+                                    // Brief, stationary, non-blocking toast anchored near the clicked workshop
+                                    // (~1.7 seconds at 60 Hz; never follows mouse, never blocks subsequent clicks).
+                                    self.toast = Some(MapToast {
+                                        text,
+                                        enabled: on,
+                                        anchor: (x, y),
+                                        ticks_left: 105,
+                                    });
+                                    self.scrolled = true;
                                     self.status = format!(
                                         "{} {}",
                                         toggle_name(what),
@@ -465,6 +478,17 @@ impl Screen for MapScreen {
             let read = Ctx { game: ctx.game, assets: ctx.assets };
             if self.step_industry(&read) {
                 self.scrolled = true;
+            }
+        }
+        if let Some(toast) = &mut self.toast {
+            if toast.ticks_left <= 1 {
+                self.toast = None;
+                self.scrolled = true;
+            } else {
+                toast.ticks_left -= 1;
+                if toast.ticks_left <= 24 {
+                    self.scrolled = true;
+                }
             }
         }
         if !self.opened {
@@ -731,6 +755,7 @@ impl Screen for MapScreen {
         draw_menu_bar(canvas, ctx, false);
         draw_right_panel(self, canvas, ctx);
         draw_unit_banner(self, canvas, ctx);
+        draw_map_toast(self, canvas, ctx);
     }
 }
 

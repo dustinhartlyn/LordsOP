@@ -19,7 +19,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-use l2_kingdom::map::{flags, CampaignMap, MAP_DIM, MAP_TILES};
+use l2_kingdom::map::{flags, terrain, CampaignMap, MAP_DIM, MAP_TILES};
 use l2_view::campaign::{self, Viewport, Zoom};
 use l2_view::detail::SCALE;
 use l2_view::{Canvas, Clip};
@@ -75,6 +75,22 @@ fn rand_f32(state: &mut u32) -> f32 {
     (xorshift32(state) & 0xFFFF) as f32 * (1.0 / 65535.0)
 }
 
+#[inline]
+fn is_tall_obstacle(map: &CampaignMap, tx: i32, ty: i32) -> bool {
+    if (tx as u32) >= MAP_DIM as u32 || (ty as u32) >= MAP_DIM as u32 {
+        return false;
+    }
+    let idx = ty as usize * MAP_DIM + tx as usize;
+    let f = map.flags[idx];
+    if f & (flags::CASTLE | flags::PLOT | flags::ROUGH) != 0 {
+        return true;
+    }
+    if f & flags::SETTLEMENT != 0 && map.terrain[idx] != terrain::CASTLE_PLOT {
+        return true;
+    }
+    false
+}
+
 #[derive(Clone, Copy)]
 struct FenceSeg {
     ax: f32,
@@ -82,6 +98,10 @@ struct FenceSeg {
     bx: f32,
     by: f32,
     tile_idx: usize,
+    /// True only for front-facing (+x / +y) rails with no foreground building/tree
+    /// immediately in front of them (so redrawing them over cows never overlaps a
+    /// blacksmith, town, cottage, castle, or tree!).
+    front_clear: bool,
 }
 
 #[derive(Clone)]
@@ -129,6 +149,8 @@ struct CowAgent {
 pub(super) struct HerdSim {
     signature: u64,
     tile_field: [u16; MAP_TILES],
+    /// Bitmask per tile: bit 0 = tall building on (+1, 0) SE, bit 1 = tall building on (0, +1) SW.
+    front_building_pad: [u8; MAP_TILES],
     fields: Vec<PastureField>,
     cows: Vec<CowAgent>,
 }
@@ -138,6 +160,7 @@ impl HerdSim {
         Self {
             signature: u64::MAX,
             tile_field: [u16::MAX; MAP_TILES],
+            front_building_pad: [0; MAP_TILES],
             fields: Vec::new(),
             cows: Vec::new(),
         }
@@ -170,6 +193,7 @@ impl HerdSim {
 
         let prev_cows = std::mem::take(&mut self.cows);
         self.tile_field.fill(u16::MAX);
+        self.front_building_pad.fill(0);
         self.fields.clear();
 
         let mut visited = [false; MAP_TILES];
@@ -223,17 +247,48 @@ impl HerdSim {
                     let x_hi = if same(1, 0) { fx + 0.50 } else { fx + EDGE };
                     let y_lo = if same(0, -1) { fy - 0.50 } else { fy - EDGE };
                     let y_hi = if same(0, 1) { fy + 0.50 } else { fy + EDGE };
-                    if !same(0, -1) {
-                        fence.push(FenceSeg { ax: x_lo, ay: fy - EDGE, bx: x_hi, by: fy - EDGE, tile_idx: ti });
+                    // All four sides are already drawn depth-sorted with buildings inside `scape`.
+                    // Here we only keep unobstructed front-facing rails (+y / +x) to draw in front
+                    // of cows standing behind them without ever overlapping a foreground building!
+                    if !same(0, -1) && is_tall_obstacle(map, tx, ty - 1) {
+                        self.front_building_pad[ti] |= 8;
+                    }
+                    if !same(-1, 0) && is_tall_obstacle(map, tx - 1, ty) {
+                        self.front_building_pad[ti] |= 4;
                     }
                     if !same(0, 1) {
-                        fence.push(FenceSeg { ax: x_lo, ay: fy + EDGE, bx: x_hi, by: fy + EDGE, tile_idx: ti });
-                    }
-                    if !same(-1, 0) {
-                        fence.push(FenceSeg { ax: fx - EDGE, ay: y_lo, bx: fx - EDGE, by: y_hi, tile_idx: ti });
+                        let blocked = is_tall_obstacle(map, tx, ty + 1)
+                            || is_tall_obstacle(map, tx + 1, ty + 1)
+                            || is_tall_obstacle(map, tx - 1, ty + 1);
+                        if blocked {
+                            self.front_building_pad[ti] |= 2;
+                        } else {
+                            fence.push(FenceSeg {
+                                ax: x_lo,
+                                ay: fy + EDGE,
+                                bx: x_hi,
+                                by: fy + EDGE,
+                                tile_idx: ti,
+                                front_clear: true,
+                            });
+                        }
                     }
                     if !same(1, 0) {
-                        fence.push(FenceSeg { ax: fx + EDGE, ay: y_lo, bx: fx + EDGE, by: y_hi, tile_idx: ti });
+                        let blocked = is_tall_obstacle(map, tx + 1, ty)
+                            || is_tall_obstacle(map, tx + 1, ty + 1)
+                            || is_tall_obstacle(map, tx + 1, ty - 1);
+                        if blocked {
+                            self.front_building_pad[ti] |= 1;
+                        } else {
+                            fence.push(FenceSeg {
+                                ax: fx + EDGE,
+                                ay: y_lo,
+                                bx: fx + EDGE,
+                                by: y_hi,
+                                tile_idx: ti,
+                                front_clear: true,
+                            });
+                        }
                     }
                 }
 
@@ -324,6 +379,11 @@ impl HerdSim {
             return false;
         }
         const MARGIN: f32 = 0.24;
+        let pad = self.front_building_pad[ti];
+        let margin_px = if pad & 1 != 0 { 0.36 } else { MARGIN };
+        let margin_py = if pad & 2 != 0 { 0.36 } else { MARGIN };
+        let margin_nx = if pad & 4 != 0 { 0.52 } else { MARGIN };
+        let margin_ny = if pad & 8 != 0 { 0.54 } else { MARGIN };
         let lx = wx - ix as f32;
         let ly = wy - iy as f32;
         let same = |dx: i32, dy: i32| -> bool {
@@ -332,16 +392,16 @@ impl HerdSim {
                 && (ny as u32) < MAP_DIM as u32
                 && self.tile_field[ny as usize * MAP_DIM + nx as usize] == fid
         };
-        if lx < -0.5 + MARGIN && !same(-1, 0) {
+        if lx < -0.5 + margin_nx && !same(-1, 0) {
             return false;
         }
-        if lx > 0.5 - MARGIN && !same(1, 0) {
+        if lx > 0.5 - margin_px && !same(1, 0) {
             return false;
         }
-        if ly < -0.5 + MARGIN && !same(0, -1) {
+        if ly < -0.5 + margin_ny && !same(0, -1) {
             return false;
         }
-        if ly > 0.5 - MARGIN && !same(0, 1) {
+        if ly > 0.5 - margin_py && !same(0, 1) {
             return false;
         }
         true
@@ -350,6 +410,8 @@ impl HerdSim {
     fn random_point_in_tile(&self, field_idx: usize, tx: u8, ty: u8, rng: &mut u32) -> (f32, f32) {
         let fid = field_idx as u16;
         let (ix, iy) = (tx as i32, ty as i32);
+        let ti = ty as usize * MAP_DIM + tx as usize;
+        let pad = self.front_building_pad[ti];
         let same = |dx: i32, dy: i32| -> bool {
             let (nx, ny) = (ix + dx, iy + dy);
             (nx as u32) < MAP_DIM as u32
@@ -357,10 +419,10 @@ impl HerdSim {
                 && self.tile_field[ny as usize * MAP_DIM + nx as usize] == fid
         };
         const MARGIN: f32 = 0.25;
-        let lo_x = if same(-1, 0) { -0.44 } else { -0.5 + MARGIN };
-        let hi_x = if same(1, 0) { 0.44 } else { 0.5 - MARGIN };
-        let lo_y = if same(0, -1) { -0.44 } else { -0.5 + MARGIN };
-        let hi_y = if same(0, 1) { 0.44 } else { 0.5 - MARGIN };
+        let lo_x = if same(-1, 0) { -0.44 } else { -0.5 + if pad & 4 != 0 { 0.52 } else { MARGIN } };
+        let hi_x = if same(1, 0) { 0.44 } else { 0.5 - if pad & 1 != 0 { 0.36 } else { MARGIN } };
+        let lo_y = if same(0, -1) { -0.44 } else { -0.5 + if pad & 8 != 0 { 0.54 } else { MARGIN } };
+        let hi_y = if same(0, 1) { 0.44 } else { 0.5 - if pad & 2 != 0 { 0.36 } else { MARGIN } };
         let wx = ix as f32 + lo_x + rand_f32(rng) * (hi_x - lo_x);
         let wy = iy as f32 + lo_y + rand_f32(rng) * (hi_y - lo_y);
         (wx, wy)
@@ -621,7 +683,7 @@ pub(super) fn draw_all(
 
     for field in &sim.fields {
         for seg in &field.fence {
-            if ctx.game.hides_tile(seg.tile_idx) {
+            if !seg.front_clear || ctx.game.hides_tile(seg.tile_idx) {
                 continue;
             }
             let (ax, ay) = tile_to_phys(seg.ax, seg.ay, view, zoom);
@@ -735,7 +797,6 @@ fn draw_wooden_fence_seg(
         }
     };
 
-    let shadow_rgb = if winter { [54, 76, 110] } else { [24, 30, 16] };
     let rail_top = if winter { [214, 222, 232] } else { [178, 134, 84] };
     let rail_mid = [132, 92, 52];
     let rail_dark = [66, 44, 24];
@@ -746,16 +807,6 @@ fn draw_wooden_fence_seg(
 
     let len = (bx - ax).hypot(by - ay);
     let steps = len.ceil().max(1.0) as i32;
-
-    for st in 0..=steps {
-        let t = st as f32 / steps as f32;
-        let gx = (ax + (bx - ax) * t).round() as i32;
-        let gy = (ay + (by - ay) * t).round() as i32;
-        put(canvas, gx + 3, gy - 1, shadow_rgb, 64);
-        put(canvas, gx + 4, gy - 1, shadow_rgb, 56);
-        put(canvas, gx + 5, gy - 2, shadow_rgb, 46);
-        put(canvas, gx + 6, gy - 2, shadow_rgb, 36);
-    }
 
     for rail_h in [5i32, 10i32] {
         for st in 0..=steps {
@@ -771,15 +822,6 @@ fn draw_wooden_fence_seg(
     for &t in &[0.0_f32, 0.5, 1.0] {
         let px = (ax + (bx - ax) * t).round() as i32;
         let py = (ay + (by - ay) * t).round() as i32;
-        for sh in 1..=7 {
-            let sy = py - (sh * 2) / 5;
-            let a = (76 - sh * 7).max(18) as u8;
-            put(canvas, px + sh + 1, sy, shadow_rgb, a);
-            put(canvas, px + sh + 1, sy + 1, shadow_rgb, a / 2);
-        }
-        put(canvas, px - 1, py + 1, shadow_rgb, 90);
-        put(canvas, px, py + 1, shadow_rgb, 110);
-        put(canvas, px + 1, py + 1, shadow_rgb, 90);
         for dy in 0..14 {
             let y = py - dy;
             put(canvas, px - 2, y, post_shd, 200);

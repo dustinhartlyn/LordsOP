@@ -291,6 +291,18 @@ pub struct MapScreen {
     scroll_speed: i32,
     prefs_scroll: i32,
     scroll_wait: u32,
+    /// Brief, stationary, non-blocking floating notification shown after
+    /// toggling a workshop (mine, quarry, smithy, lumber camp, castle).
+    /// Disappears automatically without following the mouse or eating clicks.
+    toast: Option<MapToast>,
+}
+
+struct MapToast {
+    text: String,
+    enabled: bool,
+    /// Stationary logical screen anchor (`640×480` coordinates) near the toggled site.
+    anchor: (i32, i32),
+    ticks_left: u16,
 }
 
 

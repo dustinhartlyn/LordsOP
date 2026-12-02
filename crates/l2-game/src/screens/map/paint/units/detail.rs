@@ -18,17 +18,36 @@ use crate::original::art_pack::{self, ShadowSpec};
 const FLAG_W: usize = 60;
 const FLAG_H: usize = 48;
 const FLAG_ANCHOR_X: i32 = 19;
-const CART_W: usize = 72;
-const CART_H: usize = 46;
-const CART_ANCHOR_X: i32 = 26;
-const CART_MINI_W: usize = 34;
-const CART_MINI_H: usize = 20;
-const CART_MINI_ANCHOR_X: i32 = 12;
+const CART_W: usize = 80;
+const CART_H: usize = 52;
+const CART_ANCHOR_X: i32 = 32;
+const CART_MINI_W: usize = 38;
+const CART_MINI_H: usize = 24;
+const CART_MINI_ANCHOR_X: i32 = 15;
 
 thread_local! {
     static FLAG_CACHE: RefCell<[Option<Pixmap>; 48]> = const { RefCell::new([const { None }; 48]) };
-    static CART_CACHE: RefCell<[Option<Pixmap>; 2]> = const { RefCell::new([const { None }; 2]) };
-    static CART_MINI_CACHE: RefCell<[Option<Pixmap>; 2]> = const { RefCell::new([const { None }; 2]) };
+    /// 4 isometric road orientations (SE, SW, NE, NW) x 4 horse walking stride frames.
+    static CART_CACHE: RefCell<[Option<Pixmap>; 16]> = const { RefCell::new([const { None }; 16]) };
+    /// 4 isometric road orientations (SE, SW, NE, NW) for far-zoom strategic view.
+    static CART_MINI_CACHE: RefCell<[Option<Pixmap>; 4]> = const { RefCell::new([const { None }; 4]) };
+}
+
+/// Maps 8-way unit `facing` (`0..=7`) to `(rear_3_4, flip_x)` so wagons always
+/// align strictly parallel to the 4 isometric road axes:
+/// - `0` (NE up-right, `(+28, -14)`): `(true, false)`
+/// - `1, 2, 3` (E / SE down-right `(+28, +14)` / S): `(false, false)`
+/// - `4, 5` (SW down-left `(-28, +14)` / W): `(false, true)`
+/// - `6` (NW up-left `(-28, -14)`): `(true, true)`
+/// - `7` (N up): `(true, false)`
+#[inline]
+fn wagon_orientation(facing: u8) -> (bool, bool) {
+    match facing & 7 {
+        0 | 7 => (true, false),  // NE (up-right along road)
+        6 => (true, true),       // NW (up-left along road)
+        4 | 5 => (false, true),  // SW (down-left along road)
+        _ => (false, false),     // SE (down-right along road)
+    }
 }
 
 /// Tall medieval wooden flagpole with waving swallow-tail pennant recolored to
@@ -172,47 +191,59 @@ fn render_flag(faction: usize, phase: f32) -> Pixmap {
     pix
 }
 
-/// Painted horse-drawn covered medieval merchant wagon (`prop-camp-livestock.qoi` cell 4).
-pub(super) fn cart(canvas: &mut Canvas, (cx, cy): (i32, i32), left: bool, clip: Clip) {
+/// Painted horse-drawn covered medieval merchant/supply wagon (`prop-camp-wagons.qoi`,
+/// 8 cells: `0..4` SE front-3/4 walk cycle, `4..8` NE rear-3/4 walk cycle; mirrored for SW/NW),
+/// aligned strictly parallel to the isometric road with animated walking horse & rolling wheels.
+pub(super) fn cart(
+    canvas: &mut Canvas,
+    (cx, cy): (i32, i32),
+    facing: u8,
+    walk_phase: usize,
+    clip: Clip,
+) {
     if !canvas.has_detail() {
         return;
     }
+    let (rear, flip_x) = wagon_orientation(facing);
+    let orient = (usize::from(rear) << 1) | usize::from(flip_x);
+    let phase = walk_phase & 3;
+    let slot = orient * 4 + phase;
+    let cell = if rear { 4 + phase } else { phase };
     let pw = CART_W * SCALE;
-    let slot = usize::from(left);
     CART_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         let pix = cache[slot].get_or_insert_with(|| {
             let ph = CART_H * SCALE;
             let mut pix = Pixmap::new(pw as u32, ph as u32).unwrap();
             let s = SCALE as f32;
-            let img = art_pack::prop_camp_livestock();
-            let sz = 40.0 * s;
+            let img = art_pack::prop_camp_wagons();
+            let sz = 46.0 * s;
             let ax = (CART_ANCHOR_X as f32) * s;
-            let fy = (CART_H as f32 - 3.0) * s;
+            let fy = (CART_H as f32 - 4.0) * s;
             art_pack::stamp_atlas_shadow(
                 &mut pix,
                 img,
-                4 * 256,
+                cell * 256,
                 256,
                 ax,
                 fy,
                 sz,
                 sz,
-                left,
+                flip_x,
                 ShadowSpec {
-                    shear_x: 0.56,
-                    squash_y: 0.28,
-                    iso_slope: 0.16,
-                    alpha: 94,
-                    contact_alpha: 74,
-                    contact_px: 2.8,
+                    shear_x: 0.52,
+                    squash_y: 0.26,
+                    iso_slope: 0.14,
+                    alpha: 92,
+                    contact_alpha: 72,
+                    contact_px: 2.6,
                     rgb: [24, 30, 16],
                 },
             );
             art_pack::stamp_atlas_cell(
                 &mut pix,
                 img,
-                4 * 256,
+                cell * 256,
                 256,
                 ax,
                 fy,
@@ -220,47 +251,49 @@ pub(super) fn cart(canvas: &mut Canvas, (cx, cy): (i32, i32), left: bool, clip: 
                 sz,
                 [1.02, 1.0, 0.96],
                 0.0,
-                left,
+                flip_x,
             );
             pix
         });
-        canvas.blit_detail(pix.data(), pw, cx - CART_ANCHOR_X, cy - (CART_H as i32) + 9, clip);
+        canvas.blit_detail(pix.data(), pw, cx - CART_ANCHOR_X, cy - (CART_H as i32) + 12, clip);
     });
 }
 
-/// Miniature painted merchant wagon for far-zoom strategic view (zero boxy UI badges!).
-pub(super) fn cart_mini(canvas: &mut Canvas, (cx, cy): (i32, i32), left: bool, clip: Clip) {
+/// Miniature directional painted merchant/supply wagon for far-zoom strategic view.
+pub(super) fn cart_mini(canvas: &mut Canvas, (cx, cy): (i32, i32), facing: u8, clip: Clip) {
     if !canvas.has_detail() {
         return;
     }
+    let (rear, flip_x) = wagon_orientation(facing);
+    let slot = (usize::from(rear) << 1) | usize::from(flip_x);
+    let cell = if rear { 4 } else { 0 };
     let pw = CART_MINI_W * SCALE;
-    let slot = usize::from(left);
     CART_MINI_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         let pix = cache[slot].get_or_insert_with(|| {
             let ph = CART_MINI_H * SCALE;
             let mut pix = Pixmap::new(pw as u32, ph as u32).unwrap();
             let s = SCALE as f32;
-            let img = art_pack::prop_camp_livestock();
-            let sz = 17.0 * s;
+            let img = art_pack::prop_camp_wagons();
+            let sz = 19.0 * s;
             let ax = (CART_MINI_ANCHOR_X as f32) * s;
             let fy = (CART_MINI_H as f32 - 2.0) * s;
             art_pack::stamp_atlas_shadow(
                 &mut pix,
                 img,
-                4 * 256,
+                cell * 256,
                 256,
                 ax,
                 fy,
                 sz,
                 sz,
-                left,
+                flip_x,
                 ShadowSpec {
-                    shear_x: 0.55,
-                    squash_y: 0.28,
+                    shear_x: 0.52,
+                    squash_y: 0.26,
                     iso_slope: 0.14,
-                    alpha: 88,
-                    contact_alpha: 64,
+                    alpha: 86,
+                    contact_alpha: 62,
                     contact_px: 1.8,
                     rgb: [24, 30, 16],
                 },
@@ -268,7 +301,7 @@ pub(super) fn cart_mini(canvas: &mut Canvas, (cx, cy): (i32, i32), left: bool, c
             art_pack::stamp_atlas_cell(
                 &mut pix,
                 img,
-                4 * 256,
+                cell * 256,
                 256,
                 ax,
                 fy,
@@ -276,11 +309,11 @@ pub(super) fn cart_mini(canvas: &mut Canvas, (cx, cy): (i32, i32), left: bool, c
                 sz,
                 [1.04, 1.02, 0.98],
                 0.0,
-                left,
+                flip_x,
             );
             pix
         });
-        canvas.blit_detail(pix.data(), pw, cx - CART_MINI_ANCHOR_X, cy - (CART_MINI_H as i32) + 5, clip);
+        canvas.blit_detail(pix.data(), pw, cx - CART_MINI_ANCHOR_X, cy - (CART_MINI_H as i32) + 6, clip);
     });
 }
 

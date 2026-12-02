@@ -23,10 +23,20 @@ pub(crate) fn draw_units(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ctx, cli
         let tile = (unit.x as usize, unit.y as usize);
         let drawn = if unit.is_garrisoned() {
             false
-        } else if canvas.has_detail() && screen.zoom.set == 0 && unit.kind == l2_kingdom::UnitKind::Merchant {
+        } else if canvas.has_detail()
+            && screen.zoom.set == 0
+            && matches!(unit.kind, l2_kingdom::UnitKind::Merchant | l2_kingdom::UnitKind::Transport)
+        {
             let (ax, ay) = campaign::unit_anchor(screen.view, &screen.zoom, tile);
             let centre = (ax + sprite.walk.0 + sprite.nudge.0, ay + sprite.walk.1 + sprite.nudge.1);
-            super::detail::cart(canvas, centre, unit.facing >= 5, clip);
+            let walk_phase = if unit.sub_tile > 0 {
+                ((unit.sub_tile as usize) / 2) & 3
+            } else if unit.moving {
+                sprite.frame & 3
+            } else {
+                0
+            };
+            super::detail::cart(canvas, centre, unit.facing, walk_phase, clip);
             true
         } else if canvas.has_detail()
             && screen.zoom.set == 0
@@ -45,8 +55,8 @@ pub(crate) fn draw_units(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ctx, cli
             );
             true
         } else if canvas.has_detail() && screen.zoom.set != 0 {
-            if unit.kind == l2_kingdom::UnitKind::Merchant {
-                super::detail::cart_mini(canvas, (cx, cy), unit.facing >= 5, clip);
+            if matches!(unit.kind, l2_kingdom::UnitKind::Merchant | l2_kingdom::UnitKind::Transport) {
+                super::detail::cart_mini(canvas, (cx, cy), unit.facing, clip);
             } else {
                 crate::original::ui_chrome::mini_shield(
                     canvas,

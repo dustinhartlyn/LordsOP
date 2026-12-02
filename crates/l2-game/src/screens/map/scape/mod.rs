@@ -160,6 +160,21 @@ struct Prop {
     shadow: ShadowSpec,
 }
 
+#[derive(Clone, Copy)]
+struct FenceSegPx {
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    sort_y: f32,
+}
+
+#[derive(Clone, Copy)]
+enum ScapeItem {
+    Prop(usize),
+    Fence(usize),
+}
+
 /// Low-frequency smooth fields sampled once per logical pixel vertex (`1x` grid).
 #[derive(Clone, Copy, Default)]
 struct SmoothSample {
@@ -1092,6 +1107,7 @@ fn render_rect(
 
     let (frx0, fry0, frx1, fry1) = (rx0 as f32, ry0 as f32, rx1 as f32, ry1 as f32);
     let mut props: Vec<Prop> = Vec::with_capacity(256);
+    let mut fences: Vec<FenceSegPx> = Vec::with_capacity(96);
 
     let to_pix = |tx: f32, ty: f32| -> (f32, f32) {
         let (sx, sy) = tile_to_screen_f(tx, ty, key.view, zoom);
@@ -1106,6 +1122,16 @@ fn render_rect(
         let py1 = p.foot_y.max(sy1);
         if px1 >= frx0 && px0 <= frx1 && py1 >= fry0 && py0 <= fry1 {
             props.push(p);
+        }
+    };
+
+    let mut push_fence_if_visible = |ax: f32, ay: f32, bx: f32, by: f32| {
+        let px0 = ax.min(bx) - 4.0;
+        let px1 = ax.max(bx) + 10.0;
+        let py0 = ay.min(by) - 18.0;
+        let py1 = ay.max(by) + 4.0;
+        if px1 >= frx0 && px0 <= frx1 && py1 >= fry0 && py0 <= fry1 {
+            fences.push(FenceSegPx { ax, ay, bx, by, sort_y: 0.5 * (ay + by) });
         }
     };
 
@@ -1157,6 +1183,48 @@ fn render_rect(
             }
             let f = map.flags[idx];
             let h = hash2(tx as i32, ty as i32, key.slot as u32 ^ 0x51a7);
+
+            // 0. 3D Wooden Cattle Pasture Fences (depth-sorted with ALL buildings so fences
+            //    behind a blacksmith, town, house, or castle are cleanly occluded by the building!)
+            if !far && wf.farm_kind[idx] == 4 {
+                const EDGE: f32 = 0.455;
+                let my_c = map.county[idx];
+                let same_pasture = |dx: i32, dy: i32| -> bool {
+                    let (nx, ny) = (tx as i32 + dx, ty as i32 + dy);
+                    if (nx as u32) < MAP_DIM as u32 && (ny as u32) < MAP_DIM as u32 {
+                        let ni = ny as usize * MAP_DIM + nx as usize;
+                        wf.farm_kind[ni] == 4 && map.county[ni] == my_c
+                    } else {
+                        false
+                    }
+                };
+                let fx = tx as f32;
+                let fy = ty as f32;
+                let x_lo = if same_pasture(-1, 0) { fx - 0.50 } else { fx - EDGE };
+                let x_hi = if same_pasture(1, 0) { fx + 0.50 } else { fx + EDGE };
+                let y_lo = if same_pasture(0, -1) { fy - 0.50 } else { fy - EDGE };
+                let y_hi = if same_pasture(0, 1) { fy + 0.50 } else { fy + EDGE };
+                if !same_pasture(0, -1) {
+                    let (ax, ay) = to_pix(x_lo, fy - EDGE);
+                    let (bx, by) = to_pix(x_hi, fy - EDGE);
+                    push_fence_if_visible(ax, ay, bx, by);
+                }
+                if !same_pasture(0, 1) {
+                    let (ax, ay) = to_pix(x_lo, fy + EDGE);
+                    let (bx, by) = to_pix(x_hi, fy + EDGE);
+                    push_fence_if_visible(ax, ay, bx, by);
+                }
+                if !same_pasture(-1, 0) {
+                    let (ax, ay) = to_pix(fx - EDGE, y_lo);
+                    let (bx, by) = to_pix(fx - EDGE, y_hi);
+                    push_fence_if_visible(ax, ay, bx, by);
+                }
+                if !same_pasture(1, 0) {
+                    let (ax, ay) = to_pix(fx + EDGE, y_lo);
+                    let (bx, by) = to_pix(fx + EDGE, y_hi);
+                    push_fence_if_visible(ax, ay, bx, by);
+                }
+            }
 
             // 1. Coastal boulders along rugged beach shorelines (near zoom)
             if !far && f == 0 {
@@ -1483,8 +1551,15 @@ fn render_rect(
         }
     }
 
-    // Stable back-to-front painter's depth order (preserves row-major tie-break!)
-    props.sort_by(|a, b| a.foot_y.total_cmp(&b.foot_y));
+    // Stable back-to-front painter's depth order across ALL buildings, trees, AND wooden pasture fences!
+    let mut items: Vec<(f32, ScapeItem)> = Vec::with_capacity(props.len() + fences.len());
+    for (i, p) in props.iter().enumerate() {
+        items.push((p.foot_y, ScapeItem::Prop(i)));
+    }
+    for (i, f) in fences.iter().enumerate() {
+        items.push((f.sort_y, ScapeItem::Fence(i)));
+    }
+    items.sort_by(|a, b| a.0.total_cmp(&b.0));
 
     let lx0 = rx0 / SCALE;
     let lx1 = rx1 / SCALE;
@@ -1510,6 +1585,8 @@ fn render_rect(
             wf,
             map,
             &props,
+            &fences,
+            &items,
             clip,
             origin_cx,
             origin_cy,
@@ -1539,6 +1616,8 @@ fn render_rect(
             let (chunk, rest) = rem_slice.split_at_mut(b_rows * SCALE * row_stride_bytes);
             rem_slice = rest;
             let props_ref = &props;
+            let fences_ref = &fences;
+            let items_ref = &items;
             if b + 1 == bands {
                 render_band(
                     chunk,
@@ -1546,6 +1625,8 @@ fn render_rect(
                     wf,
                     map,
                     props_ref,
+                    fences_ref,
+                    items_ref,
                     clip,
                     origin_cx,
                     origin_cy,
@@ -1567,6 +1648,8 @@ fn render_rect(
                         wf,
                         map,
                         props_ref,
+                        fences_ref,
+                        items_ref,
                         clip,
                         origin_cx,
                         origin_cy,
@@ -1593,6 +1676,8 @@ fn render_band(
     wf: &WorldFields,
     map: &CampaignMap,
     props: &[Prop],
+    fences: &[FenceSegPx],
+    items: &[(f32, ScapeItem)],
     clip: l2_view::Clip,
     origin_cx: f32,
     origin_cy: f32,
@@ -2510,30 +2595,173 @@ fn render_band(
         );
     }
 
-    // 2b) Stamp all painted isometric props in strict back-to-front painter's order!
-    for prop in props {
-        let py0 = prop.foot_y - prop.h;
-        let py1 = prop.foot_y;
-        if py1 < band_y0_f || py0 > band_y1_f {
+    let winter = season == 3;
+    for seg in fences {
+        let sy0 = seg.ay.min(seg.by) - 4.0;
+        let sy1 = seg.ay.max(seg.by) + 3.0;
+        if sy1 < band_y0_f || sy0 > band_y1_f {
             continue;
         }
-        let (img, cell_w) = atlas_info(prop.atlas);
-        art_pack::stamp_atlas_cell_band_rgba(
-            data,
-            pw,
-            y_off,
-            band_h,
-            img,
-            prop.cell * cell_w,
-            cell_w,
-            prop.cx,
-            prop.foot_y,
-            prop.w,
-            prop.h,
-            prop.tint,
-            prop.snow,
-            prop.flip_x,
-            clip_i32,
-        );
+        draw_fence_shadow_band(data, pw, y_off, band_h, *seg, winter, clip_i32);
+    }
+
+    // 2b) Stamp all painted isometric props AND wooden pasture fences in strict
+    //     back-to-front painter's order so buildings cleanly occlude fences behind them!
+    for &(_, item) in items {
+        match item {
+            ScapeItem::Prop(i) => {
+                let prop = &props[i];
+                let py0 = prop.foot_y - prop.h;
+                let py1 = prop.foot_y;
+                if py1 < band_y0_f || py0 > band_y1_f {
+                    continue;
+                }
+                let (img, cell_w) = atlas_info(prop.atlas);
+                art_pack::stamp_atlas_cell_band_rgba(
+                    data,
+                    pw,
+                    y_off,
+                    band_h,
+                    img,
+                    prop.cell * cell_w,
+                    cell_w,
+                    prop.cx,
+                    prop.foot_y,
+                    prop.w,
+                    prop.h,
+                    prop.tint,
+                    prop.snow,
+                    prop.flip_x,
+                    clip_i32,
+                );
+            }
+            ScapeItem::Fence(i) => {
+                let seg = fences[i];
+                let py0 = seg.ay.min(seg.by) - 16.0;
+                let py1 = seg.ay.max(seg.by) + 2.0;
+                if py1 < band_y0_f || py0 > band_y1_f {
+                    continue;
+                }
+                draw_fence_body_band(data, pw, y_off, band_h, seg, winter, clip_i32);
+            }
+        }
+    }
+}
+
+#[inline(always)]
+fn blend_band_px(
+    data: &mut [u8],
+    pw: usize,
+    y_off: i32,
+    band_h: i32,
+    x: i32,
+    y: i32,
+    rgb: [u8; 3],
+    a: u8,
+    clip: (i32, i32, i32, i32),
+) {
+    if a == 0 || x < clip.0 || x >= clip.2 || y < clip.1 || y >= clip.3 {
+        return;
+    }
+    let ly = y - y_off;
+    if ly < 0 || ly >= band_h {
+        return;
+    }
+    let di = (ly as usize * pw + x as usize) * 4;
+    if a == 255 {
+        data[di] = rgb[0];
+        data[di + 1] = rgb[1];
+        data[di + 2] = rgb[2];
+        data[di + 3] = 255;
+    } else {
+        let sa = u16::from(a);
+        let inv = 255 - sa;
+        data[di] = ((u16::from(rgb[0]) * sa + u16::from(data[di]) * inv + 127) / 255) as u8;
+        data[di + 1] = ((u16::from(rgb[1]) * sa + u16::from(data[di + 1]) * inv + 127) / 255) as u8;
+        data[di + 2] = ((u16::from(rgb[2]) * sa + u16::from(data[di + 2]) * inv + 127) / 255) as u8;
+        data[di + 3] = 255;
+    }
+}
+
+fn draw_fence_shadow_band(
+    data: &mut [u8],
+    pw: usize,
+    y_off: i32,
+    band_h: i32,
+    seg: FenceSegPx,
+    winter: bool,
+    clip: (i32, i32, i32, i32),
+) {
+    let shadow_rgb = if winter { [54, 76, 110] } else { [24, 30, 16] };
+    let len = (seg.bx - seg.ax).hypot(seg.by - seg.ay);
+    let steps = len.ceil().max(1.0) as i32;
+    for st in 0..=steps {
+        let t = st as f32 / steps as f32;
+        let gx = (seg.ax + (seg.bx - seg.ax) * t).round() as i32;
+        let gy = (seg.ay + (seg.by - seg.ay) * t).round() as i32;
+        blend_band_px(data, pw, y_off, band_h, gx + 3, gy - 1, shadow_rgb, 64, clip);
+        blend_band_px(data, pw, y_off, band_h, gx + 4, gy - 1, shadow_rgb, 56, clip);
+        blend_band_px(data, pw, y_off, band_h, gx + 5, gy - 2, shadow_rgb, 46, clip);
+        blend_band_px(data, pw, y_off, band_h, gx + 6, gy - 2, shadow_rgb, 36, clip);
+    }
+    for &t in &[0.0_f32, 0.5, 1.0] {
+        let px = (seg.ax + (seg.bx - seg.ax) * t).round() as i32;
+        let py = (seg.ay + (seg.by - seg.ay) * t).round() as i32;
+        for sh in 1..=7 {
+            let sy = py - (sh * 2) / 5;
+            let a = (76 - sh * 7).max(18) as u8;
+            blend_band_px(data, pw, y_off, band_h, px + sh + 1, sy, shadow_rgb, a, clip);
+            blend_band_px(data, pw, y_off, band_h, px + sh + 1, sy + 1, shadow_rgb, a / 2, clip);
+        }
+        blend_band_px(data, pw, y_off, band_h, px - 1, py + 1, shadow_rgb, 90, clip);
+        blend_band_px(data, pw, y_off, band_h, px, py + 1, shadow_rgb, 110, clip);
+        blend_band_px(data, pw, y_off, band_h, px + 1, py + 1, shadow_rgb, 90, clip);
+    }
+}
+
+fn draw_fence_body_band(
+    data: &mut [u8],
+    pw: usize,
+    y_off: i32,
+    band_h: i32,
+    seg: FenceSegPx,
+    winter: bool,
+    clip: (i32, i32, i32, i32),
+) {
+    let rail_top = if winter { [214, 222, 232] } else { [178, 134, 84] };
+    let rail_mid = [132, 92, 52];
+    let rail_dark = [66, 44, 24];
+    let post_lit = [164, 118, 70];
+    let post_mid = [118, 80, 44];
+    let post_shd = [58, 38, 20];
+    let post_cap = if winter { [230, 238, 246] } else { [196, 152, 98] };
+
+    let len = (seg.bx - seg.ax).hypot(seg.by - seg.ay);
+    let steps = len.ceil().max(1.0) as i32;
+
+    for rail_h in [5i32, 10i32] {
+        for st in 0..=steps {
+            let t = st as f32 / steps as f32;
+            let x = (seg.ax + (seg.bx - seg.ax) * t).round() as i32;
+            let y = (seg.ay + (seg.by - seg.ay) * t).round() as i32 - rail_h;
+            blend_band_px(data, pw, y_off, band_h, x, y - 1, rail_top, 235, clip);
+            blend_band_px(data, pw, y_off, band_h, x, y, rail_mid, 255, clip);
+            blend_band_px(data, pw, y_off, band_h, x, y + 1, rail_dark, 225, clip);
+        }
+    }
+
+    for &t in &[0.0_f32, 0.5, 1.0] {
+        let px = (seg.ax + (seg.bx - seg.ax) * t).round() as i32;
+        let py = (seg.ay + (seg.by - seg.ay) * t).round() as i32;
+        for dy in 0..14 {
+            let y = py - dy;
+            blend_band_px(data, pw, y_off, band_h, px - 2, y, post_shd, 200, clip);
+            blend_band_px(data, pw, y_off, band_h, px - 1, y, post_lit, 255, clip);
+            blend_band_px(data, pw, y_off, band_h, px, y, post_mid, 255, clip);
+            blend_band_px(data, pw, y_off, band_h, px + 1, y, post_shd, 245, clip);
+        }
+        blend_band_px(data, pw, y_off, band_h, px - 1, py - 14, post_cap, 255, clip);
+        blend_band_px(data, pw, y_off, band_h, px, py - 14, post_cap, 240, clip);
+        blend_band_px(data, pw, y_off, band_h, px + 1, py - 14, post_mid, 210, clip);
     }
 }

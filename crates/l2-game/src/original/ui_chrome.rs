@@ -578,23 +578,23 @@ pub(crate) struct MarketWare {
 pub(crate) const MARKET_ICON_SZ: i32 = 36;
 
 /// All 12 active market stalls aligned to the exact painted caravan wares in `room-merchant.qoi`
-/// (zero overlaps, leaving the distant castle horizon, caravan wagons, and center dirt road open,
-/// and keeping the bottom-right OK button at `(612, 452)` completely clear).
+/// (zero overlaps, unified sunlit countryside meadow caravan scene with upright weapon racks,
+/// zero castle background, and keeping the bottom-right OK button completely clear).
 pub(crate) const MARKET_WARES: [MarketWare; 12] = [
-    // Left side (Provisions & Materials beside supply wagons): Cattle, Ale, Grain, Timber, Iron, Stone
-    MarketWare { good: 2,  hit: (10, 220, 166, 68),  icon: (12, 224) },  // Cattle (tethered cows & rail)
-    MarketWare { good: 4,  hit: (192, 198, 130, 84), icon: (278, 224) }, // Ale (striped tavern camp stall)
-    MarketWare { good: 1,  hit: (8, 274, 148, 108),  icon: (12, 348) },  // Grain (loaded wooden grain wagon)
-    MarketWare { good: 8,  hit: (144, 304, 162, 86), icon: (268, 326) }, // Timber (stacked felled logs)
-    MarketWare { good: 6,  hit: (6, 394, 144, 84),   icon: (10, 400) },  // Iron (ingots & ore crates)
-    MarketWare { good: 7,  hit: (164, 402, 126, 72), icon: (250, 424) }, // Stone (carved ashlar limestone blocks)
-    // Right side (Armorer's caravan wagon & upright oak weapon racks): Pikes, Bows, Maces, Crossbows, Swords, Mail
-    MarketWare { good: 9,  hit: (328, 200, 130, 96), icon: (330, 238) }, // Pikes (upright oak pike rack)
-    MarketWare { good: 10, hit: (488, 212, 136, 84), icon: (586, 238) }, // Bows (upright oak bow & quiver rack)
-    MarketWare { good: 11, hit: (360, 296, 132, 76), icon: (362, 316) }, // Maces (upright oak war-mace rack)
-    MarketWare { good: 12, hit: (492, 290, 134, 80), icon: (493, 316) }, // Crossbows (upright oak crossbow rack)
-    MarketWare { good: 13, hit: (352, 376, 152, 92), icon: (354, 408) }, // Swords (upright oak longsword rack)
-    MarketWare { good: 14, hit: (504, 376, 84, 94),  icon: (506, 412) }, // Mail (chainmail & helm armor stand)
+    // Left side (Provisions & Materials): Cattle, Ale, Grain, Timber, Iron, Stone
+    MarketWare { good: 2,  hit: (16, 130, 148, 90),  icon: (20, 182) },  // Cattle (tethered cows on meadow)
+    MarketWare { good: 4,  hit: (112, 176, 148, 78), icon: (224, 218) }, // Ale (bound wooden barrels on skids)
+    MarketWare { good: 1,  hit: (4, 224, 152, 92),   icon: (120, 248) }, // Grain (wheat sheaves & burlap sacks)
+    MarketWare { good: 8,  hit: (136, 254, 174, 88), icon: (272, 304) }, // Timber (stacked felled brown logs)
+    MarketWare { good: 6,  hit: (12, 326, 184, 142), icon: (16, 432) },  // Iron (crate, ore heap & dark ingots)
+    MarketWare { good: 7,  hit: (198, 352, 134, 112), icon: (296, 426) }, // Stone (stacked hewn limestone blocks)
+    // Right side (Armorer's upright wooden weapon racks & armor stand): Pikes, Bows, Maces, Crossbows, Swords, Mail
+    MarketWare { good: 9,  hit: (442, 110, 108, 114), icon: (444, 182) }, // Pikes (upright oak pike rack)
+    MarketWare { good: 10, hit: (552, 112, 84, 130),  icon: (592, 114) }, // Bows (upright longbow & quiver rack)
+    MarketWare { good: 11, hit: (362, 214, 142, 98),  icon: (364, 216) }, // Maces (upright hanging war-mace rack)
+    MarketWare { good: 12, hit: (510, 236, 124, 132), icon: (594, 332) }, // Crossbows (upright crossbow rack)
+    MarketWare { good: 13, hit: (400, 304, 174, 130), icon: (536, 376) }, // Swords (upright longsword rack)
+    MarketWare { good: 14, hit: (338, 254, 68, 196),  icon: (346, 412) }, // Mail (chainmail & helm armor stand)
 ];
 
 /// Hover price plaque position for a good on the standalone painted market square.

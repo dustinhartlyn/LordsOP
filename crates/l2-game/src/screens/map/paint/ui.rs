@@ -282,3 +282,78 @@ pub(crate) fn draw_right_panel(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ct
     }
 }
 
+/// Brief, stationary, non-blocking floating notification for workshop toggles
+/// (mine, quarry, smithy, lumber camp, castle). Anchored above the clicked site
+/// and fades out cleanly on its own without following the mouse or eating clicks.
+pub(crate) fn draw_map_toast(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ctx) {
+    let Some(toast) = &screen.toast else { return };
+    if toast.ticks_left == 0 {
+        return;
+    }
+    let fade = if toast.ticks_left < 24 {
+        f32::from(toast.ticks_left) / 24.0
+    } else {
+        1.0
+    };
+    let pen = crate::shell::Pen {
+        assets: &ctx.assets.shell,
+        ink: &ctx.assets.ink,
+        chrome: ctx.assets.chrome.as_ref(),
+        shadow: Some(font::SHADOW),
+        caps: None,
+    };
+    let text_w = ctx
+        .assets
+        .shell
+        .body
+        .as_ref()
+        .map_or_else(|| text::width(&toast.text), |f| f.width(&toast.text));
+    let w = (text_w + 34).max(132).min(MAP_AREA.w - 16);
+    let h = 26;
+    // Slight gentle upward float during the final fade-out.
+    let drift_y = ((1.0 - fade) * 6.0).round() as i32;
+    let x = (toast.anchor.0 - w / 2).clamp(MAP_AREA.x + 8, MAP_AREA.x + MAP_AREA.w - w - 8);
+    let y = (toast.anchor.1 - 38 - drift_y).clamp(MAP_AREA.y + 8, MAP_AREA.y + MAP_AREA.h - h - 8);
+
+    if canvas.has_detail() {
+        let a_bg = (228.0 * fade).round() as u8;
+        let a_shd = (115.0 * fade).round() as u8;
+        let a_gold = (224.0 * fade).round() as u8;
+        let a_dark = (235.0 * fade).round() as u8;
+        let a_dot = (245.0 * fade).round() as u8;
+        // Soft ground shadow
+        crate::original::ui_chrome::rule(canvas, x + 2, y + 3, w, h, [12, 9, 6, a_shd]);
+        // Dark-oak plaque body
+        crate::original::ui_chrome::rule(canvas, x, y, w, h, [34, 25, 17, a_bg]);
+        // Subtle warm top highlight strip
+        crate::original::ui_chrome::rule(canvas, x + 2, y + 2, w - 4, 2, [68, 52, 34, (140.0 * fade).round() as u8]);
+        // Outer dark border & inner gilded gold bevel
+        crate::original::ui_chrome::rule(canvas, x, y, w, 1, [16, 11, 7, a_dark]);
+        crate::original::ui_chrome::rule(canvas, x, y + h - 1, w, 1, [16, 11, 7, a_dark]);
+        crate::original::ui_chrome::rule(canvas, x, y, 1, h, [16, 11, 7, a_dark]);
+        crate::original::ui_chrome::rule(canvas, x + w - 1, y, 1, h, [16, 11, 7, a_dark]);
+        crate::original::ui_chrome::rule(canvas, x + 1, y + 1, w - 2, 1, [206, 166, 92, a_gold]);
+        crate::original::ui_chrome::rule(canvas, x + 1, y + h - 2, w - 2, 1, [140, 108, 56, a_gold]);
+        crate::original::ui_chrome::rule(canvas, x + 1, y + 1, 1, h - 2, [190, 152, 82, a_gold]);
+        crate::original::ui_chrome::rule(canvas, x + w - 2, y + 1, 1, h - 2, [140, 108, 56, a_gold]);
+        // Crisp status gem (emerald = enabled, warm amber = paused)
+        let dot_rgb = if toast.enabled { [108, 212, 104] } else { [224, 148, 72] };
+        let dx = x + 10;
+        let dy = y + h / 2 - 3;
+        crate::original::ui_chrome::rule(canvas, dx - 1, dy - 1, 8, 8, [18, 12, 8, a_dark]);
+        crate::original::ui_chrome::rule(canvas, dx, dy, 6, 6, [dot_rgb[0], dot_rgb[1], dot_rgb[2], a_dot]);
+        crate::original::ui_chrome::rule(canvas, dx + 1, dy + 1, 2, 2, [252, 250, 232, (200.0 * fade).round() as u8]);
+        // Crisp high-res 3x TrueType text (only while readable during fade)
+        if fade > 0.25 {
+            let tx = x + 23;
+            let ty = y + 6;
+            pen.body(canvas, tx, ty, &toast.text, font::TEXT);
+        }
+    } else {
+        let r = Rect::new(x, y, w, h);
+        canvas.fill_rect(r.x, r.y, r.w, r.h, ctx.assets.ink.panel);
+        widget::frame(canvas, r, ctx.assets.ink.highlight);
+        text::draw_centred(canvas, r.centre_x(), r.y + 8, &toast.text, ctx.assets.ink.highlight);
+    }
+}
+
