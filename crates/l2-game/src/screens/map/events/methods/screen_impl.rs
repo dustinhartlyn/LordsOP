@@ -446,12 +446,15 @@ impl Screen for MapScreen {
         }
         if ctx.assets.has_native_art() {
             self.livestock_tick = self.livestock_tick.wrapping_add(1);
-            // Smoothly step wandering cattle inside their fenced pastures every tick
-            // and request a lightweight detail repaint whenever active cattle are visible.
+            // Smoothly step wandering cattle and living industry micro-animations every tick
+            // and request a lightweight detail repaint whenever active herds or sites are visible.
             self.herds.borrow_mut().step(&ctx.game.kingdom.campaign.map);
+            self.industry_anim.borrow_mut().step(&ctx.game.kingdom.campaign.map);
             if self.zoom.id != l2_view::campaign::FAR.id {
-                let active = crate::screens::map::livestock::visible(self, ctx).next().is_some();
-                self.scrolled |= active;
+                let read = Ctx { game: ctx.game, assets: ctx.assets };
+                let active_herd = crate::screens::map::livestock::visible(self, &read).next().is_some();
+                let active_site = self.industry_anim.borrow().has_visible_active(self, &read);
+                self.scrolled |= active_herd || active_site;
             }
         }
         // **And the industry wheels**
@@ -712,6 +715,13 @@ impl Screen for MapScreen {
         // over — merging the passes means the county loop
         // becoming one, which is a bigger change than the defect.
         draw_herds(self, canvas, ctx, clip);
+        if canvas.has_detail() && self.zoom.id != l2_view::campaign::FAR.id {
+            let mut anim = self.industry_anim.borrow_mut();
+            anim.sync(&ctx.game.kingdom.campaign.map);
+            crate::screens::map::industry_anim::draw_all(
+                &anim, canvas, ctx, self.view, &self.zoom, clip,
+            );
+        }
         // Map_DrawFrame 00400000.c:2830: the Sprite_TopIt pass (FUN_00405602) before the armies (FUN_00405487).
         draw_damage(self, canvas, ctx, clip);
         draw_flags(self, canvas, ctx, clip);

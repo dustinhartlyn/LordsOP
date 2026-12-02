@@ -1000,6 +1000,8 @@ static PROP_CAMP_TOWNS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-camp-towns.qoi")));
 static PROP_CAMP_LIVESTOCK: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-camp-livestock.qoi")));
+static PROP_CAMP_COWS: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-camp-cows.qoi")));
 
 #[allow(dead_code)]
 pub(crate) fn grass() -> &'static Texture { &TEX_GRASS }
@@ -1046,3 +1048,4 @@ pub(crate) fn prop_camp_forest() -> &'static RawImage { &PROP_CAMP_FOREST }
 pub(crate) fn prop_camp_mountains() -> &'static RawImage { &PROP_CAMP_MOUNTAINS }
 pub(crate) fn prop_camp_towns() -> &'static RawImage { &PROP_CAMP_TOWNS }
 pub(crate) fn prop_camp_livestock() -> &'static RawImage { &PROP_CAMP_LIVESTOCK }
+pub(crate) fn prop_camp_cows() -> &'static RawImage { &PROP_CAMP_COWS }

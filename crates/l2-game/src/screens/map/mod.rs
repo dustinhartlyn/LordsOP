@@ -260,6 +260,7 @@ pub struct MapScreen {
     herd_phase: u8,
     livestock_tick: u32,
     herds: std::cell::RefCell<livestock::HerdSim>,
+    industry_anim: std::cell::RefCell<industry_anim::IndustryAnimSim>,
     /// `Map_Click`'s army branch is three lines: a picked unit of type 1 that is
     /// the local player's either opens the siege screen (`+0x199` set, after
     /// `Siege_ValidateLink` has had a chance to clear it) or goes to
@@ -299,6 +300,7 @@ mod paint;
 mod panel;
 mod reselect;
 mod livestock;
+mod industry_anim;
 mod scape;
 mod terrain;
 mod units;

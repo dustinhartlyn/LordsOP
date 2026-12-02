@@ -376,9 +376,13 @@ fn site_grid(merchant: bool) -> Grid {
         for x in 0..80 {
             let (mx, my) = (x * 8 + 4, y * 8 + 4);
             let id = if merchant {
-                crate::screens::merchant::STALL.iter()
-                    .find(|r| (r.x != 0 || r.y != 0) && (r.x..r.x + 128).contains(&mx) && (r.y..r.y + 64).contains(&my))
-                    .map_or(0, |r| r.good as u8)
+                crate::original::ui_chrome::MARKET_WARES
+                    .iter()
+                    .find(|w| {
+                        let (hx, hy, hw, hh) = w.hit;
+                        (hx..hx + hw).contains(&mx) && (hy..hy + hh).contains(&my)
+                    })
+                    .map_or(0, |w| w.good)
             } else {
                 crate::screens::armoury::RACK_HOTSPOTS.iter()
                     .find(|&&(l, t, r, b, _)| (l..r).contains(&mx) && (t..b).contains(&my))

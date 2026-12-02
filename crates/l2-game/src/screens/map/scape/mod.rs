@@ -1411,9 +1411,9 @@ fn render_rect(
                     } else {
                         match comm {
                             Commodity::Stone => (PropAtlas::WorldProps, 0, 66.0),
-                            Commodity::Iron => (PropAtlas::WorldProps, 1, 52.0),
-                            Commodity::Wood => (PropAtlas::Towns, 7, 50.0),
-                            Commodity::Weapons => (PropAtlas::Towns, 6, 48.0),
+                            Commodity::Iron => (PropAtlas::WorldProps, 1, 56.0),
+                            Commodity::Wood => (PropAtlas::Towns, 7, 52.0),
+                            Commodity::Weapons => (PropAtlas::Towns, 6, 52.0),
                         }
                     };
                     let sz = (if far { 34.0 } else { sz_log }) * zoom_s * s;

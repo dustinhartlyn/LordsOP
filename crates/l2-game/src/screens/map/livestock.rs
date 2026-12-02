@@ -1,5 +1,5 @@
-//! 3D isometric wooden post-and-rail cattle fences and smoothly wandering
-//! individual cattle (`prop-camp-livestock.qoi` cells 0..4) inside active
+//! 3D isometric wooden post-and-rail cattle fences and realistically paced,
+//! leg-animated wandering cattle (`prop-camp-cows.qoi` cells 0..8) inside active
 //! campaign pastures.
 //!
 //! Follows the original crowding rules strictly:
@@ -8,11 +8,13 @@
 //! - `0x11` / `0x15` (`PASTURE_CROWDED`): 2 cows per pasture tile
 //! - `0x12` / `0x16` (`PASTURE_PACKED`): 3 cows per pasture tile
 //!
-//! Contiguous active cattle tiles in a county form a single fenced field:
-//! individual cows wander calmly and randomly across the entire enclosed field
-//! (alternating between smooth 1-physical-pixel walking and peaceful head-down
-//! grazing, with zero jitter), depth-sorted together with the surrounding 3D
-//! split-rail oak wooden fence.
+//! Realistic cattle behavior:
+//! - Cows spend most of their time calmly grazing in place (long pauses).
+//! - Most moves (~72%) are slow, short head-down grazing shuffles to fresh grass
+//!   nearby, stepping hooves in sync with actual distance traveled.
+//! - Occasionally (~28%) a cow lifts its head up and ambles slowly with an
+//!   alternating walking leg cycle to a different part of the fenced pen before
+//!   lowering its head to graze again.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -79,38 +81,47 @@ struct FenceSeg {
     ay: f32,
     bx: f32,
     by: f32,
-    /// Tile index owning this edge (for fog-of-war visibility check).
     tile_idx: usize,
 }
 
 #[derive(Clone)]
 struct PastureField {
-    /// Connected active cattle tiles `(tx, ty)` in this enclosed field.
     tiles: Vec<(u8, u8)>,
-    /// Target total cows across this field (sum of 1/2/3 per tile from crowding).
     target_cows: usize,
-    /// Outer perimeter segments forming the wooden post-and-rail fence.
     fence: Vec<FenceSeg>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CowMode {
+    /// Standing calmly with head down eating grass for a long realistic pause.
+    GrazingStill,
+    /// Slowly shuffling a short distance with head down to a nearby patch of grass.
+    GrazingShuffle,
+    /// Head raised up, walking slowly across to another part of the fenced pen.
+    WalkingHeadUp,
 }
 
 #[derive(Clone)]
 struct CowAgent {
     field_idx: usize,
-    /// Continuous world-tile coordinates inside the fenced pasture.
     wx: f32,
     wy: f32,
     target_x: f32,
     target_y: f32,
-    /// `0` = walking smoothly toward target; `> 0` = calmly standing and grazing.
+    mode: CowMode,
+    /// Remaining ticks in `GrazingStill` before picking the next gentle movement.
     pause_ticks: u16,
+    /// Cumulative distance walked (in tiles) driving the 2-phase leg stride animation
+    /// strictly in sync with actual ground movement (zero sliding!).
+    stride_dist: f32,
     /// `true` = facing screen-right (natural sprite orientation), `false` = flipped left.
     facing_right: bool,
-    /// `0` = brown-and-white spotted (walk 0 / graze 1), `1` = chestnut/tan (walk 2 / graze 3).
+    /// `0` = brown-and-white spotted, `1` = warm chestnut, `2` = golden-tan/fawn.
     breed: u8,
     /// Visual logical size (14..=16 logical px) for natural herd variety.
     sz_log: u8,
-    /// Calm stroll speed in tiles per tick.
-    speed: f32,
+    /// Base calm walking speed in tiles per tick.
+    walk_speed: f32,
     rng: u32,
 }
 
@@ -157,7 +168,6 @@ impl HerdSim {
         }
         self.signature = sig;
 
-        // Snapshot existing cows so surviving fields keep their smoothly wandering cows.
         let prev_cows = std::mem::take(&mut self.cows);
         self.tile_field.fill(u16::MAX);
         self.fields.clear();
@@ -196,9 +206,6 @@ impl HerdSim {
                     }
                 }
 
-                // Build outer perimeter wooden fence segments along exposed tile edges.
-                // Inset slightly (0.455 instead of 0.50) so posts rest cleanly on the
-                // trampled earth edge inside the pasture boundary.
                 const EDGE: f32 = 0.455;
                 let mut fence = Vec::new();
                 for &(tx_u, ty_u) in &tiles {
@@ -212,8 +219,6 @@ impl HerdSim {
                     };
                     let fx = tx as f32;
                     let fy = ty as f32;
-                    // Extend corners cleanly to 0.455 when adjacent edge is also fenced,
-                    // or to 0.500 when continuing straight into a neighbor tile of the same field.
                     let x_lo = if same(-1, 0) { fx - 0.50 } else { fx - EDGE };
                     let x_hi = if same(1, 0) { fx + 0.50 } else { fx + EDGE };
                     let y_lo = if same(0, -1) { fy - 0.50 } else { fy - EDGE };
@@ -236,7 +241,6 @@ impl HerdSim {
             }
         }
 
-        // Preserve still-valid cows inside their matching fields, then spawn/trim to match crowding.
         let mut counts = vec![0usize; self.fields.len()];
         for mut cow in prev_cows {
             let ix = cow.wx.round() as i32;
@@ -254,7 +258,6 @@ impl HerdSim {
             }
         }
 
-        // Spawn any additional cows needed to reach the exact 1/2/3 per-tile crowding count.
         for fidx in 0..self.fields.len() {
             let needed = self.fields[fidx].target_cows.saturating_sub(counts[fidx]);
             if needed == 0 {
@@ -270,28 +273,39 @@ impl HerdSim {
                     ^ (slot as u32).wrapping_mul(0xc2b2_ae35)
                     ^ 0x51a7_3c91;
                 let (wx, wy) = self.random_point_in_tile(fidx, tx, ty, &mut rng);
-                let (target_x, target_y) = self.pick_waypoint(fidx, wx, wy, &mut rng);
-                // Stagger initial grazing vs walking so herds immediately look natural and alive.
-                let pause_ticks = if xorshift32(&mut rng) % 3 == 0 {
-                    0
+                // Most cows start peacefully grazing; a few are mid-shuffle or taking a slow stroll.
+                let roll = xorshift32(&mut rng) % 10;
+                let (mode, target_x, target_y, pause_ticks) = if roll < 7 {
+                    (CowMode::GrazingStill, wx, wy, 90 + (xorshift32(&mut rng) % 340) as u16)
+                } else if roll < 9 {
+                    let (gx, gy) = self.pick_waypoint(fidx, wx, wy, 0.16, 0.48, &mut rng);
+                    (CowMode::GrazingShuffle, gx, gy, 0)
                 } else {
-                    25 + (xorshift32(&mut rng) % 120) as u16
+                    let (gx, gy) = self.pick_waypoint(fidx, wx, wy, 0.65, 2.4, &mut rng);
+                    (CowMode::WalkingHeadUp, gx, gy, 0)
                 };
-                let breed = (xorshift32(&mut rng) & 1) as u8;
-                let sz_log = 14 + (xorshift32(&mut rng) % 3) as u8; // 14..=16 logical px
-                let speed = 0.0048 + rand_f32(&mut rng) * 0.0032;
-                let facing_right = (target_x - wx) - (target_y - wy) >= 0.0;
+                let breed = (xorshift32(&mut rng) % 3) as u8;
+                let sz_log = 14 + (xorshift32(&mut rng) % 3) as u8;
+                // Slow, realistic heavy-cattle walking speed (~0.0022..0.0034 tiles/tick)
+                let walk_speed = 0.0022 + rand_f32(&mut rng) * 0.0012;
+                let facing_right = if (target_x - wx).abs() + (target_y - wy).abs() > 0.02 {
+                    (target_x - wx) - (target_y - wy) >= 0.0
+                } else {
+                    (xorshift32(&mut rng) & 1) == 0
+                };
                 self.cows.push(CowAgent {
                     field_idx: fidx,
                     wx,
                     wy,
                     target_x,
                     target_y,
+                    mode,
                     pause_ticks,
+                    stride_dist: rand_f32(&mut rng) * 0.2,
                     facing_right,
                     breed,
                     sz_log,
-                    speed,
+                    walk_speed,
                     rng,
                 });
             }
@@ -309,7 +323,6 @@ impl HerdSim {
         if self.tile_field[ti] != fid {
             return false;
         }
-        // Keep cows comfortably inside the wooden fence perimeter (never clipping rails!)
         const MARGIN: f32 = 0.24;
         let lx = wx - ix as f32;
         let ly = wy - iy as f32;
@@ -353,20 +366,41 @@ impl HerdSim {
         (wx, wy)
     }
 
-    fn pick_waypoint(&self, field_idx: usize, cur_x: f32, cur_y: f32, rng: &mut u32) -> (f32, f32) {
+    fn pick_waypoint(
+        &self,
+        field_idx: usize,
+        cur_x: f32,
+        cur_y: f32,
+        min_d: f32,
+        max_d: f32,
+        rng: &mut u32,
+    ) -> (f32, f32) {
         let tiles = &self.fields[field_idx].tiles;
         if tiles.is_empty() {
             return (cur_x, cur_y);
         }
-        // Try a few nearby random tiles inside the same fenced field whose straight walk stays inside.
-        for _ in 0..8 {
+        // For short grazing shuffles, sample a nearby angle directly around current spot first!
+        if max_d <= 0.60 {
+            for _ in 0..8 {
+                let ang = rand_f32(rng) * std::f32::consts::TAU;
+                let r = min_d + rand_f32(rng) * (max_d - min_d);
+                let gx = cur_x + ang.cos() * r;
+                let gy = cur_y + ang.sin() * r;
+                if self.point_inside_field(field_idx, gx, gy)
+                    && self.point_inside_field(field_idx, 0.5 * (cur_x + gx), 0.5 * (cur_y + gy))
+                {
+                    return (gx, gy);
+                }
+            }
+        }
+        for _ in 0..10 {
             let (tx, ty) = tiles[(xorshift32(rng) as usize) % tiles.len()];
             let (gx, gy) = self.random_point_in_tile(field_idx, tx, ty, rng);
             let dist = (gx - cur_x).hypot(gy - cur_y);
-            if !(0.22..=2.6).contains(&dist) {
+            if !(min_d..=max_d).contains(&dist) {
                 continue;
             }
-            let steps = (dist * 5.0).ceil().clamp(2.0, 14.0) as usize;
+            let steps = (dist * 5.0).ceil().clamp(2.0, 16.0) as usize;
             let clear = (1..=steps).all(|st| {
                 let t = st as f32 / steps as f32;
                 self.point_inside_field(field_idx, cur_x + (gx - cur_x) * t, cur_y + (gy - cur_y) * t)
@@ -375,32 +409,40 @@ impl HerdSim {
                 return (gx, gy);
             }
         }
-        // Fallback: stroll gently inside the cow's current tile.
         let ix = cur_x.round().clamp(0.0, (MAP_DIM - 1) as f32) as u8;
         let iy = cur_y.round().clamp(0.0, (MAP_DIM - 1) as f32) as u8;
         self.random_point_in_tile(field_idx, ix, iy, rng)
     }
 
-    /// Advance all wandering cows by one calm simulation tick.
+    /// Advance all cattle by one calm tick.
     pub(super) fn step(&mut self, map: &CampaignMap) {
         self.sync(map);
         let n = self.cows.len();
         for i in 0..n {
-            if self.cows[i].pause_ticks > 0 {
-                self.cows[i].pause_ticks -= 1;
-                if self.cows[i].pause_ticks == 0 {
-                    let fidx = self.cows[i].field_idx;
-                    let (wx, wy) = (self.cows[i].wx, self.cows[i].wy);
-                    let mut rng = self.cows[i].rng;
-                    let (tx, ty) = self.pick_waypoint(fidx, wx, wy, &mut rng);
-                    let cow = &mut self.cows[i];
-                    cow.rng = rng;
-                    cow.target_x = tx;
-                    cow.target_y = ty;
-                    let screen_dx = (tx - wx) - (ty - wy);
-                    if screen_dx.abs() > 0.04 {
-                        cow.facing_right = screen_dx > 0.0;
-                    }
+            if self.cows[i].mode == CowMode::GrazingStill {
+                if self.cows[i].pause_ticks > 0 {
+                    self.cows[i].pause_ticks -= 1;
+                    continue;
+                }
+                let fidx = self.cows[i].field_idx;
+                let (wx, wy) = (self.cows[i].wx, self.cows[i].wy);
+                let mut rng = self.cows[i].rng;
+                // 72% chance: short slow grazing shuffle with head down.
+                // 28% chance: lift head up and walk calmly to a different part of the pen!
+                let head_up = (xorshift32(&mut rng) % 100) < 28;
+                let (tx, ty) = if head_up {
+                    self.pick_waypoint(fidx, wx, wy, 0.70, 2.75, &mut rng)
+                } else {
+                    self.pick_waypoint(fidx, wx, wy, 0.16, 0.50, &mut rng)
+                };
+                let cow = &mut self.cows[i];
+                cow.rng = rng;
+                cow.target_x = tx;
+                cow.target_y = ty;
+                cow.mode = if head_up { CowMode::WalkingHeadUp } else { CowMode::GrazingShuffle };
+                let screen_dx = (tx - wx) - (ty - wy);
+                if screen_dx.abs() > 0.03 {
+                    cow.facing_right = screen_dx > 0.0;
                 }
                 continue;
             }
@@ -408,22 +450,29 @@ impl HerdSim {
             let fidx = self.cows[i].field_idx;
             let (wx, wy) = (self.cows[i].wx, self.cows[i].wy);
             let (tx, ty) = (self.cows[i].target_x, self.cows[i].target_y);
-            let speed = self.cows[i].speed;
+            let is_shuffle = self.cows[i].mode == CowMode::GrazingShuffle;
+            let speed = if is_shuffle {
+                self.cows[i].walk_speed * 0.56 // extra slow gentle shuffle while nibbling grass
+            } else {
+                self.cows[i].walk_speed
+            };
             let dx = tx - wx;
             let dy = ty - wy;
             let dist = dx.hypot(dy);
-            if dist <= speed * 1.4 {
+            if dist <= speed * 1.5 {
                 let cow = &mut self.cows[i];
                 cow.wx = tx;
                 cow.wy = ty;
-                cow.pause_ticks = 60 + (xorshift32(&mut cow.rng) % 140) as u16;
+                cow.mode = CowMode::GrazingStill;
+                // Long realistic peaceful grazing pause (~6..16 seconds!)
+                cow.pause_ticks = 210 + (xorshift32(&mut cow.rng) % 340) as u16;
                 continue;
             }
 
             let mut vx = (dx / dist) * speed;
             let mut vy = (dy / dist) * speed;
 
-            // Gentle soft separation from close herd-mates so cows spread naturally across the pasture
+            // Soft separation from close herd-mates
             for j in 0..n {
                 if i == j || self.cows[j].field_idx != fidx {
                     continue;
@@ -432,7 +481,7 @@ impl HerdSim {
                 let ry = wy - self.cows[j].wy;
                 let d2 = rx * rx + ry * ry;
                 if d2 > 1e-5 && d2 < 0.085 {
-                    let inv = 0.0012 / d2.sqrt();
+                    let inv = 0.0007 / d2.sqrt();
                     vx += rx * inv;
                     vy += ry * inv;
                 }
@@ -441,38 +490,45 @@ impl HerdSim {
             let nx = wx + vx;
             let ny = wy + vy;
             if self.point_inside_field(fidx, nx, ny) {
+                let step_len = (nx - wx).hypot(ny - wy);
                 let cow = &mut self.cows[i];
                 cow.wx = nx;
                 cow.wy = ny;
+                cow.stride_dist += step_len;
                 let screen_dx = vx - vy;
-                if screen_dx.abs() > 0.0012 {
+                if screen_dx.abs() > 0.0006 {
                     cow.facing_right = screen_dx > 0.0;
                 }
             } else {
-                // Reached fence edge — pause calmly to graze and choose a new interior waypoint next
                 let cow = &mut self.cows[i];
-                cow.pause_ticks = 45 + (xorshift32(&mut cow.rng) % 95) as u16;
+                cow.mode = CowMode::GrazingStill;
+                cow.pause_ticks = 180 + (xorshift32(&mut cow.rng) % 280) as u16;
             }
         }
     }
 }
 
-type CowSpriteKey = (usize, u8, bool, bool);
+type CowSpriteKey = (usize, u8, u8, bool, bool);
 
 thread_local! {
     static COW_CACHE: RefCell<Vec<(CowSpriteKey, Pixmap)>> = const { RefCell::new(Vec::new()) };
 }
 
-fn render_cow(cell: usize, sz_log: f32, flip: bool, winter: bool) -> Pixmap {
+fn render_cow(cell: usize, breed: u8, sz_log: f32, flip: bool, winter: bool) -> Pixmap {
     let pw = (SPRITE_W * SCALE) as u32;
     let ph = (SPRITE_H * SCALE) as u32;
     let mut pix = Pixmap::new(pw, ph).unwrap();
     let s = SCALE as f32;
-    let img = art_pack::prop_camp_livestock();
+    let img = art_pack::prop_camp_cows();
     let px = ANCHOR_X_PX as f32;
     let py = FOOT_OFFSET_Y_PX as f32;
     let sz = sz_log * s;
     let shadow_rgb = if winter { [54, 76, 110] } else { [24, 30, 16] };
+    let tint = match breed {
+        0 => [1.0, 1.0, 0.97],    // Brown-and-white spotted dairy cow
+        1 => [0.95, 0.89, 0.84],  // Rich chestnut-brown cow
+        _ => [1.14, 1.08, 0.88],  // Golden-tan / fawn cow
+    };
     art_pack::stamp_atlas_shadow(
         &mut pix,
         img,
@@ -502,7 +558,7 @@ fn render_cow(cell: usize, sz_log: f32, flip: bool, winter: bool) -> Pixmap {
         py,
         sz,
         sz,
-        [1.0, 1.0, 0.96],
+        tint,
         0.0,
         flip,
     );
@@ -535,12 +591,13 @@ enum DrawItem {
         px: i32,
         py: i32,
         cell: usize,
+        breed: u8,
         sz_log: u8,
         flip: bool,
     },
 }
 
-/// Draw all visible 3D wooden cattle fences and smoothly wandering individual cows,
+/// Draw all visible 3D wooden cattle fences and leg-animated wandering cows,
 /// unified back-to-front by screen Y so front rails naturally occlude cows behind them.
 pub(super) fn draw_all(
     sim: &HerdSim,
@@ -562,7 +619,6 @@ pub(super) fn draw_all(
 
     let mut items: Vec<DrawItem> = Vec::with_capacity(128);
 
-    // 1. Collect visible wooden fence perimeter segments
     for field in &sim.fields {
         for seg in &field.fence {
             if ctx.game.hides_tile(seg.tile_idx) {
@@ -583,7 +639,6 @@ pub(super) fn draw_all(
         }
     }
 
-    // 2. Collect visible individual wandering cows
     for cow in &sim.cows {
         let ix = cow.wx.round() as i32;
         let iy = cow.wy.round() as i32;
@@ -596,18 +651,20 @@ pub(super) fn draw_all(
         if px < cx0 || px > cx1 || py < cy0 || py > cy1 {
             continue;
         }
-        let grazing = cow.pause_ticks > 0;
-        let cell = match (cow.breed, grazing) {
-            (0, false) => 0, // Brown-and-white dairy cow walking
-            (0, true) => 1,  // Brown-and-white dairy cow grazing
-            (_, false) => 2, // Chestnut cow walking
-            (_, true) => 3,  // Golden-tan cow grazing
+        let base = if cow.breed == 0 { 0usize } else { 4usize };
+        // Distance-driven stride phase: alternates hooves strictly as the cow covers ground!
+        let phase_bit = ((cow.stride_dist * 10.5) as usize) & 1;
+        let (cell, bob_y) = match cow.mode {
+            CowMode::WalkingHeadUp => (base + phase_bit, if phase_bit == 1 { -1 } else { 0 }),
+            CowMode::GrazingShuffle => (base + 2 + phase_bit, 0),
+            CowMode::GrazingStill => (base + 3, 0),
         };
         items.push(DrawItem::Cow {
             sort_y: py,
             px: px.round() as i32,
-            py: py.round() as i32,
+            py: py.round() as i32 + bob_y,
             cell,
+            breed: cow.breed,
             sz_log: cow.sz_log,
             flip: !cow.facing_right,
         });
@@ -642,12 +699,12 @@ pub(super) fn draw_all(
                 DrawItem::Fence { ax, ay, bx, by, .. } => {
                     draw_wooden_fence_seg(canvas, ax, ay, bx, by, winter, phys_clip);
                 }
-                DrawItem::Cow { px, py, cell, sz_log, flip, .. } => {
-                    let key: CowSpriteKey = (cell, sz_log, flip, winter);
+                DrawItem::Cow { px, py, cell, breed, sz_log, flip, .. } => {
+                    let key: CowSpriteKey = (cell, breed, sz_log, flip, winter);
                     let idx = if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
                         pos
                     } else {
-                        cache.push((key, render_cow(cell, f32::from(sz_log), flip, winter)));
+                        cache.push((key, render_cow(cell, breed, f32::from(sz_log), flip, winter)));
                         cache.len() - 1
                     };
                     canvas.blit_detail_phys(
@@ -663,9 +720,6 @@ pub(super) fn draw_all(
     });
 }
 
-/// Paint a crisp 3D isometric split-rail oak wooden fence segment (cast ground
-/// shadow + twin horizontal wooden rails + 3 weathered oak vertical posts +
-/// winter frost caps) directly at 3x native detail resolution.
 fn draw_wooden_fence_seg(
     canvas: &mut Canvas,
     ax: f32,
@@ -693,7 +747,6 @@ fn draw_wooden_fence_seg(
     let len = (bx - ax).hypot(by - ay);
     let steps = len.ceil().max(1.0) as i32;
 
-    // 1. Subtle ground-plane cast shadow extending slightly East-North-East from rails & posts
     for st in 0..=steps {
         let t = st as f32 / steps as f32;
         let gx = (ax + (bx - ax) * t).round() as i32;
@@ -704,7 +757,6 @@ fn draw_wooden_fence_seg(
         put(canvas, gx + 6, gy - 2, shadow_rgb, 36);
     }
 
-    // 2. Twin horizontal split-oak rails (lower rail at y-5, upper rail at y-10 physical px)
     for rail_h in [5i32, 10i32] {
         for st in 0..=steps {
             let t = st as f32 / steps as f32;
@@ -716,22 +768,18 @@ fn draw_wooden_fence_seg(
         }
     }
 
-    // 3. Weathered vertical oak posts at segment ends and midpoint (t = 0.0, 0.5, 1.0)
     for &t in &[0.0_f32, 0.5, 1.0] {
         let px = (ax + (bx - ax) * t).round() as i32;
         let py = (ay + (by - ay) * t).round() as i32;
-        // Post cast shadow on ground
         for sh in 1..=7 {
             let sy = py - (sh * 2) / 5;
             let a = (76 - sh * 7).max(18) as u8;
             put(canvas, px + sh + 1, sy, shadow_rgb, a);
             put(canvas, px + sh + 1, sy + 1, shadow_rgb, a / 2);
         }
-        // Contact AO right at post base
         put(canvas, px - 1, py + 1, shadow_rgb, 90);
         put(canvas, px, py + 1, shadow_rgb, 110);
         put(canvas, px + 1, py + 1, shadow_rgb, 90);
-        // Upright post body (14 physical px tall = ~4.7 logical px)
         for dy in 0..14 {
             let y = py - dy;
             put(canvas, px - 2, y, post_shd, 200);
@@ -739,7 +787,6 @@ fn draw_wooden_fence_seg(
             put(canvas, px, y, post_mid, 255);
             put(canvas, px + 1, y, post_shd, 245);
         }
-        // Sunlit / snow-dusted bevel cap on top of post
         put(canvas, px - 1, py - 14, post_cap, 255);
         put(canvas, px, py - 14, post_cap, 240);
         put(canvas, px + 1, py - 14, post_mid, 210);

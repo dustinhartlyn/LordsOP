@@ -538,8 +538,73 @@ pub(crate) fn icon_badge(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32, id
         return;
     }
     let icons = art_pack::ui_icons();
-    let slot = idx % 13;
+    let count = (icons.width / 84).max(1);
+    let slot = idx % count;
     art_pack::blit_region_to_canvas(canvas, icons, slot * 84, 0, 84, 84, x, y, w, h, true);
+}
+
+/// Exact `ui-icons.qoi` slot for every tradable `Good` id (`1..=14`):
+/// 1=Grain(0), 2=Cattle(1), 3=Sheep(1), 4=Ale(13), 5=Wool(11), 6=Iron(4),
+/// 7=Stone(3), 8=Timber(2), 9=Pikes(14), 10=Bows(15), 11=Maces(16),
+/// 12=Crossbows(17), 13=Swords(18), 14=Mail(19).
+pub(crate) fn trade_good_icon(good_id: usize) -> usize {
+    match good_id {
+        1 => 0,   // Grain (wheat sheaf)
+        2 | 3 => 1, // Cattle / Sheep
+        4 => 13,  // Ale (foaming tankard & oak barrel)
+        5 => 11,  // Wool / Food
+        6 => 4,   // Iron (dark ore & ingots)
+        7 => 3,   // Stone (carved limestone blocks)
+        8 => 2,   // Timber (stacked logs)
+        9 => 14,  // Pikes (crossed steel pikes)
+        10 => 15, // Bows (yew longbow & quiver)
+        11 => 16, // Maces (crossed flanged steel war maces)
+        12 => 17, // Crossbows (wooden-stock crossbow & bolts)
+        13 => 18, // Swords (knightly longsword)
+        14 => 19, // Mail (chainmail hauberk & knight's helm)
+        _ => 6,
+    }
+}
+
+/// One clickable tradable ware painted directly into `room-merchant.qoi`,
+/// pairing its exact ground-level stall hitbox with its adjacent `36x36` gilded icon badge.
+#[derive(Clone, Copy)]
+pub(crate) struct MarketWare {
+    pub good: u8,
+    pub hit: (i32, i32, i32, i32), // (x, y, w, h) in 640x480 logical pixels
+    pub icon: (i32, i32),          // (x, y) of 36x36 gilded badge beside the painted ware
+}
+
+pub(crate) const MARKET_ICON_SZ: i32 = 36;
+
+/// All 12 active market stalls aligned to the exact painted wares in `room-merchant.qoi`
+/// (zero overlaps, leaving the upper Tudor architecture & center cobblestone plaza open,
+/// and keeping the bottom-right OK button at `(612, 452)` completely clear).
+pub(crate) const MARKET_WARES: [MarketWare; 12] = [
+    // Left side: Livestock, Ale, Grain, Timber, Iron, Stone
+    MarketWare { good: 2,  hit: (22, 224, 168, 84),  icon: (24, 244) },  // Cattle (cow pen)
+    MarketWare { good: 4,  hit: (172, 196, 134, 82), icon: (268, 222) }, // Ale (striped tavern stall)
+    MarketWare { good: 1,  hit: (4, 296, 148, 86),   icon: (112, 326) }, // Grain (sacks & wheat sheaves)
+    MarketWare { good: 8,  hit: (152, 296, 160, 86), icon: (276, 304) }, // Timber (log cart & planks)
+    MarketWare { good: 6,  hit: (6, 386, 142, 90),   icon: (12, 384) },  // Iron (ingots & ore crates)
+    MarketWare { good: 7,  hit: (150, 386, 134, 90), icon: (248, 412) }, // Stone (carved limestone blocks)
+    // Right side: Pikes, Bows, Maces, Crossbows, Swords, Mail
+    MarketWare { good: 9,  hit: (356, 204, 114, 74), icon: (358, 222) }, // Pikes (upright pike rack)
+    MarketWare { good: 10, hit: (474, 212, 110, 74), icon: (532, 228) }, // Bows (fletcher's stall)
+    MarketWare { good: 11, hit: (402, 286, 108, 76), icon: (404, 302) }, // Maces (table of war maces)
+    MarketWare { good: 12, hit: (514, 288, 112, 76), icon: (588, 304) }, // Crossbows (striped stall)
+    MarketWare { good: 13, hit: (382, 368, 128, 96), icon: (384, 404) }, // Swords (table of longswords)
+    MarketWare { good: 14, hit: (514, 368, 102, 94), icon: (576, 382) }, // Mail (chainmail & helm stand)
+];
+
+/// Hover price plaque position for a good on the standalone painted market square.
+pub(crate) fn market_plaque_xy(good_id: usize, plaque_w: i32, plaque_h: i32) -> Option<(i32, i32)> {
+    let w = MARKET_WARES.iter().find(|w| usize::from(w.good) == good_id)?;
+    let (ix, iy) = w.icon;
+    // Place hover price plaque cleanly above the icon badge (or below if near top) and clamp inside 640x480
+    let px = (ix + MARKET_ICON_SZ / 2 - plaque_w / 2).clamp(8, 632 - plaque_w);
+    let py = if iy >= plaque_h + 16 { iy - plaque_h - 6 } else { iy + MARKET_ICON_SZ + 6 };
+    Some((px, py.clamp(8, 444 - plaque_h)))
 }
 
 /// Crisp 3x beveled medieval inset well or raised button recess (does not touch indexed pixels).
@@ -1354,25 +1419,15 @@ pub(crate) fn room_backdrop(canvas: &mut Canvas, name: &str) -> bool {
             true
         }
         "merchant.pl8" => {
-            use crate::screens::merchant::STALL;
             let m = art_pack::room_merchant();
             art_pack::blit_region_to_canvas(canvas, m, 0, 0, m.width, m.height, 0, 0, 640, 480, true);
-            rule(canvas, 0, 0, 640, 480, [18, 12, 8, 62]);
-            // Compact non-overlapping gilded commodity badges over the painted market stalls
-            for row in STALL.iter().filter(|row| row.x != 0 || row.y != 0) {
-                let icon_idx = match row.good {
-                    1 => 0,      // Grain
-                    2 | 3 => 1,  // Cattle / Sheep
-                    4 => 11,     // Ale / Food
-                    5 => 11,     // Cheese / Wool
-                    6 => 2,      // Wood
-                    7 => 3,      // Stone
-                    8 => 4,      // Iron
-                    9..=14 => 10, // Weapons / Armour
-                    _ => 6,
-                };
-                shadow(canvas, row.x + 36, row.y + 8, 48, 48);
-                icon_badge(canvas, row.x + 36, row.y + 8, 48, 48, icon_idx);
+            // Very light warm atmospheric wash so the painted wares remain vibrant
+            rule(canvas, 0, 0, 640, 480, [18, 12, 8, 18]);
+            // Place each ware's crisp gilded commodity icon directly beside its painted item in the square
+            for ware in &MARKET_WARES {
+                let (ix, iy) = ware.icon;
+                shadow(canvas, ix, iy, MARKET_ICON_SZ, MARKET_ICON_SZ);
+                icon_badge(canvas, ix, iy, MARKET_ICON_SZ, MARKET_ICON_SZ, trade_good_icon(usize::from(ware.good)));
             }
             true
         }
