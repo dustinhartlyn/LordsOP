@@ -226,7 +226,7 @@ impl Screen for MessageScreen {
         }
         if !message::show(ctx.game) {
             if ctx.game.campaign.outcome.is_over() {
-                return Transition::Replace(ScreenId::Conquest);
+                return Transition::Goto(ScreenId::Conquest);
             }
             return Transition::Pop;
         }
@@ -275,7 +275,7 @@ impl Screen for MessageScreen {
 
 fn leave(ctx: &mut Ctx) -> Transition {
     match message::dismiss(ctx.game) {
-        message::Dismissal::GameOver(_) => Transition::Replace(ScreenId::Conquest),
+        message::Dismissal::GameOver(_) => Transition::Goto(ScreenId::Conquest),
         _ => Transition::Pop,
     }
 }

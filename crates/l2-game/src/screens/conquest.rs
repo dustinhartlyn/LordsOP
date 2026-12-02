@@ -142,10 +142,17 @@ impl ConquestScreen {
     /// Screen_FrameInput 0x0042FF10, 00420000.c:7525-7532: `g_campaignMap < 8` starts
     /// the next row (Setup_StartGame 0x004329EC), else `g_screenId = 0`. [V]
     fn next_game(&mut self, ctx: &mut Ctx) -> Transition {
-        let campaign = ctx.game.campaign.clone();
+        if ctx.game.game_type == crate::victory::GameType::Custom {
+            return Transition::Replace(ScreenId::Setup(SetupPage::Title));
+        }
+        let mut campaign = ctx.game.campaign.clone();
         if campaign.is_complete() {
             return Transition::Replace(ScreenId::Setup(SetupPage::Title));
         }
+        // Clear the finished map's outcome & ranking before launching the next or replayed map
+        // so the fresh game never inherits Outcome::Lost / Outcome::Won into Turn 1.
+        campaign.outcome = l2_kingdom::victory::Outcome::InPlay;
+        campaign.ranking = l2_kingdom::victory::Ranking::default();
         // [D] Setup_StartGame 0x004329EC runs on the setup globals the last game left set; ours
         // builds a fresh SetupScreen, so the shield (g_realms[local].shieldIndex) and prefs are re-read.
         let local = ctx.game.player as usize;

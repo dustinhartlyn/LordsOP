@@ -200,3 +200,79 @@ fn the_second_campaign_starts_at_australia() {
     assert_eq!(g.campaign.map, 2, "DAT_0053F258 = 2, from FUN_00433461");
     assert_eq!(g.campaign.current().map(|m| m.scenario), Some(52));
 }
+
+#[test]
+fn replaying_after_a_campaign_loss_or_win_resets_outcome_to_in_play() {
+    let platform = l2_mods::Platform::builder().build().unwrap();
+    let assets = l2_game::game::Assets::load_original(&platform.vfs).unwrap();
+    let tables = l2_kingdom::tables::Tables::default();
+
+    for prior in [Outcome::Lost, Outcome::Won] {
+        let settings = l2_game::victory::Campaign::new(Track::First)
+            .current()
+            .unwrap()
+            .settings(Default::default());
+        let mut g = l2_game::scenario::new_game(&assets, 0, &settings, 1, 1, 0x51EED, tables).unwrap();
+        g.game_type = l2_game::victory::GameType::Campaign;
+        g.campaign = l2_game::victory::Campaign::new(Track::First);
+        g.campaign.outcome = prior;
+        g.campaign.enter_conquest_screen();
+
+        let mut screen = ConquestScreen::new();
+        let mut ctx = Ctx { game: &mut g, assets: &assets };
+        let tr = screen.handle(l2_game::input::Event::Release { x: 100, y: 100 }, &mut ctx);
+        assert_eq!(tr, l2_game::screen::Transition::Replace(ScreenId::Campaign));
+        assert_eq!(
+            ctx.game.campaign.outcome,
+            Outcome::InPlay,
+            "fresh map after {prior:?} must reset outcome to InPlay"
+        );
+        let out = turn::end_turn(ctx.game).expect("turn 1 runs cleanly");
+        assert_eq!(
+            out.outcome,
+            Outcome::InPlay,
+            "turn 1 after {prior:?} must not trigger instant defeat or instant win"
+        );
+    }
+}
+
+#[test]
+fn losing_a_custom_game_leaves_no_zombie_campaign_screen_under_title() {
+    let platform = l2_mods::Platform::builder().build().unwrap();
+    let assets = l2_game::game::Assets::load_original(&platform.vfs).unwrap();
+    let tables = l2_kingdom::tables::Tables::default();
+    let settings = l2_game::setup::SetupOptions::new().commit(1, Default::default());
+    let mut g = l2_game::scenario::new_game(&assets, 0, &settings, 1, 1, 0x51EED, tables).unwrap();
+    g.game_type = l2_game::victory::GameType::Custom;
+    settings.apply_to(&mut g);
+    let _ = g.kingdom.start_new_game();
+    g.rank_realms();
+    assert!(g.campaign.ranking.opponents_remaining > 0);
+
+    let mut m = l2_game::screen::Machine::new(ScreenId::Setup(l2_game::screens::setup::SetupPage::Title));
+    m.push(ScreenId::Campaign);
+    // Enqueue a defeat notice and let the message/movie screen show & dismiss it.
+    let defeat = l2_kingdom::victory::Ending {
+        group: l2_kingdom::victory::MSG_DEFEAT,
+        from: g.player,
+        to: g.player,
+        category: l2_kingdom::victory::CATEGORY_ENDING,
+        variant: 0,
+    };
+    let player = g.player;
+    g.messages.enqueue(l2_game::message::Record::from(defeat), player);
+
+    let mut ctx = Ctx { game: &mut g, assets: &assets };
+    m.update(&mut ctx);
+    m.update(&mut ctx);
+    // Dismiss the defeat letter or ending movie via release
+    m.handle(l2_game::input::Event::Release { x: 100, y: 100 }, &mut ctx);
+    // Let ConquestScreen bounce custom games cleanly back to Title
+    m.update(&mut ctx);
+    m.update(&mut ctx);
+    assert_eq!(
+        m.ids(),
+        vec![ScreenId::Setup(l2_game::screens::setup::SetupPage::Title)],
+        "custom-game defeat must clear the old Campaign screen from the stack"
+    );
+}

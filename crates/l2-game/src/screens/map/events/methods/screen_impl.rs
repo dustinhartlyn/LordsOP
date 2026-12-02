@@ -743,7 +743,7 @@ fn map_click_dismiss(ctx: &mut Ctx) -> Option<Transition> {
         return None;
     }
     Some(match crate::message::dismiss_unless_question(ctx.game) {
-        Some(crate::message::Dismissal::GameOver(_)) => Transition::Replace(ScreenId::Conquest),
+        Some(crate::message::Dismissal::GameOver(_)) => Transition::Goto(ScreenId::Conquest),
         _ => Transition::Stay,
     })
 }

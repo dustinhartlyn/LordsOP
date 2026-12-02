@@ -223,7 +223,7 @@ impl Film {
         match self {
             Film::Intro => Transition::Replace(ScreenId::Movie(Film::ImpTitle)),
             Film::ImpTitle => Transition::Replace(ScreenId::Movie(Film::Credits)),
-            Film::Ending { game_over: true, .. } => Transition::Replace(ScreenId::Conquest),
+            Film::Ending { game_over: true, .. } => Transition::Goto(ScreenId::Conquest),
             Film::Castle(_) => Transition::Goto(ScreenId::Campaign),
             _ => Transition::Pop,
         }
@@ -236,7 +236,7 @@ impl Film {
     /// (`FUN_004B3571`'s `DAT_005C9274 = 1`).
     pub fn on_failure(&self) -> Transition {
         match self {
-            Film::Ending { game_over: true, .. } => Transition::Replace(ScreenId::Conquest),
+            Film::Ending { game_over: true, .. } => Transition::Goto(ScreenId::Conquest),
             Film::Castle(_) => Transition::Goto(ScreenId::Campaign),
             _ => Transition::Pop,
         }

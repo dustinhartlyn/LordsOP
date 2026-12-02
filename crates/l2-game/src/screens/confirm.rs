@@ -165,7 +165,7 @@ impl ConfirmScreen {
             // is torn down and the front end comes back. `FUN_004B11CE` is not
             // named, so which page it lands on is not established; ours is the
             // title page, the front end's own first.
-            Ask::NewGame => Transition::Replace(ScreenId::Setup(SetupPage::Title)),
+            Ask::NewGame => Transition::Goto(ScreenId::Setup(SetupPage::Title)),
             _ => Transition::Pop,
         }
     }

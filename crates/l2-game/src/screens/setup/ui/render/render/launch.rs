@@ -163,12 +163,17 @@ impl SetupScreen {
         } else {
             crate::victory::GameType::Custom
         };
-        if let Some(c) = campaign {
+        if let Some(mut c) = campaign {
+            // `Game_NewGame` always clears the previous map's outcome & ranking while keeping
+            // campaign track and map index intact.
+            c.outcome = l2_kingdom::victory::Outcome::InPlay;
+            c.ranking = l2_kingdom::victory::Ranking::default();
             ctx.game.campaign = c;
         }
         settings.apply_to(ctx.game);
         self.name_the_lords(ctx);
         ctx.game.last_report = Some(ctx.game.kingdom.start_new_game());
+        ctx.game.rank_realms();
         // **`Game_NewGame`'s own `Save_RotateAndWrite()` (`0x00497E2B`)**, the
         // second of that function's only two call sites — the other is the turn
         // boundary. It is why a played install's `lastturn.sav` reads turn 1,

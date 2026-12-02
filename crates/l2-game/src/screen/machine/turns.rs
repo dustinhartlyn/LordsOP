@@ -130,7 +130,7 @@ impl Machine {
         if !ctx.game.net.lockstep || !mine || self.stack.iter().any(|s| s.id() == ScreenId::Battlefield) {
             return false;
         }
-        let Some(depth) = self.stack.iter().position(|s| s.id() == ScreenId::Campaign) else {
+        let Some(depth) = self.stack.iter().rposition(|s| s.id() == ScreenId::Campaign) else {
             return false;
         };
         self.apply_at(depth, Transition::Push(ScreenId::Battlefield));
@@ -162,7 +162,7 @@ impl Machine {
             }
             return false;
         }
-        let Some(depth) = self.stack.iter().position(|s| s.id() == ScreenId::Campaign) else {
+        let Some(depth) = self.stack.iter().rposition(|s| s.id() == ScreenId::Campaign) else {
             return false;
         };
         let t = self.stack[depth].wind_turn(ctx);

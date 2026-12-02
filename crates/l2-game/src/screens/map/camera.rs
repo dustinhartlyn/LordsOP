@@ -88,7 +88,9 @@ impl MapScreen {
     pub(crate) fn end_turn(&mut self, ctx: &mut Ctx) -> Transition {
         // Turn_End 0x0043AC23: `if (g_messageGroup != 0) Msg_Dismiss();` ahead of its 999 test [V].
         if ctx.game.messages.is_open() {
-            crate::message::dismiss(ctx.game);
+            if matches!(crate::message::dismiss(ctx.game), crate::message::Dismissal::GameOver(_)) {
+                return Transition::Goto(ScreenId::Conquest);
+            }
         }
         if turn::turn_opening(ctx.game) && !ctx.game.net.lockstep {
             ctx.game.turn_clock.defer_end_turn();
@@ -201,7 +203,7 @@ impl MapScreen {
         }
         self.status = f.status;
         if f.over {
-            return Transition::Replace(ScreenId::Conquest);
+            return Transition::Goto(ScreenId::Conquest);
         }
         Transition::Stay
     }

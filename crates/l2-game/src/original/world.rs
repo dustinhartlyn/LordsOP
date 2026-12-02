@@ -90,37 +90,180 @@ fn river_x(y: i32, offset: i32) -> i32 {
     28 + offset + (phase.min(38 - phase) * 2 / 5)
 }
 
-fn road(plotted: &mut [bool; PLANE_LEN], (mut x, mut y): Point, (tx, ty): Point) {
-    let dx = (tx - x).abs();
-    let dy = (ty - y).abs();
-    let (sx, sy) = ((tx - x).signum(), (ty - y).signum());
-    let (mut a, mut b) = (0, 0);
-    plotted[idx(x, y)] = true;
-    while (x, y) != (tx, ty) {
-        if b == dy || (a < dx && (2 * a + 1) * dy < (2 * b + 1) * dx) {
-            x += sx;
-            a += 1;
-        } else {
-            y += sy;
-            b += 1;
-        }
-        plotted[idx(x, y)] = true;
+fn route_road(
+    roads: &mut [bool; PLANE_LEN],
+    blocked: &[bool; PLANE_LEN],
+    real_land: &[bool; PLANE_LEN],
+    wet: &[bool; PLANE_LEN],
+    rough: &[bool; PLANE_LEN],
+    near_farm: &[bool; PLANE_LEN],
+    start: Point,
+    goal: Point,
+) {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+
+    let s = idx(start.0, start.1);
+    let g = idx(goal.0, goal.1);
+    if s == g {
+        roads[s] = true;
+        return;
     }
+
+    let mut dist = [u32::MAX; PLANE_LEN];
+    let mut prev = [u16::MAX; PLANE_LEN];
+    let mut heap: BinaryHeap<Reverse<(u32, usize)>> = BinaryHeap::new();
+    dist[s] = 0;
+    heap.push(Reverse((0, s)));
+
+    while let Some(Reverse((d, cur))) = heap.pop() {
+        if d > dist[cur] {
+            continue;
+        }
+        if cur == g {
+            break;
+        }
+        let cx = cur as i32 % N;
+        let cy = cur as i32 / N;
+        for (dx, dy) in DIRS {
+            let nx = cx + dx;
+            let ny = cy + dy;
+            if !(1..N - 1).contains(&nx) || !(1..N - 1).contains(&ny) {
+                continue;
+            }
+            let ni = idx(nx, ny);
+            if ni != g && (blocked[ni] || !real_land[ni]) {
+                continue;
+            }
+            let step = if roads[ni] {
+                1
+            } else if wet[ni] {
+                16
+            } else if rough[ni] {
+                24
+            } else if near_farm[ni] {
+                9
+            } else {
+                5
+            };
+            let nd = d + step;
+            if nd < dist[ni] {
+                dist[ni] = nd;
+                prev[ni] = cur as u16;
+                heap.push(Reverse((nd, ni)));
+            }
+        }
+    }
+
+    // Reconstruct the obstacle-free orthogonal road path
+    if prev[g] != u16::MAX {
+        let mut cur = g;
+        roads[cur] = true;
+        while cur != s && prev[cur] != u16::MAX {
+            cur = prev[cur] as usize;
+            roads[cur] = true;
+        }
+    }
+}
+
+/// Build `3..=6` short regional merchant routes (matching `l2_kingdom::merchant::ROUTES = 6`)
+/// with strictly unique first-scanned counties so `pick_merchant_starts` spawns every caravan
+/// and every county — including the map center — is visited every few turns along connected roads.
+fn assign_merchant_routes(towns: &[Point]) -> Vec<Vec<u8>> {
+    let k = towns.len();
+    let route_count = ((k + 1) / 2).clamp(3, 6).min(k);
+    let mut per_county: Vec<Vec<u8>> = vec![Vec::new(); k];
+
+    // Sort all counties in the exact (y, x) scan order that `load_planes` reads Plane::Marker.
+    // The first `route_count` counties become the strictly unique `cells[0]` start head of each route.
+    let mut scan_order: Vec<usize> = (0..k).collect();
+    scan_order.sort_by_key(|&c| (towns[c].1, towns[c].0));
+
+    let dist2 = |a: Point, b: Point| (a.0 - b.0).pow(2) + (a.1 - b.1).pow(2);
+    let mut routes: Vec<Vec<usize>> = Vec::with_capacity(route_count);
+    for r in 0..route_count {
+        let head = scan_order[r];
+        routes.push(vec![head]);
+        per_county[head].push((r + 1) as u8);
+    }
+
+    // Assign every remaining county to a nearby route whose head appears earlier in scan order,
+    // balancing route lengths gently so no county is paired with a distant opposite-corner hub.
+    for &c in &scan_order[route_count..] {
+        let best_r = (0..route_count)
+            .min_by_key(|&r| {
+                let d = routes[r]
+                    .iter()
+                    .map(|&m| dist2(towns[c], towns[m]))
+                    .min()
+                    .unwrap_or(i32::MAX) as usize;
+                let cap_pen = if routes[r].len() >= 3 { 900 } else { routes[r].len() * 140 };
+                d + cap_pen
+            })
+            .unwrap_or(0);
+        routes[best_r].push(c);
+        per_county[c].push((best_r + 1) as u8);
+    }
+
+    // If any route only has 1 county, link it to its nearest county that comes AFTER its head in scan order
+    // (or if none comes after, its nearest neighbor whose route already has >=2 counties and whose head is different).
+    for r in 0..route_count {
+        if routes[r].len() >= 2 {
+            continue;
+        }
+        let head = routes[r][0];
+        let head_rank = scan_order.iter().position(|&c| c == head).unwrap();
+        let best_partner = scan_order
+            .iter()
+            .enumerate()
+            .filter(|&(rank, &c)| rank > head_rank && !routes[r].contains(&c) && per_county[c].len() < 4)
+            .min_by_key(|&(_, &c)| dist2(towns[head], towns[c]))
+            .map(|(_, &c)| c);
+        if let Some(p) = best_partner {
+            routes[r].push(p);
+            per_county[p].push((r + 1) as u8);
+        }
+    }
+
+    // Also add 1 nearby partner to any 2-county route where a central county appears later in scan order,
+    // ensuring central counties receive extra caravan traffic without changing any route's unique head!
+    let (mx, my) = (
+        towns.iter().map(|p| p.0).sum::<i32>() as f32 / k.max(1) as f32,
+        towns.iter().map(|p| p.1).sum::<i32>() as f32 / k.max(1) as f32,
+    );
+    if let Some((center_c, _)) = towns.iter().enumerate().min_by_key(|&(_, &(x, y))| {
+        let dx = x as f32 - mx;
+        let dy = y as f32 - my;
+        ((dx * dx + dy * dy) * 16.0) as i32
+    }) {
+        let center_rank = scan_order.iter().position(|&c| c == center_c).unwrap();
+        if per_county[center_c].len() < 2 {
+            if let Some(r) = (0..route_count)
+                .filter(|&r| {
+                    let head_rank = scan_order.iter().position(|&c| c == routes[r][0]).unwrap();
+                    head_rank < center_rank && !routes[r].contains(&center_c) && routes[r].len() <= 3
+                })
+                .min_by_key(|&r| dist2(towns[center_c], towns[routes[r][0]]))
+            {
+                routes[r].push(center_c);
+                per_county[center_c].push((r + 1) as u8);
+            }
+        }
+    }
+
+    per_county
 }
 
 fn slot(world: &World) -> Vec<u8> {
     let mut planes = [[0; PLANE_LEN]; PLANE_COUNT];
     let towns = centres(world);
     let (orient, rx, ry, offset) = world.profile;
-    let mut roads = [false; PLANE_LEN];
     let distance = |(a, b): Point, (x, y): Point| (a - x).pow(2) + (b - y).pow(2);
-    // Connect each town to the nearest of the ones already connected.
-    // Armies always have a cross-river route.
-    for (i, &(x, y)) in towns.iter().enumerate() {
-        if let Some(&to) = towns[..i].iter().min_by_key(|&&p| distance((x, y), p)) {
-            road(&mut roads, (x, y), to);
-        }
-    }
+
+    // 1. Compute base land, river, rough, and county territory before placing sites & roads.
+    let mut real_land = [false; PLANE_LEN];
+    let mut wet = [false; PLANE_LEN];
+    let mut rough = [false; PLANE_LEN];
     for y in 0..N {
         for x in 0..N {
             let i = idx(x, y);
@@ -132,22 +275,22 @@ fn slot(world: &World) -> Vec<u8> {
             let coast = ((x - 31) * 100 / (rx + swell / 2)).pow(2)
                 + ((y - 31) * 100 / ry).pow(2);
             let (u, v) = if orient & 4 == 0 { (x, y) } else { (y, x) };
-            let wet = (u - river_x(v, offset)).abs() <= (v > 40) as i32;
-            let real_land = coast < 10_000 || near_town || roads[i];
-            if real_land { planes[Plane::County as usize][i] = (county + 1) as u8; }
+            let is_wet = (u - river_x(v, offset)).abs() <= (v > 40) as i32;
+            let land = coast < 10_000 || near_town;
+            real_land[i] = land;
+            wet[i] = is_wet && !near_town;
+            if land {
+                planes[Plane::County as usize][i] = (county + 1) as u8;
+            }
             let n = variant(x, y, world.slot, 16);
-            let (tile_flags, bank, frame) = if !real_land || (wet && !roads[i] && !near_town) {
+            let (tile_flags, bank, frame) = if !land || wet[i] {
                 (flags::NO_COUNTY, 0, 22 + n % 8)
-            } else if roads[i] {
-                let arms = DIRS.iter().enumerate().fold(0, |mask, (d, &(dx, dy))| {
-                    let (a, b) = (x + dx, y + dy);
-                    mask | (((0..N).contains(&a) && (0..N).contains(&b) && roads[idx(a, b)]) as usize) << d
-                });
-                (flags::ROAD, 8, ROAD[arms])
             } else if !near_town && noise(x / 3 + y / 9, y / 3, world.slot as u32 ^ 17) % 13 < 2 {
+                rough[i] = true;
                 let corner = (y % 2 + 2 * (x % 2)) as u8;
                 (flags::ROUGH, 4, 4 * (n % 4) + corner)
             } else if !near_town && noise(x / 4, y / 4, world.slot as u32) % 10 < 3 {
+                rough[i] = true;
                 (flags::ROUGH, 8, 30 + n % 8)
             } else {
                 (0, 0, 6 + n)
@@ -157,6 +300,7 @@ fn slot(world: &World) -> Vec<u8> {
             planes[Plane::GfxIndex as usize][i] = frame;
         }
     }
+
     let place = |planes: &mut [[u8; PLANE_LEN]; PLANE_COUNT], (x, y), county, flags, bank, frame, marker| {
         let i = idx(x, y);
         planes[Plane::County as usize][i] = county;
@@ -165,26 +309,143 @@ fn slot(world: &World) -> Vec<u8> {
         planes[Plane::GfxIndex as usize][i] = frame;
         planes[Plane::Marker as usize][i] = marker;
     };
+
+    // 2. Stamp all fixed county footprints FIRST (towns, castles, farmland, dwelling plots, mines, smithy slot)
+    // and mark them as strictly off-limits for road routing so roads NEVER cut through fields, pastures, or buildings!
+    let route_markers = assign_merchant_routes(&towns);
+    let mut blocked = [false; PLANE_LEN];
+    let mut near_farm = [false; PLANE_LEN];
+    let mut hubs: Vec<Point> = Vec::with_capacity(towns.len());
+
     for (c, &(x, y)) in towns.iter().enumerate() {
         let county = (c + 1) as u8;
+        let markers = &route_markers[c];
         for dy in 0..2 {
             for dx in 0..2 {
+                let n = (dy * 2 + dx) as usize;
+                let town_marker = markers.get(n).copied().unwrap_or(0);
                 let first = dx == 0 && dy == 0;
-                place(&mut planes, (x + dx, y + dy), county, flags::CASTLE, 0, 6, if first { 1 + county % 3 } else { 0 });
+                place(&mut planes, (x + dx, y + dy), county, flags::CASTLE, 0, 6, town_marker);
                 place(&mut planes, (x + 3 + dx, y - 2 + dy), county, flags::SETTLEMENT, 0, 6, if first { STARTS[c] } else { 0 });
+                blocked[idx(x + dx, y + dy)] = true;
+                blocked[idx(x + 3 + dx, y - 2 + dy)] = true;
+                real_land[idx(x + dx, y + dy)] = true;
+                real_land[idx(x + 3 + dx, y - 2 + dy)] = true;
             }
         }
         for dy in 2..6 {
             for dx in -2..3 {
                 place(&mut planes, (x + dx, y + dy), county, flags::FARMLAND, 0, 6 + variant(x + dx, y + dy, world.slot, 4), 0);
+                blocked[idx(x + dx, y + dy)] = true;
+                real_land[idx(x + dx, y + dy)] = true;
+                for (ox, oy) in DIRS {
+                    let (fx, fy) = (x + dx + ox, y + dy + oy);
+                    if (0..N).contains(&fx) && (0..N).contains(&fy) {
+                        near_farm[idx(fx, fy)] = true;
+                    }
+                }
             }
         }
         for (dx, dy) in [(-2, -1), (-2, 0), (-1, -1), (-1, 1)] {
             place(&mut planes, (x + dx, y + dy), county, flags::PLOT, 0, 6, 0);
+            blocked[idx(x + dx, y + dy)] = true;
+            real_land[idx(x + dx, y + dy)] = true;
         }
         place(&mut planes, (x - 1, y - 3), county, flags::SETTLEMENT, 12, if c % 3 == 0 { 30 } else { 0 }, 0);
+        blocked[idx(x - 1, y - 3)] = true;
+        real_land[idx(x - 1, y - 3)] = true;
         // A clear tile beside farmland guarantees a usable weapons site.
         place(&mut planes, (x + 3, y + 2), county, 0, 0, 6, 0);
+        blocked[idx(x + 3, y + 2)] = true;
+        real_land[idx(x + 3, y + 2)] = true;
+
+        // Dedicated 2-tile town-square road hub directly east of town anchor (x+1, y+1):
+        // guarantees find_free_road_tile ALWAYS finds an open road tile at distance 1 from every town!
+        let hub = (x + 2, y + 1);
+        let hub2 = (x + 2, y);
+        real_land[idx(hub.0, hub.1)] = true;
+        real_land[idx(hub2.0, hub2.1)] = true;
+        wet[idx(hub.0, hub.1)] = false;
+        wet[idx(hub2.0, hub2.1)] = false;
+        rough[idx(hub.0, hub.1)] = false;
+        rough[idx(hub2.0, hub2.1)] = false;
+        hubs.push(hub);
+    }
+
+    // 3. Build ONE fully connected, obstacle-free road network linking every county town hub
+    // (Prim's MST + nearby regional loop edges for clean crossroads and short merchant loops).
+    let mut roads = [false; PLANE_LEN];
+    for &(hx, hy) in &hubs {
+        roads[idx(hx, hy)] = true;
+        roads[idx(hx, hy - 1)] = true;
+    }
+
+    let k = hubs.len();
+    let mut in_tree = vec![false; k];
+    let mut adj = vec![vec![false; k]; k];
+    in_tree[0] = true;
+    for _ in 1..k {
+        let mut best_edge = None;
+        let mut best_d = i32::MAX;
+        for u in 0..k {
+            if !in_tree[u] {
+                continue;
+            }
+            for v in 0..k {
+                if in_tree[v] {
+                    continue;
+                }
+                let d = distance(hubs[u], hubs[v]);
+                if d < best_d {
+                    best_d = d;
+                    best_edge = Some((u, v));
+                }
+            }
+        }
+        if let Some((u, v)) = best_edge {
+            in_tree[v] = true;
+            adj[u][v] = true;
+            adj[v][u] = true;
+            route_road(&mut roads, &blocked, &real_land, &wet, &rough, &near_farm, hubs[u], hubs[v]);
+        }
+    }
+
+    // Add 2..=4 shortest non-tree loop roads so merchants travel in smooth rings instead of backtracking
+    let mut extra_pairs: Vec<(i32, usize, usize)> = Vec::new();
+    for u in 0..k {
+        for v in (u + 1)..k {
+            if !adj[u][v] {
+                extra_pairs.push((distance(hubs[u], hubs[v]), u, v));
+            }
+        }
+    }
+    extra_pairs.sort_by_key(|&(d, u, v)| (d, u, v));
+    let loops_wanted = if k >= 9 { 4 } else { 2 };
+    for &(_, u, v) in extra_pairs.iter().take(loops_wanted) {
+        route_road(&mut roads, &blocked, &real_land, &wet, &rough, &near_farm, hubs[u], hubs[v]);
+    }
+
+    // Stamp final connected road tiles with exact 4-neighbor connection masks!
+    for y in 0..N {
+        for x in 0..N {
+            let i = idx(x, y);
+            if !roads[i] {
+                continue;
+            }
+            let arms = DIRS.iter().enumerate().fold(0, |mask, (d, &(dx, dy))| {
+                let (a, b) = (x + dx, y + dy);
+                mask | (((0..N).contains(&a) && (0..N).contains(&b) && roads[idx(a, b)]) as usize) << d
+            });
+            if planes[Plane::County as usize][i] == 0 {
+                let (county, _) = towns.iter().enumerate().min_by_key(|&(_, &(tx, ty))| {
+                    distance((x, y), (tx, ty))
+                }).unwrap();
+                planes[Plane::County as usize][i] = (county + 1) as u8;
+            }
+            planes[Plane::Flags as usize][i] = flags::ROAD;
+            planes[Plane::GfxBank as usize][i] = 8;
+            planes[Plane::GfxIndex as usize][i] = ROAD[arms];
+        }
     }
     // Place every county's wood camp strictly at the edge of a forest.
     // Prefer an existing forest edge inside the county; if none exists, plant
@@ -478,6 +739,35 @@ mod tests {
                 });
                 assert!(borders_forest, "{name}: county {c} wood camp at ({wx},{wy}) is not next to a forest");
             }
+            // Verify ALL roads form a single unbroken connected network and never overwrite farmland.
+            let mut road_seen = [false; PLANE_LEN];
+            let mut road_comps = 0usize;
+            for i in 0..PLANE_LEN {
+                let f = world.tiles.flags[i];
+                assert!(
+                    !(f & flags::ROAD != 0 && f & flags::FARMLAND != 0),
+                    "{name}: road overlaps farmland at tile {i}"
+                );
+                if f & flags::ROAD != 0 && !road_seen[i] {
+                    road_comps += 1;
+                    let mut stack = vec![i];
+                    road_seen[i] = true;
+                    while let Some(cur) = stack.pop() {
+                        let (cx, cy) = (cur as i32 % N, cur as i32 / N);
+                        for (dx, dy) in DIRS {
+                            let (nx, ny) = (cx + dx, cy + dy);
+                            if (0..N).contains(&nx) && (0..N).contains(&ny) {
+                                let ni = idx(nx, ny);
+                                if world.tiles.flags[ni] & flags::ROAD != 0 && !road_seen[ni] {
+                                    road_seen[ni] = true;
+                                    stack.push(ni);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            assert_eq!(road_comps, 1, "{name}: roads must form one connected network");
         }
     }
 }
