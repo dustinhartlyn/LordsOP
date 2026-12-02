@@ -446,11 +446,11 @@ impl Screen for MapScreen {
         }
         if ctx.assets.has_native_art() {
             self.livestock_tick = self.livestock_tick.wrapping_add(1);
-            // Camera movement may redraw sooner. At rest, update visible
-            // living animals at half the simulation tick rate.
-            if self.livestock_tick & 1 == 0 && self.zoom.id != l2_view::campaign::FAR.id {
-                let active = crate::screens::map::livestock::visible(self, ctx)
-                    .any(|(_, terrain)| (0x14..=0x16).contains(&terrain));
+            // Smoothly step wandering cattle inside their fenced pastures every tick
+            // and request a lightweight detail repaint whenever active cattle are visible.
+            self.herds.borrow_mut().step(&ctx.game.kingdom.campaign.map);
+            if self.zoom.id != l2_view::campaign::FAR.id {
+                let active = crate::screens::map::livestock::visible(self, ctx).next().is_some();
                 self.scrolled |= active;
             }
         }

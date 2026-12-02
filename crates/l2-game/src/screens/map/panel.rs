@@ -29,6 +29,7 @@ impl MapScreen {
             herd_tick: 0,
             herd_phase: 0,
             livestock_tick: 0,
+            herds: std::cell::RefCell::new(livestock::HerdSim::new()),
             selected_unit: None,
             move_order: None,
             slider_held: false,

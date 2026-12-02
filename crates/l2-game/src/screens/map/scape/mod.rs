@@ -434,8 +434,10 @@ fn build_fields(key: FieldKey, map: &CampaignMap, fog: Fog<'_>) -> WorldFields {
             }
             if f & flags::FARMLAND != 0 {
                 let t = map.terrain[idx];
-                if (0x0f..=0x16).contains(&t) {
-                    farm_kind[idx] = 3; // Pasture
+                if matches!(t, 0x10..=0x12 | 0x14..=0x16) {
+                    farm_kind[idx] = 4; // Active cattle pasture (wooden post-and-rail fence!)
+                } else if matches!(t, 0x0f | 0x13) {
+                    farm_kind[idx] = 3; // Empty pasture (no cattle)
                 } else if (0x02..=0x0e).contains(&t) {
                     farm_kind[idx] = 2; // Growing / mature wheat
                     farm_stage[idx] = t - 0x02;
@@ -465,13 +467,13 @@ fn build_fields(key: FieldKey, map: &CampaignMap, fog: Fog<'_>) -> WorldFields {
                 });
             } else if f & flags::SETTLEMENT != 0 {
                 let terr = map.terrain[idx];
-                if terrain::castle_type(terr).is_some() {
+                if terrain::castle_type(terr).is_some_and(|lvl| lvl > 0) {
                     let is_nw = (x == 0
                         || map.flags[idx - 1] & flags::SETTLEMENT == 0
-                        || terrain::castle_type(map.terrain[idx - 1]).is_none())
+                        || !terrain::castle_type(map.terrain[idx - 1]).is_some_and(|lvl| lvl > 0))
                         && (y == 0
                             || map.flags[idx - MAP_DIM] & flags::SETTLEMENT == 0
-                            || terrain::castle_type(map.terrain[idx - MAP_DIM]).is_none());
+                            || !terrain::castle_type(map.terrain[idx - MAP_DIM]).is_some_and(|lvl| lvl > 0));
                     if is_nw {
                         sites.push(SiteFootprint {
                             cx: x as f32 + 0.48,
@@ -497,7 +499,7 @@ fn build_fields(key: FieldKey, map: &CampaignMap, fog: Fog<'_>) -> WorldFields {
                         (SiteKind::Ruin, 0.96)
                     } else {
                         match comm {
-                            Commodity::Stone => (SiteKind::Quarry, 1.24),
+                            Commodity::Stone => (SiteKind::Quarry, 1.32),
                             Commodity::Iron => (SiteKind::Mine, 1.18),
                             Commodity::Wood => (SiteKind::Lumber, 1.18),
                             Commodity::Weapons => (SiteKind::Smithy, 1.12),
@@ -1357,21 +1359,25 @@ fn render_rect(
             if f & flags::SETTLEMENT != 0 {
                 let terr = map.terrain[idx];
                 if let Some(level) = terrain::castle_type(terr) {
+                    // level == 0 is CASTLE_PLOT (empty unbuilt plot — do NOT draw a castle!)
+                    if level == 0 {
+                        continue;
+                    }
                     let is_nw = (tx == 0
                         || map.flags[idx - 1] & flags::SETTLEMENT == 0
-                        || terrain::castle_type(map.terrain[idx - 1]).is_none())
+                        || !terrain::castle_type(map.terrain[idx - 1]).is_some_and(|l| l > 0))
                         && (ty == 0
                             || map.flags[idx - MAP_DIM] & flags::SETTLEMENT == 0
-                            || terrain::castle_type(map.terrain[idx - MAP_DIM]).is_none());
+                            || !terrain::castle_type(map.terrain[idx - MAP_DIM]).is_some_and(|l| l > 0));
                     if is_nw {
                         let (cx, cy) = to_pix(tx as f32 + 0.5, ty as f32 + 0.5);
                         let sz = (if far { 68.0 } else { 104.0 }) * zoom_s * s;
                         let (atlas, cell) = match level {
-                            1 => (PropAtlas::Castles, 0),
-                            2 => (PropAtlas::Castles, 1),
-                            3 => (PropAtlas::CastleKeep, 0),
-                            4 => (PropAtlas::Castles, 2),
-                            _ => (PropAtlas::Castles, 3),
+                            1 => (PropAtlas::Castles, 0),    // Wooden Palisade
+                            2 => (PropAtlas::Castles, 1),    // Motte and Bailey
+                            3 => (PropAtlas::CastleKeep, 0), // Moated Norman Keep
+                            4 => (PropAtlas::Castles, 2),    // Moated Stone Castle w/ Drawbridge
+                            _ => (PropAtlas::Castles, 3),    // Moated Royal Castle w/ Drawbridge
                         };
                         push_if_visible(Prop {
                             atlas,
@@ -1404,28 +1410,71 @@ fn render_rect(
                         (PropAtlas::Livestock, 7, 46.0)
                     } else {
                         match comm {
-                            Commodity::Stone => (PropAtlas::WorldProps, 0, 56.0),
+                            Commodity::Stone => (PropAtlas::WorldProps, 0, 66.0),
                             Commodity::Iron => (PropAtlas::WorldProps, 1, 52.0),
                             Commodity::Wood => (PropAtlas::Towns, 7, 50.0),
                             Commodity::Weapons => (PropAtlas::Towns, 6, 48.0),
                         }
                     };
                     let sz = (if far { 34.0 } else { sz_log }) * zoom_s * s;
-                    // Stone Quarry is a dug-out pit in the ground: ZERO exterior drop shadow!
-                    let shadow = if matches!(comm, Commodity::Stone) && !wrecked {
+                    let is_quarry = matches!(comm, Commodity::Stone) && !wrecked;
+                    // Stone Quarry is a sunken open pit carved DOWN into the ground:
+                    // ZERO exterior drop shadow, light rim frost only (deep interior stays dark)!
+                    let shadow = if is_quarry {
                         no_shadow
                     } else {
                         building_shadow(if wrecked { 78 } else { 96 }, 3.5)
                     };
+                    // If a wood camp on an imported map happens to have no adjacent woodland tile,
+                    // tuck a small natural copse of conifers/oaks directly behind its NW edge.
+                    if matches!(comm, Commodity::Wood) && !wrecked && !far {
+                        let has_adj_forest = [(0i32, -1i32), (0, 1), (-1, 0), (1, 0)].iter().any(|&(dx, dy)| {
+                            let (nx, ny) = (tx as i32 + dx, ty as i32 + dy);
+                            (nx as u32) < MAP_DIM as u32
+                                && (ny as u32) < MAP_DIM as u32
+                                && is_woodland(map, ny as usize * MAP_DIM + nx as usize)
+                        });
+                        if !has_adj_forest {
+                            for (k, &(ox, oy, tcell, tsz)) in [
+                                (-0.65_f32, -0.52_f32, 0usize, 38.0_f32),
+                                (-0.18, -0.72, 1, 42.0),
+                                (0.34, -0.62, 2, 36.0),
+                            ]
+                            .iter()
+                            .enumerate()
+                            {
+                                let (tcx, tcy) = to_pix(tx as f32 + ox, ty as f32 + oy);
+                                let ts = tsz * s;
+                                push_if_visible(Prop {
+                                    atlas: PropAtlas::Forest,
+                                    cell: tcell,
+                                    cx: tcx,
+                                    foot_y: tcy + 6.0 * s,
+                                    w: ts,
+                                    h: ts,
+                                    tint: [0.98, 1.02, 0.96],
+                                    snow: snow_amt * 0.92,
+                                    flip_x: (k & 1) != 0,
+                                    shadow: tree_shadow,
+                                });
+                            }
+                        }
+                    }
                     push_if_visible(Prop {
                         atlas,
                         cell,
                         cx,
-                        foot_y: cy + 10.0 * zoom_s * s,
+                        foot_y: cy + (if is_quarry { 17.0 } else { 10.0 }) * zoom_s * s,
                         w: sz,
                         h: sz,
-                        tint: if wrecked { [0.82, 0.78, 0.74] } else { [1.02, 1.0, 0.96] },
-                        snow: snow_amt * 0.68,
+                        tint: if wrecked {
+                            [0.82, 0.78, 0.74]
+                        } else if is_quarry {
+                            [1.0, 0.99, 0.96]
+                        } else {
+                            [1.02, 1.0, 0.96]
+                        },
+                        snow: if is_quarry { snow_amt * 0.22 } else { snow_amt * 0.68 },
                         flip_x: false,
                         shadow,
                     });
@@ -2250,19 +2299,45 @@ fn render_band(
                                     && (!w_e || lx_t <= 0.5 - inside_margin);
 
                                 if on_wall {
-                                    let st_n = smooth_noise_raw(noise_lut, tx * 14.0, ty * 14.0, 31, 59);
-                                    let sunlit_edge = (w_n && ly_t < -0.5 + wall_th * 0.55)
-                                        || (w_w && lx_t < -0.5 + wall_th * 0.55);
-                                    let boost = if sunlit_edge { 1.12 } else { 0.84 };
-                                    let base_s = 136.0 + st_n * 42.0;
-                                    if season == 3 {
-                                        cr = base_s * boost * 0.98 + 38.0;
-                                        cg = base_s * boost * 1.00 + 42.0;
-                                        cb = base_s * boost * 1.02 + 48.0;
+                                    if fk == 4 {
+                                        // Active cattle pasture perimeter: trampled earth strip beneath the
+                                        // 3D wooden post-and-rail fence (drawn at near zoom by `livestock`,
+                                        // or crisp warm oak rail line directly at far zoom).
+                                        let ed = earth_detail();
+                                        if far {
+                                            cr = 128.0 + ed * 0.4;
+                                            cg = 94.0 + ed * 0.35;
+                                            cb = 56.0 + ed * 0.25;
+                                        } else if season == 3 {
+                                            let tr = 186.0 + ed * 0.45;
+                                            let tg = 184.0 + ed * 0.45;
+                                            let tb = 180.0 + ed * 0.45;
+                                            cr += (tr - cr) * 0.55;
+                                            cg += (tg - cg) * 0.55;
+                                            cb += (tb - cb) * 0.55;
+                                        } else {
+                                            let tr = 166.0 + ed * 0.65;
+                                            let tg = 144.0 + ed * 0.55;
+                                            let tb = 92.0 + ed * 0.40;
+                                            cr += (tr - cr) * 0.58;
+                                            cg += (tg - cg) * 0.58;
+                                            cb += (tb - cb) * 0.58;
+                                        }
                                     } else {
-                                        cr = base_s * boost * 1.04;
-                                        cg = base_s * boost * 1.00;
-                                        cb = base_s * boost * 0.88;
+                                        let st_n = smooth_noise_raw(noise_lut, tx * 14.0, ty * 14.0, 31, 59);
+                                        let sunlit_edge = (w_n && ly_t < -0.5 + wall_th * 0.55)
+                                            || (w_w && lx_t < -0.5 + wall_th * 0.55);
+                                        let boost = if sunlit_edge { 1.12 } else { 0.84 };
+                                        let base_s = 136.0 + st_n * 42.0;
+                                        if season == 3 {
+                                            cr = base_s * boost * 0.98 + 38.0;
+                                            cg = base_s * boost * 1.00 + 42.0;
+                                            cb = base_s * boost * 1.02 + 48.0;
+                                        } else {
+                                            cr = base_s * boost * 1.04;
+                                            cg = base_s * boost * 1.00;
+                                            cb = base_s * boost * 0.88;
+                                        }
                                     }
                                 } else if inside {
                                     match fk {

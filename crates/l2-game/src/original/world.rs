@@ -157,7 +157,7 @@ fn slot(world: &World) -> Vec<u8> {
             planes[Plane::GfxIndex as usize][i] = frame;
         }
     }
-    let mut place = |(x, y), county, flags, bank, frame, marker| {
+    let place = |planes: &mut [[u8; PLANE_LEN]; PLANE_COUNT], (x, y), county, flags, bank, frame, marker| {
         let i = idx(x, y);
         planes[Plane::County as usize][i] = county;
         planes[Plane::Flags as usize][i] = flags;
@@ -170,22 +170,155 @@ fn slot(world: &World) -> Vec<u8> {
         for dy in 0..2 {
             for dx in 0..2 {
                 let first = dx == 0 && dy == 0;
-                place((x + dx, y + dy), county, flags::CASTLE, 0, 6, if first { 1 + county % 3 } else { 0 });
-                place((x + 3 + dx, y - 2 + dy), county, flags::SETTLEMENT, 0, 6, if first { STARTS[c] } else { 0 });
+                place(&mut planes, (x + dx, y + dy), county, flags::CASTLE, 0, 6, if first { 1 + county % 3 } else { 0 });
+                place(&mut planes, (x + 3 + dx, y - 2 + dy), county, flags::SETTLEMENT, 0, 6, if first { STARTS[c] } else { 0 });
             }
         }
         for dy in 2..6 {
             for dx in -2..3 {
-                place((x + dx, y + dy), county, flags::FARMLAND, 0, 6 + variant(x + dx, y + dy, world.slot, 4), 0);
+                place(&mut planes, (x + dx, y + dy), county, flags::FARMLAND, 0, 6 + variant(x + dx, y + dy, world.slot, 4), 0);
             }
         }
         for (dx, dy) in [(-2, -1), (-2, 0), (-1, -1), (-1, 1)] {
-            place((x + dx, y + dy), county, flags::PLOT, 0, 6, 0);
+            place(&mut planes, (x + dx, y + dy), county, flags::PLOT, 0, 6, 0);
         }
-        place((x - 3, y - 2), county, flags::SETTLEMENT, 12, 20, 0);
-        place((x - 1, y - 3), county, flags::SETTLEMENT, 12, if c % 3 == 0 { 30 } else { 0 }, 0);
+        place(&mut planes, (x - 1, y - 3), county, flags::SETTLEMENT, 12, if c % 3 == 0 { 30 } else { 0 }, 0);
         // A clear tile beside farmland guarantees a usable weapons site.
-        place((x + 3, y + 2), county, 0, 0, 6, 0);
+        place(&mut planes, (x + 3, y + 2), county, 0, 0, 6, 0);
+    }
+    // Place every county's wood camp strictly at the edge of a forest.
+    // Prefer an existing forest edge inside the county; if none exists, plant
+    // a natural woodland grove directly flanking the camp on open meadow tiles.
+    for (c, &(tx, ty)) in towns.iter().enumerate() {
+        let county = (c + 1) as u8;
+        let is_forest = |planes: &[[u8; PLANE_LEN]; PLANE_COUNT], x: i32, y: i32| -> bool {
+            (0..N).contains(&x)
+                && (0..N).contains(&y)
+                && planes[Plane::Flags as usize][idx(x, y)] & flags::ROUGH != 0
+                && planes[Plane::GfxBank as usize][idx(x, y)] == 8
+        };
+        let is_open_grass = |planes: &[[u8; PLANE_LEN]; PLANE_COUNT], x: i32, y: i32| -> bool {
+            (2..N - 2).contains(&x)
+                && (2..N - 2).contains(&y)
+                && planes[Plane::County as usize][idx(x, y)] == county
+                && planes[Plane::Flags as usize][idx(x, y)] == 0
+                && !roads[idx(x, y)]
+                && (x, y) != (tx + 3, ty + 2) // reserve weapons tile
+        };
+        let has_open_exit = |planes: &[[u8; PLANE_LEN]; PLANE_COUNT], x: i32, y: i32| -> bool {
+            DIRS.iter().any(|&(dx, dy)| {
+                let (nx, ny) = (x + dx, y + dy);
+                if !(1..N - 1).contains(&nx) || !(1..N - 1).contains(&ny) {
+                    return false;
+                }
+                let f = planes[Plane::Flags as usize][idx(nx, ny)];
+                f & (flags::NO_COUNTY | flags::ROUGH) == 0
+            })
+        };
+
+        // Phase 1: Search for an open grass tile in this county bordering an existing forest.
+        let mut best: Option<(i32, Point)> = None;
+        for y in 2..N - 2 {
+            for x in 2..N - 2 {
+                if !is_open_grass(&planes, x, y) || !has_open_exit(&planes, x, y) {
+                    continue;
+                }
+                let adj_trees = DIRS.iter().filter(|&&(dx, dy)| is_forest(&planes, x + dx, y + dy)).count() as i32;
+                if adj_trees == 0 {
+                    continue;
+                }
+                let d2 = distance((x, y), (tx, ty));
+                if d2 < 9 || d2 > 144 {
+                    continue;
+                }
+                // Favor forest edges near the town with trees behind/NW of the camp (so trees frame the rear, not the front!)
+                let back_trees = [(-1, 0), (0, -1)]
+                    .iter()
+                    .filter(|&&(dx, dy)| is_forest(&planes, x + dx, y + dy))
+                    .count() as i32;
+                let edge_bonus = if adj_trees == 2 { -12 } else if adj_trees == 1 { -4 } else { 8 }
+                    - back_trees * 8;
+                let score = d2 + edge_bonus;
+                if best.is_none_or(|(bs, _)| score < bs) {
+                    best = Some((score, (x, y)));
+                }
+            }
+        }
+
+        if let Some((_, pos)) = best {
+            place(&mut planes, pos, county, flags::SETTLEMENT, 12, 20, 0);
+            continue;
+        }
+
+        // Phase 2: No existing forest edge in this county — plant a natural woodland grove
+        // directly behind the wood camp on open meadow tiles so every lumber camp sits on a forest edge.
+        let mut camp_pos: Option<Point> = None;
+        let mut best_d2 = i32::MAX;
+        for y in 2..N - 2 {
+            for x in 2..N - 2 {
+                if !is_open_grass(&planes, x, y) {
+                    continue;
+                }
+                let d2 = distance((x, y), (tx, ty));
+                if !(9..=64).contains(&d2) {
+                    continue;
+                }
+                let adj_open = DIRS.iter().filter(|&&(dx, dy)| is_open_grass(&planes, x + dx, y + dy)).count();
+                if adj_open >= 2 && d2 < best_d2 {
+                    best_d2 = d2;
+                    camp_pos = Some((x, y));
+                }
+            }
+        }
+        let camp = camp_pos.unwrap_or((tx - 3, ty - 2));
+        place(&mut planes, camp, county, flags::SETTLEMENT, 12, 20, 0);
+
+        // Grow a small organic 4..=8 tile forest grove on open tiles facing away from the town
+        let away_x = (camp.0 - tx).signum();
+        let away_y = (camp.1 - ty).signum();
+        let seed_dirs = [
+            (if away_x != 0 { away_x } else { -1 }, 0),
+            (0, if away_y != 0 { away_y } else { -1 }),
+            (-away_x.signum(), 0),
+            (0, -away_y.signum()),
+        ];
+        let mut planted = 0usize;
+        let mut root = None;
+        for (dx, dy) in seed_dirs {
+            let (fx, fy) = (camp.0 + dx, camp.1 + dy);
+            if is_open_grass(&planes, fx, fy) {
+                let n = variant(fx, fy, world.slot, 8);
+                place(&mut planes, (fx, fy), county, flags::ROUGH, 8, 30 + n, 0);
+                root = Some((fx, fy));
+                planted += 1;
+                break;
+            }
+        }
+        if let Some((rx, ry)) = root {
+            let offsets = [
+                (away_x, 0), (0, away_y), (away_x, away_y),
+                (-away_y, away_x), (away_y, -away_x),
+                (away_x * 2, 0), (0, away_y * 2),
+                (-1, -1), (1, -1), (-1, 1), (1, 1),
+            ];
+            for (ox, oy) in offsets {
+                if planted >= 6 {
+                    break;
+                }
+                let (fx, fy) = (rx + ox, ry + oy);
+                if (fx, fy) == camp || !is_open_grass(&planes, fx, fy) {
+                    continue;
+                }
+                // Keep at least one clear exit around the wood camp
+                let adj_to_camp = (fx - camp.0).abs() + (fy - camp.1).abs() == 1;
+                if adj_to_camp && !has_open_exit(&planes, camp.0, camp.1) {
+                    continue;
+                }
+                let n = variant(fx, fy, world.slot, 8);
+                place(&mut planes, (fx, fy), county, flags::ROUGH, 8, 30 + n, 0);
+                planted += 1;
+            }
+        }
     }
     // Keep documented boundary flags independent of art. Roads and land pass
     // through soft county lines; no county is enclosed by impassable tiles.
@@ -324,6 +457,26 @@ mod tests {
                 assert!(world.has_resource[c][0] && world.has_resource[c][2], "{name}: missing production site in county {c}");
                 assert_eq!(world.farm_tile_count[c], 20, "{name}: overlapping footprints in county {c}");
                 assert_eq!(card.counties[(y * 2) * 128 + (x * 2)], c as u8, "{name}: bad minimap in county {c}");
+                // Every wood camp must sit directly adjacent to a real forest tile!
+                let wood_tile = (0..PLANE_LEN).find(|&t| {
+                    world.tiles.county[t] == c as u8
+                        && world.tiles.flags[t] & flags::SETTLEMENT != 0
+                        && matches!(
+                            l2_kingdom::industry::map_toggle_for_graphic(world.tiles.content[t]),
+                            Some(l2_kingdom::industry::MapToggle::Industry(l2_kingdom::tables::Commodity::Wood))
+                        )
+                });
+                let wt = wood_tile.unwrap_or_else(|| panic!("{name}: county {c} missing wood camp"));
+                let (wx, wy) = (wt as i32 % N, wt as i32 / N);
+                let borders_forest = DIRS.iter().any(|&(dx, dy)| {
+                    let (nx, ny) = (wx + dx, wy + dy);
+                    (0..N).contains(&nx)
+                        && (0..N).contains(&ny)
+                        && world.tiles.flags[idx(nx, ny)] & flags::ROUGH != 0
+                        && (world.tiles.bank[idx(nx, ny)] & l2_kingdom::map::BANK_SELECTOR)
+                            != l2_kingdom::map::BANK_MOUNTAIN
+                });
+                assert!(borders_forest, "{name}: county {c} wood camp at ({wx},{wy}) is not next to a forest");
             }
         }
     }

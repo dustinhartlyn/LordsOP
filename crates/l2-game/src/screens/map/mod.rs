@@ -259,6 +259,7 @@ pub struct MapScreen {
     herd_tick: u8,
     herd_phase: u8,
     livestock_tick: u32,
+    herds: std::cell::RefCell<livestock::HerdSim>,
     /// `Map_Click`'s army branch is three lines: a picked unit of type 1 that is
     /// the local player's either opens the siege screen (`+0x199` set, after
     /// `Siege_ValidateLink` has had a chance to clear it) or goes to

@@ -1251,17 +1251,17 @@ pub(crate) fn castle_portrait(canvas: &mut Canvas, level: usize, x: i32, y: i32,
         }
     }
     canvas.blit_detail_opaque(pix.data(), pw, x, y, Clip::new(x, y, x + w, y + h));
-    let castles = art_pack::prop_castles();
-    let slot = match level {
-        0 => 0,
-        1 => 1,
-        2 | 3 => 2,
-        _ => 3,
+    let (src, sx) = match level {
+        0 => (art_pack::prop_castles(), 0),
+        1 => (art_pack::prop_castles(), 256),
+        2 => (art_pack::prop_castle_keep(), 0),
+        3 => (art_pack::prop_castles(), 512),
+        _ => (art_pack::prop_castles(), 768),
     };
     let side = (w.min(h) - 10).max(32);
     let cx = x + (w - side) / 2;
     let cy = y + (h - side) / 2 + 4;
-    art_pack::blit_region_to_canvas(canvas, castles, slot * 256, 0, 256, 256, cx, cy, side, side, false);
+    art_pack::blit_region_to_canvas(canvas, src, sx, 0, 256, 256, cx, cy, side, side, false);
     frame(canvas, x, y, w, h, true);
 }
 
@@ -1397,15 +1397,22 @@ pub(crate) fn room_backdrop(canvas: &mut Canvas, name: &str) -> bool {
             castle_portrait(canvas, 1, PICTURE.x, PICTURE.y, PICTURE.w, PICTURE.h);
             // Five clickable castle type thumbnail cards along the bottom
             let castles = art_pack::prop_castles();
+            let keep = art_pack::prop_castle_keep();
             for (i, &(x, y, r, b)) in TYPE_BOUNDS.iter().enumerate() {
                 let (w, h) = (r - x + 1, b - y);
                 panel(canvas, x, y, w, h, Surface::Stone, Border::Gold);
-                let slot = match i { 0 => 0, 1 => 1, 2 | 3 => 2, _ => 3 };
+                let (src, sx) = match i {
+                    0 => (castles, 0),
+                    1 => (castles, 256),
+                    2 => (keep, 0),
+                    3 => (castles, 512),
+                    _ => (castles, 768),
+                };
                 let side = (w.min(h) - 20).max(28);
                 art_pack::blit_region_to_canvas(
                     canvas,
-                    castles,
-                    slot * 256,
+                    src,
+                    sx,
                     0,
                     256,
                     256,

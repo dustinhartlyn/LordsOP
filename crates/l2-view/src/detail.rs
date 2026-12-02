@@ -35,21 +35,27 @@ impl Canvas {
 
     /// Draw premultiplied RGBA art in 3x pixels at a logical origin and clip.
     pub fn blit_detail(&mut self, rgba: &[u8], physical_width: usize, x: i32, y: i32, clip: Clip) {
-        self.blit_detail_impl(rgba, physical_width, x, y, clip, false);
+        let s = SCALE as i32;
+        self.blit_detail_impl(rgba, physical_width, x * s, y * s, clip, false);
+    }
+
+    /// Draw premultiplied RGBA art in 3x pixels at an exact physical-pixel origin and logical clip.
+    pub fn blit_detail_phys(&mut self, rgba: &[u8], physical_width: usize, ox: i32, oy: i32, clip: Clip) {
+        self.blit_detail_impl(rgba, physical_width, ox, oy, clip, false);
     }
 
     /// Draw an opaque image whose width and height are whole logical pixels.
     pub fn blit_detail_opaque(&mut self, rgba: &[u8], physical_width: usize, x: i32, y: i32, clip: Clip) {
-        self.blit_detail_impl(rgba, physical_width, x, y, clip, true);
+        let s = SCALE as i32;
+        self.blit_detail_impl(rgba, physical_width, x * s, y * s, clip, true);
     }
 
-    fn blit_detail_impl(&mut self, rgba: &[u8], physical_width: usize, x: i32, y: i32, clip: Clip, opaque: bool) {
+    fn blit_detail_impl(&mut self, rgba: &[u8], physical_width: usize, ox: i32, oy: i32, clip: Clip, opaque: bool) {
         if physical_width == 0 {
             return;
         }
         let Some(detail) = self.detail.as_mut() else { return };
         let s = SCALE as i32;
-        let (ox, oy) = (x * s, y * s);
         let x0 = ox.max(clip.x0.max(0) * s);
         let y0 = oy.max(clip.y0.max(0) * s);
         let x1 = (ox + physical_width as i32).min(clip.x1.min(self.width as i32) * s);

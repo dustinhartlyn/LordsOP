@@ -286,11 +286,11 @@ pub(crate) fn draw_herds(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ctx, cli
     let map = &ctx.game.kingdom.campaign.map;
     if canvas.has_detail() {
         if screen.zoom.id == campaign::FAR.id { return; }
-        for (tile, terrain) in crate::screens::map::livestock::visible(screen, ctx) {
-            crate::screens::map::livestock::draw(
-                canvas, screen.view, &screen.zoom, tile, terrain, screen.livestock_tick, clip,
-            );
-        }
+        let mut herds = screen.herds.borrow_mut();
+        herds.sync(map);
+        crate::screens::map::livestock::draw_all(
+            &herds, canvas, ctx, screen.view, &screen.zoom, clip,
+        );
         return;
     }
     for tile in 0..map.terrain.len() {
