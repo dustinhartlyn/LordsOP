@@ -304,9 +304,9 @@ impl Prompt {
     /// transcription slip — both were read out of the executable.
     pub fn widgets(self) -> [(i32, i32); 2] {
         match self {
-            Prompt::Garrison => [(320, 312), (356, 316)],
-            Prompt::PayForHelp | Prompt::AcceptAlliance => [(352, 184), (388, 188)],
-            Prompt::AnswerHelpRequest | Prompt::AnswerAttackRequest => [(80, 280), (116, 284)],
+            Prompt::Garrison => [(320, 312), (356, 312)],
+            Prompt::PayForHelp | Prompt::AcceptAlliance => [(352, 184), (388, 184)],
+            Prompt::AnswerHelpRequest | Prompt::AnswerAttackRequest => [(80, 280), (116, 280)],
         }
     }
 

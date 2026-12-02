@@ -189,8 +189,8 @@ const PANELS_CELL: i32 = 16;
 const CONFIRM_AT: (i32, i32, i32, i32) = (0xA0 - 0x10, 0xA0 - 0x10, 0xE, 8);
 /// `g_confirmWidgets` (`0x004DD310`): frames 29 and 31 at `(64, 46)` and
 /// `(112, 50)` off the box's own origin, 32 pixels square.
-const CONFIRM_YES_AT: (i32, i32) = (0xA0 + 64, 0xA0 + 46);
-const CONFIRM_NO_AT: (i32, i32) = (0xA0 + 112, 0xA0 + 50);
+const CONFIRM_YES_AT: (i32, i32) = (0xA0 + 56, 0xA0 + 48);
+const CONFIRM_NO_AT: (i32, i32) = (0xA0 + 104, 0xA0 + 48);
 const CONFIRM_YES_FRAME: usize = 29;
 const CONFIRM_NO_FRAME: usize = 31;
 

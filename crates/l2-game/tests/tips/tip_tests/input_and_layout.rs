@@ -105,20 +105,33 @@ fn a_right_press_off_the_minimap_under_a_tip_reaches_nothing() {
 
 
 #[test]
-fn the_ok_button_sits_where_the_wrapped_text_puts_it() {
+fn the_ok_button_stays_pinned_across_every_tip_height() {
     let one = message::paragraph_layout(&[1]);
-    assert_eq!(one.frame, Frame { x: 0x10, y: 0x80, w: 0x1C0, h: 0xC0 });
-    assert_eq!(one.frame.ok_button(), (416, 272));
-    assert_eq!(one.heading, (0x20, 0x94));
-    assert_eq!(one.tops, vec![0xC0]);
-
-    assert_eq!(message::paragraph_layout(&[1, 1]).frame.ok_button(), (416, 304));
-    assert_eq!(message::paragraph_layout(&[1, 2]).frame.ok_button(), (416, 192));
-
+    let two_short = message::paragraph_layout(&[1, 1]);
+    let two_tall = message::paragraph_layout(&[1, 2]);
     let five = message::paragraph_layout(&[2, 3, 1, 1, 1]);
-    assert_eq!(five.frame, Frame { x: 0x10, y: 0x40, w: 0x1C0, h: 0x130 });
-    assert_eq!(five.frame.ok_button(), (416, 320));
-    assert_eq!(five.tops, vec![0x80, 0xB0, 0xF0, 0x110, 0x130]);
+
+    let ok = one.frame.ok_button();
+    assert_eq!(ok, (416, 368));
+    assert_eq!(two_short.frame.ok_button(), ok);
+    assert_eq!(two_tall.frame.ok_button(), ok);
+    assert_eq!(five.frame.ok_button(), ok);
+
+    // Taller tips grow upward rather than shifting the OK button down.
+    assert!(five.frame.y < one.frame.y);
+    assert!(five.frame.y >= 32, "must stay below the 24px menu bar");
+    assert_eq!(one.heading, (0x20, one.frame.y + 0x14));
+    assert_eq!(one.tops, vec![one.frame.y + 0x40]);
+    assert_eq!(
+        five.tops,
+        vec![
+            five.frame.y + 0x40,
+            five.frame.y + 0x70,
+            five.frame.y + 0xB0,
+            five.frame.y + 0xD0,
+            five.frame.y + 0xF0,
+        ]
+    );
 }
 
 /// **`FUN_0040328E`'s line breaks**, with every glyph ten pixels wide so the

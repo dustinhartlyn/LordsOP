@@ -179,7 +179,7 @@ mod tests {
         ] {
             let [yes, no] = p.widgets();
             assert_eq!(no.0 - yes.0, 36, "{p:?}");
-            assert_eq!(no.1 - yes.1, 4, "{p:?}");
+            assert_eq!(no.1, yes.1, "{p:?}");
             assert_eq!(p.hit(yes.0 + 1, yes.1 + 1), Some(true), "{p:?}");
             assert_eq!(p.hit(no.0 + 1, no.1 + 1), Some(false), "{p:?}");
             assert_eq!(p.hit(0, 0), None, "{p:?}");

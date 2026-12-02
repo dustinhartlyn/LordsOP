@@ -113,9 +113,10 @@ pub const BOX_SET: usize = 1;
 pub const CONFIRM_BOX: Rect = Rect::new(0xA0 - 0x10, 0xA0 - 0x10, 14 * 16, 8 * 16);
 pub const CONFIRM_COLS: i32 = 14;
 pub const CONFIRM_ROWS: i32 = 8;
-/// `g_confirmWidgets` (`0x004DD310`), offset by `(g_confirmX, g_confirmY)`.
-pub const CONFIRM_YES: Rect = Rect::new(0xA0 + 64, 0xA0 + 46, 32, 32);
-pub const CONFIRM_NO: Rect = Rect::new(0xA0 + 112, 0xA0 + 50, 32, 32);
+/// Confirmation dialog Yes/No buttons, horizontally centered inside `CONFIRM_BOX`
+/// (`x = 144..368`, margins 72px left/right, 16px gap) and aligned on the exact same Y.
+pub const CONFIRM_YES: Rect = Rect::new(0xA0 + 56, 0xA0 + 48, 32, 32);
+pub const CONFIRM_NO: Rect = Rect::new(0xA0 + 104, 0xA0 + 48, 32, 32);
 pub const CONFIRM_YES_FRAME: usize = 29;
 pub const CONFIRM_NO_FRAME: usize = 31;
 

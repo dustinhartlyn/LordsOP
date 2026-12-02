@@ -96,7 +96,7 @@ pub fn type_rect(level: usize) -> Rect {
 /// `0x1B` arm passes should be checked against: `0x004DDB80 + 2 * 24` is
 /// `0x004DDBB0`, and that is the base `Screen_DrawWidgets`' `0x12` arm passes.
 pub const OK: Rect = Rect::new(432, 440, 32, 32);
-pub const CANCEL: Rect = Rect::new(472, 444, 32, 32);
+pub const CANCEL: Rect = Rect::new(472, 440, 32, 32);
 
 /// `[V]` The thumb goes down on the press and the order is placed twenty
 /// frames later. This screen answered a raw click, so it acted at once, drew no

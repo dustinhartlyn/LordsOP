@@ -72,7 +72,7 @@ pub fn hire_yes(offer: bool) -> Rect {
 }
 
 pub fn hire_no(offer: bool) -> Rect {
-    Rect::new(400, 260 + widget_offset(offer), 32, 32)
+    Rect::new(400, 256 + widget_offset(offer), 32, 32)
 }
 
 /// **`DAT_004DD340` as a table: three kind-5 records**, and

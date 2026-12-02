@@ -210,24 +210,30 @@ pub struct Paragraphs {
 /// for (…) { FUN_0040328E(group, i + 1, x + 0x10, y + h, …); h += 0x10; }
 /// Ui_OkButton(x + w - 0x30, height + y - 0x30, 0);
 /// ```
+/// Bottom-anchored paragraph tip layout: keeps the bottom edge (and therefore
+/// the OK button at `(416, 368)`) in the EXACT same screen position across
+/// every starting popup instruction so the player can click through tips
+/// sequentially without moving the mouse.
 pub fn paragraph_layout(lines: &[usize]) -> Paragraphs {
     const X: i32 = 0x10;
     const W: i32 = 0x1C0;
-    let mut measured = 0x20;
+    const BOTTOM: i32 = 0x1A0; // 416 -> ok_button() is always (416, 368)
+    const MIN_H: i32 = 0xB0;   // 176
+    const MAX_H: i32 = BOTTOM - 0x20; // 384 -> top y >= 32 (clears 24px menu bar)
+    let mut content = 0x40;
     for &n in lines {
-        measured += 0x10 * n as i32 + 0x10;
+        content += 0x10 * n as i32 + 0x10;
     }
-    let mut y = 0x40;
-    if measured < 0x61 {
-        y += 0x40;
-    }
+    // Round up to a 16-px cell multiple with comfortable room for the OK button row.
+    let h = ((content + 0x2F) & !0xF).clamp(MIN_H, MAX_H);
+    let y = BOTTOM - h;
     let mut tops = Vec::with_capacity(lines.len());
     let mut at = 0x40;
     for &n in lines {
         tops.push(y + at);
         at += 0x10 * n as i32 + 0x10;
     }
-    Paragraphs { frame: Frame { x: X, y, w: W, h: measured + y }, heading: (X + 0x10, y + 0x14), tops }
+    Paragraphs { frame: Frame { x: X, y, w: W, h }, heading: (X + 0x10, y + 0x14), tops }
 }
 
 /// **`FUN_0040328E`'s line breaking** (`0x0040328E`), with `FUN_004036F9`

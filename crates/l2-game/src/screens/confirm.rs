@@ -241,7 +241,14 @@ impl Screen for ConfirmScreen {
         let from_eng = ctx.assets.shell.text(GROUP_CONFIRM, self.ask.prompt());
         let s =
             if from_eng.is_empty() { self.ask.ours().to_string() } else { from_eng.to_string() };
-        p.body(canvas, CONFIRM_BOX.x + PROMPT_INSET, CONFIRM_BOX.y + PROMPT_INSET, &s, font::TEXT);
+        p.body_centred(
+            canvas,
+            CONFIRM_BOX.x + 16,
+            CONFIRM_BOX.y + PROMPT_INSET,
+            CONFIRM_BOX.w - 32,
+            &s,
+            font::TEXT,
+        );
         draw_gauntlets(&p, canvas, ctx, &self.press);
     }
 }
@@ -252,7 +259,7 @@ fn draw_gauntlets(p: &Pen, canvas: &mut Canvas, ctx: &Ctx, press: &Press) {
     for (i, (w, label)) in CONFIRM_WIDGETS.iter().zip(["YES", "NO"]).enumerate() {
         let frame = if i == 0 { CONFIRM_YES_FRAME } else { CONFIRM_NO_FRAME };
         let frame = if press.is_pressed(i) { frame + 1 } else { frame };
-        let drawn = p.chrome.is_some_and(|c| c.draw_system(canvas, frame, w.rect.x, w.rect.y));
+        let drawn = p.system_frame(canvas, frame, w.rect.x, w.rect.y);
         if !drawn {
             let r: Rect = w.rect;
             crate::widget::button(canvas, &ctx.assets.ink, r, label, false);

@@ -173,7 +173,7 @@ pub const ROWS: [Row; 2] = [
 pub const SHEEP_ROW: [(i32, i32); 2] = [(216, 296), (296, 296)];
 
 pub const THUMB_UP: Rect = Rect::new(320, 342, 32, 32);
-pub const THUMB_DOWN: Rect = Rect::new(360, 346, 32, 32);
+pub const THUMB_DOWN: Rect = Rect::new(360, 342, 32, 32);
 pub const THUMB_UP_FRAME: usize = 29;
 pub const THUMB_DOWN_FRAME: usize = 31;
 pub const MINUS_FRAME: usize = 27;

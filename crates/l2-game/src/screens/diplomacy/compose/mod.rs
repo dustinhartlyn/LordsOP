@@ -27,13 +27,13 @@ pub const GIFT_STEP: i32 = 10;
 pub const GIFT_MORE: Rect = Rect::new(184, 240, 32, 32);
 pub const GIFT_LESS: Rect = Rect::new(216, 240, 32, 32);
 pub const GIFT_SEND: Rect = Rect::new(288, 280, 32, 32);
-pub const GIFT_CANCEL: Rect = Rect::new(324, 284, 32, 32);
+pub const GIFT_CANCEL: Rect = Rect::new(324, 280, 32, 32);
 /// `0x004DDA30` — the letter dialog's two.
 pub const LETTER_SEND: Rect = Rect::new(288, 292, 32, 32);
-pub const LETTER_CANCEL: Rect = Rect::new(324, 296, 32, 32);
+pub const LETTER_CANCEL: Rect = Rect::new(324, 292, 32, 32);
 /// `0x004DDA60` — the county dialog's two.
 pub const COUNTY_SEND: Rect = Rect::new(320, 244, 32, 32);
-pub const COUNTY_CANCEL: Rect = Rect::new(356, 248, 32, 32);
+pub const COUNTY_CANCEL: Rect = Rect::new(356, 244, 32, 32);
 
 /// **frame 68 is plus** — its record carries hotspot id 1, and `FUN_00436372`
 /// reads `if (id == 1) g_diploGold += 10` — and **66 is minus**.

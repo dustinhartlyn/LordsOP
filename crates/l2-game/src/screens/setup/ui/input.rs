@@ -52,16 +52,10 @@ impl SetupScreen {
     }
 
     fn draw_gateway_item(&self, canvas: &mut Canvas, pen: &Pen, index: usize, rect: Rect, s: usize) {
-        crate::original::draw_gateway_button(canvas, rect.x, rect.y, index == self.selected);
-        pen.eng_centred(
-            canvas,
-            GROUP,
-            s,
-            rect.x,
-            rect.y + ITEM_TEXT,
-            rect.w,
-            self.colour(index),
-        );
+        let selected = index == self.selected;
+        crate::original::draw_gateway_button(canvas, rect.x, rect.y, selected);
+        let ink = if selected { 128 } else { font::TEXT };
+        pen.eng_centred(canvas, GROUP, s, rect.x, rect.y + ITEM_TEXT, rect.w, ink);
     }
 
     pub(super) fn paint(&self, ctx: &Ctx, canvas: &mut Canvas, pen: &Pen, head: &Pen, page: SetupPage) {
@@ -70,6 +64,8 @@ impl SetupScreen {
             SetupPage::Title => {
                 if native {
                     crate::original::draw_gateway_mark(canvas);
+                    head.eng_heading_centred(canvas, GROUP, 0, TITLE_X, 24, TITLE_W, font::HIGHLIGHT);
+                    pen.eng_centred(canvas, GROUP, 1, TITLE_X, 50, TITLE_W, font::TEXT);
                 } else if ctx.assets.is_original() {
                     canvas.fill_rect(185, 14, 272, 220, 129);
                     canvas.fill_rect(185, 14, 272, 1, 12);
@@ -117,38 +113,45 @@ impl SetupScreen {
                 }
             }
             SetupPage::Load => {
-                // `FUN_004148E4(5)`, transcribed. The box, the caption, one
-                // **recess** and three **outlines** — and the difference
-                // between the two was wrong here until the draw-call audit read
-                // the painter: `FUN_00403EE4` is the bevelled recess (top and
-                // right `0x35`, bottom and left `0x28`) and `FUN_00403CF4` is a
-                // flat one-pixel rectangle in a single colour. Only the outer
-                // frame is a recess; the name field, the file list and the
-                // status line are outlines in `0x3F`.
-                pen.window_from(canvas, BOX_SHEET, 0x60, 10, 0x1C, 0x15);
-                head.eng_heading_centred(canvas, GROUP_FILE, 5, 0x60, 0x22, 0x1C0, font::TEXT);
-                shell::button_recess(canvas, 0x70, 0x42, 400, 0x100);
-                for r in LOAD_OUTLINES {
-                    outline_rect(canvas, r, font::TEXT);
+                if native {
+                    crate::original::draw_menu_frame(canvas, 0x60, 10, 0x1C0, 0x150);
+                    crate::original::ui_chrome::panel(
+                        canvas,
+                        0x70,
+                        0x42,
+                        400,
+                        0x100,
+                        crate::original::ui_chrome::Surface::Stone,
+                        crate::original::ui_chrome::Border::Bevel,
+                    );
+                    for r in LOAD_OUTLINES {
+                        crate::original::ui_chrome::panel(
+                            canvas,
+                            r.x,
+                            r.y,
+                            r.w,
+                            r.h,
+                            crate::original::ui_chrome::Surface::DarkOak,
+                            crate::original::ui_chrome::Border::Gold,
+                        );
+                    }
+                } else {
+                    pen.window_from(canvas, BOX_SHEET, 0x60, 10, 0x1C, 0x15);
+                    shell::button_recess(canvas, 0x70, 0x42, 400, 0x100);
+                    for r in LOAD_OUTLINES {
+                        outline_rect(canvas, r, font::TEXT);
+                    }
                 }
-                // **What used to be here was invented.** The line under the
-                // list read `L2.eng` 40/8 *"Right click to exit."*, which the
-                // original draws on **page 13** and never here.
-                //
-                // `SaveLoad_DrawStatus` puts 40/2 *"Loading game. Please
-                // wait."* at (128, 292) and only while `DAT_0057D3C4` — a
-// frame countdown set to 150 or 400 when a load
-                // starts, and zeroed when the box opens — is running. An idle
-                // load box has an empty status line, so ours has one too.
+                head.eng_heading_centred(canvas, GROUP_FILE, 5, 0x60, 0x22, 0x1C0, font::TEXT);
             }
             SetupPage::Shield => {
                 if native {
-                    crate::original::draw_menu_frame(canvas, 80, 10, 480, 244);
-                    crate::original::ui_chrome::rule(canvas, 98, 115, 444, 1, [196, 158, 92, 220]);
+                    crate::original::draw_menu_frame(canvas, 76, 10, 488, 250);
+                    crate::original::ui_chrome::rule(canvas, 96, 110, 448, 1, [196, 158, 92, 200]);
                 } else {
                     pen.window_from(canvas, BOX_SHEET, 0x50, 10, 0x1E, 0x10);
                 }
-                head.eng_heading_centred(canvas, GROUP, 10, 0x50, 0x23, 0x1E0, font::TEXT);
+                head.eng_heading_centred(canvas, GROUP, 10, 0x50, 0x23, 0x1E0, font::HIGHLIGHT);
                 self.paint_shields(canvas, pen, native);
                 for (i, (x, y, s)) in SHIELD_BUTTONS.iter().enumerate() {
                     let rect = Rect::new(*x, *y, ITEM_W, ITEM_H);
@@ -160,12 +163,35 @@ impl SetupScreen {
                 }
             }
             SetupPage::Campaign | SetupPage::GameType => {
-                pen.window_from(canvas, BOX_SHEET, 0x40, 0x32, 0x20, 8);
-                head.eng_heading_centred(canvas, GROUP_EXPANSION, 0, 0x40, 0x50, 0x200, font::TEXT);
+                if native {
+                    crate::original::draw_menu_frame(canvas, 0x40, 0x32, 0x200, 0x80);
+                } else {
+                    pen.window_from(canvas, BOX_SHEET, 0x40, 0x32, 0x20, 8);
+                }
+                head.eng_heading_centred(canvas, GROUP_EXPANSION, 0, 0x40, 0x50, 0x200, font::HIGHLIGHT);
                 let items: [usize; 2] =
                     if page == SetupPage::Campaign { [4, 5] } else { [1, 2] };
                 for i in 0..2 {
-                    shell::button_recess(canvas, PAIR_X[i], PAIR_Y, PAIR_W, ITEM_H);
+                    let selected = i == self.selected;
+                    if native {
+                        crate::original::ui_chrome::card(
+                            canvas,
+                            PAIR_X[i],
+                            PAIR_Y,
+                            PAIR_W,
+                            ITEM_H,
+                            if selected {
+                                crate::original::ui_chrome::Surface::Gold
+                            } else {
+                                crate::original::ui_chrome::Surface::DarkOak
+                            },
+                            selected,
+                            None,
+                        );
+                    } else {
+                        shell::button_recess(canvas, PAIR_X[i], PAIR_Y, PAIR_W, ITEM_H);
+                    }
+                    let ink = if native && selected { 128 } else { self.colour(i) };
                     pen.eng_centred(
                         canvas,
                         GROUP_EXPANSION,
@@ -173,7 +199,7 @@ impl SetupScreen {
                         PAIR_TEXT_X[i],
                         PAIR_Y + 6,
                         PAIR_TEXT_W,
-                        self.colour(i),
+                        ink,
                     );
                 }
             }
@@ -255,18 +281,34 @@ impl SetupScreen {
         };
         self.name.draw_caret(canvas, NAME_X, NAME_Y, ink, &text::FontMetrics::of(pen.assets));
         if native {
+            const HOUSE_NAMES: [&str; 5] = [
+                "House of Crimson",
+                "House of Gold",
+                "House of Iron",
+                "House of Purple",
+                "House of Cobalt",
+            ];
+            // Gilded heraldic house caption centered in the open band above the 5 shields
+            pen.body_centred(
+                canvas,
+                80,
+                114,
+                480,
+                HOUSE_NAMES[self.shield % 5],
+                font::HIGHLIGHT,
+            );
             for i in 0..5 {
                 let x = SHIELD_X + i as i32 * SHIELD_STEP;
                 let selected = i == self.shield;
                 if selected || i == self.selected {
                     let center = x + SHIELD_W / 2;
                     if canvas.has_detail() {
-                        let col = if selected { [248, 212, 102] } else { [186, 152, 92] };
+                        let col = if selected { [248, 214, 108] } else { [186, 152, 92] };
                         crate::original::ui_chrome::icon_lines(
                             canvas,
                             center,
-                            SHIELD_Y - 10,
-                            &[(-5, -3, 0, 3), (0, 3, 5, -3)],
+                            SHIELD_Y - 12,
+                            &[(-6, -3, 0, 3), (0, 3, 6, -3), (-4, -5, 0, -1), (0, -1, 4, -5)],
                             col,
                         );
                     } else {
@@ -315,13 +357,22 @@ impl SetupScreen {
             crate::original::ui_chrome::panel(
                 canvas,
                 0xA4,
-                6,
+                14,
                 312,
-                34,
+                32,
                 crate::original::ui_chrome::Surface::DarkOak,
                 crate::original::ui_chrome::Border::RivetedGold,
             );
-            pen.heading_centred(canvas, 0xA4, 12, 312, "Custom Conquest", font::HIGHLIGHT);
+            pen.heading_centred(canvas, 0xA4, 19, 312, "Custom Conquest", font::HIGHLIGHT);
+            // Painted sunlit medieval realm tableau inside the stone centerpiece alcove
+            crate::original::ui_chrome::draw_event_tableau(
+                canvas,
+                crate::movie::Film::Castle(4),
+                0xA4,
+                52,
+                312,
+                134,
+            );
         }
         // **The thumbnail of the map the list is pointing at**, which nothing
         // here drew. `ScenarioList_Draw`'s second statement is
@@ -430,6 +481,29 @@ impl SetupScreen {
         }
         let n = if page == SetupPage::Custom { 3 } else { 4 };
         for (i, (x, s)) in CUSTOM_BUTTONS.iter().take(n).enumerate() {
+            let idx = 12 + MAP_LIST_ROWS + i;
+            if a.original && canvas.has_detail() {
+                let lit = self.selected == idx;
+                crate::original::ui_chrome::card(
+                    canvas,
+                    *x,
+                    CUSTOM_BUTTON_Y - 4,
+                    CUSTOM_BUTTON_W,
+                    24,
+                    if lit {
+                        crate::original::ui_chrome::Surface::Gold
+                    } else {
+                        crate::original::ui_chrome::Surface::Bronze
+                    },
+                    lit,
+                    None,
+                );
+            }
+            let ink = if a.original && canvas.has_detail() && self.selected == idx {
+                128
+            } else {
+                self.colour(idx)
+            };
             pen.eng_centred(
                 canvas,
                 GROUP,
@@ -437,8 +511,65 @@ impl SetupScreen {
                 *x,
                 CUSTOM_BUTTON_Y,
                 CUSTOM_BUTTON_W,
-                self.colour(12 + MAP_LIST_ROWS + i),
+                ink,
             );
+        }
+        // Populate the left noble-roster column in standalone mode with the player's
+        // chosen heraldic shield, oil-painted portrait, and rival nobles!
+        if a.original && canvas.has_detail() {
+            let noble_count = (self.options.get(crate::setup::option::NOBLES) + 2)
+                .clamp(2, 5)
+                .min(self.player_starts.clamp(2, 5));
+            let player_shield = self.shield % 5;
+            let mut rival_shields = Vec::with_capacity(4);
+            for s in 0..5 {
+                if s != player_shield {
+                    rival_shields.push(s);
+                }
+            }
+            let rival_names = ["The Baron", "The Countess", "The Bishop", "The Knight"];
+            for slot in 0..noble_count {
+                let card_y = 8 + slot as i32 * 93;
+                let is_player = slot == 0;
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    11,
+                    card_y,
+                    133,
+                    87,
+                    if is_player {
+                        crate::original::ui_chrome::Surface::Bronze
+                    } else {
+                        crate::original::ui_chrome::Surface::Stone
+                    },
+                    if is_player {
+                        crate::original::ui_chrome::Border::Gold
+                    } else {
+                        crate::original::ui_chrome::Border::Bevel
+                    },
+                );
+                let sh = if is_player { player_shield } else { rival_shields[(slot - 1) % rival_shields.len()] };
+                crate::original::ui_chrome::mini_shield(canvas, 17, card_y + 7, 50, 54, sh);
+                crate::original::ui_chrome::lord_portrait(canvas, slot, 76, card_y + 7, 60, 54);
+                let label = if is_player {
+                    self.name()
+                } else {
+                    let from_eng = a.text(LORD_TITLE_GROUP, slot);
+                    if from_eng.is_empty() {
+                        rival_names[(slot - 1) % rival_names.len()].to_string()
+                    } else {
+                        from_eng.to_string()
+                    }
+                };
+                pen.body_centred(
+                    canvas,
+                    13,
+                    card_y + 66,
+                    129,
+                    &label,
+                    if is_player { font::HIGHLIGHT } else { font::TEXT },
+                );
+            }
         }
         // This comment used to say page 8; `FUN_0041F6C7` — page 7's painter —
         // calls `FUN_0041FBCB` with no guard

@@ -95,7 +95,7 @@ pub fn daughter_button(row: usize) -> Rect {
 }
 
 pub const SPLIT_TICK: Rect = Rect::new(288, 420, 32, 32);
-pub const SPLIT_CROSS: Rect = Rect::new(336, 424, 32, 32);
+pub const SPLIT_CROSS: Rect = Rect::new(336, 420, 32, 32);
 
 pub const TICK_INDEX: usize = (MERC_ROW + 1) * 2;
 
