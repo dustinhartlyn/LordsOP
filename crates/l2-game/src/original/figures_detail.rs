@@ -349,25 +349,25 @@ fn compute_rig_pose(troop: Troop, k: Key, pitch_deg: f32) -> RigPose {
                     match k.combo & 1 {
                         0 => {
                             // Committed two-handed spear lunge straight along target vector
-                            let thrust = [-3.0, -7.5, 11.5, 13.0, 5.5, -0.5][i];
+                            let thrust = [-1.0, -3.2, 6.2, 7.6, 3.2, 0.0][i];
                             let ang_var = [-8.0, -4.0, 0.0, 0.0, 2.0, -6.0][i];
                             r.weapon_deg = spear_ang + ang_var;
-                            r.weapon_dx = 6.5 + thrust * p_cos;
+                            r.weapon_dx = 8.4 + thrust * p_cos;
                             r.weapon_dy = 2.0 + thrust * p_sin;
-                            r.body_deg = [-4.0, -9.0, 14.0, 16.0, 8.0, 1.0][i];
-                            r.body_dx = [-1.0, -2.5, 4.0, 4.5, 2.0, 0.0][i] * p_cos.max(0.35);
+                            r.body_deg = [-4.0, -8.0, 14.0, 16.0, 8.0, 1.0][i];
+                            r.body_dx = [-0.8, -2.0, 3.8, 4.2, 1.8, 0.0][i] * p_cos.max(0.35);
                             r.body_dy = [0.0, 0.0, 1.2, 1.4, 0.6, 0.0][i] * p_sin;
                             r.front_leg_deg = [-4.0, -10.0, 26.0, 28.0, 14.0, 4.0][i];
                             r.back_leg_deg = [4.0, 10.0, -24.0, -26.0, -12.0, -4.0][i];
                         }
                         _ => {
                             // Rapid two-handed pitchfork double-jab directly toward target!
-                            let thrust = [-4.5, 9.0, -2.0, 12.0, 4.5, -1.0][i];
+                            let thrust = [-2.4, 5.8, -1.2, 7.4, 3.0, -0.4][i];
                             r.weapon_deg = spear_ang + [-5.0, 0.0, -4.0, 2.0, 0.0, -6.0][i];
-                            r.weapon_dx = 6.5 + thrust * p_cos;
+                            r.weapon_dx = 8.4 + thrust * p_cos;
                             r.weapon_dy = 2.0 + thrust * p_sin;
                             r.body_deg = [-3.0, 11.0, 2.0, 15.0, 7.0, 1.0][i];
-                            r.body_dx = [-1.0, 3.0, 0.0, 4.0, 1.5, 0.0][i] * p_cos.max(0.35);
+                            r.body_dx = [-0.8, 2.8, 0.0, 3.8, 1.5, 0.0][i] * p_cos.max(0.35);
                             r.front_leg_deg = [0.0, 18.0, 6.0, 24.0, 12.0, 2.0][i];
                             r.back_leg_deg = [0.0, -16.0, -6.0, -22.0, -10.0, -2.0][i];
                         }
@@ -375,46 +375,47 @@ fn compute_rig_pose(troop: Troop, k: Key, pitch_deg: f32) -> RigPose {
                 }
                 Troop::Macemen => {
                     // MACEMAN: Heavy committed OVERHEAD POUNDING blows straight down onto the target!
-                    // Native mace points UP (-90°). Wind high back (-105°..-125°), then smash hard down into target!
+                    // Native mace points UP (-90°). Cock high over shoulder (-58°..-74°) keeping wrist
+                    // naturally near ear/shoulder, then drive downward & forward onto target!
                     let impact_ang = 90.0 + pitch_deg * 0.65;
                     match k.combo & 2 {
                         0 => {
                             // Crushing heavy overhead morningstar pound onto target
                             r.weapon_deg = [
-                                -22.0,
-                                -108.0,
-                                -124.0,
+                                -16.0,
+                                -58.0,
+                                -74.0,
                                 impact_ang - 12.0,
                                 impact_ang + 14.0,
-                                28.0,
+                                26.0,
                             ][i];
-                            let reach = [-1.5, -4.0, -3.0, 9.0, 8.0, 1.5][i];
-                            r.weapon_dx = 5.0 + reach * p_cos;
-                            r.weapon_dy = [-1.5, -7.5, -8.5, -1.5, 1.0, 0.0][i] + reach.max(0.0) * p_sin * 0.55;
-                            r.body_deg = [-4.0, -14.0, -11.0, 18.0, 14.0, 3.0][i];
-                            r.body_dx = [-0.5, -2.0, -1.0, 4.5, 3.5, 0.5][i];
-                            r.body_dy = [0.0, -1.0, -1.2, 1.5, 1.8, 0.0][i];
+                            let reach = [-0.5, -1.5, -1.0, 7.2, 6.4, 1.2][i];
+                            r.weapon_dx = 4.6 + reach * p_cos;
+                            r.weapon_dy = [-1.5, -5.5, -6.5, -1.0, 1.2, 0.0][i] + reach.max(0.0) * p_sin * 0.50;
+                            r.body_deg = [-4.0, -12.0, -10.0, 18.0, 14.0, 3.0][i];
+                            r.body_dx = [-0.5, -1.8, -1.0, 4.2, 3.2, 0.5][i];
+                            r.body_dy = [0.0, -0.8, -1.0, 1.4, 1.6, 0.0][i];
                             r.front_leg_deg = [0.0, -12.0, -6.0, 26.0, 20.0, 6.0][i];
                             r.back_leg_deg = [0.0, 10.0, 8.0, -24.0, -18.0, -4.0][i];
-                            r.shield_dx = [0.5, 2.5, 3.0, -1.0, -0.5, 0.5][i];
-                            r.shield_dy = [-1.0, -2.5, -2.5, 0.5, 0.5, -0.5][i];
+                            r.shield_dx = [0.5, 2.2, 2.6, -1.0, -0.5, 0.5][i];
+                            r.shield_dy = [-1.0, -2.2, -2.2, 0.5, 0.5, -0.5][i];
                         }
                         _ => {
                             // Buckler shove + crushing downward pound onto target!
-                            r.shield_dx = [0.5, 6.5, 5.5, 1.0, 0.0, 0.5][i];
-                            r.shield_dy = [-1.0, -2.5, -2.0, 0.0, 0.0, -0.5][i];
-                            r.shield_deg = [0.0, 18.0, 12.0, 0.0, 0.0, 0.0][i];
+                            r.shield_dx = [0.5, 5.2, 4.4, 1.0, 0.0, 0.5][i];
+                            r.shield_dy = [-1.0, -2.2, -1.8, 0.0, 0.0, -0.5][i];
+                            r.shield_deg = [0.0, 16.0, 10.0, 0.0, 0.0, 0.0][i];
                             r.weapon_deg = [
                                 -10.0,
-                                -86.0,
-                                -112.0,
+                                -52.0,
+                                -70.0,
                                 impact_ang - 6.0,
                                 impact_ang + 16.0,
-                                24.0,
+                                22.0,
                             ][i];
-                            let reach = [-1.0, -3.5, -2.5, 9.5, 8.5, 1.5][i];
-                            r.weapon_dx = 5.0 + reach * p_cos;
-                            r.weapon_dy = [-1.0, -6.5, -7.5, -1.0, 1.2, 0.0][i] + reach.max(0.0) * p_sin * 0.55;
+                            let reach = [-0.5, -1.2, -0.8, 7.6, 6.8, 1.2][i];
+                            r.weapon_dx = 4.6 + reach * p_cos;
+                            r.weapon_dy = [-1.0, -5.0, -6.0, -0.8, 1.4, 0.0][i] + reach.max(0.0) * p_sin * 0.50;
                             r.body_deg = [0.0, -8.0, -9.0, 16.0, 12.0, 2.0][i];
                             r.front_leg_deg = [0.0, 10.0, -4.0, 26.0, 18.0, 4.0][i];
                             r.back_leg_deg = [0.0, -8.0, 6.0, -22.0, -14.0, -4.0][i];
@@ -426,53 +427,53 @@ fn compute_rig_pose(troop: Troop, k: Key, pitch_deg: f32) -> RigPose {
                     let thrust_ang = 90.0 + pitch_deg;
                     match k.combo & 3 {
                         0 | 3 => {
-                            // High diagonal knightly cleave straight onto target
+                            // High diagonal knightly cleave straight onto target (cocked naturally at -56°..-72°)
                             r.weapon_deg = [
-                                -16.0,
-                                -98.0,
-                                -112.0,
-                                thrust_ang - 16.0,
-                                thrust_ang + 18.0,
-                                32.0,
+                                -12.0,
+                                -56.0,
+                                -72.0,
+                                thrust_ang - 14.0,
+                                thrust_ang + 16.0,
+                                28.0,
                             ][i];
-                            let reach = [-1.0, -3.5, -2.0, 8.0, 7.0, 1.5][i];
+                            let reach = [-0.5, -1.5, -0.8, 6.8, 5.8, 1.2][i];
                             r.weapon_dx = 3.5 + reach * p_cos;
-                            r.weapon_dy = [0.0, -5.0, -5.5, 2.0, 3.0, 0.5][i] + reach.max(0.0) * p_sin * 0.55;
-                            r.body_deg = [-2.0, -10.0, -7.0, 14.0, 10.0, 2.0][i];
-                            r.body_dx = [0.0, -1.5, -0.5, 4.0, 2.5, 0.5][i];
+                            r.weapon_dy = [0.0, -4.5, -5.2, 1.8, 2.8, 0.5][i] + reach.max(0.0) * p_sin * 0.50;
+                            r.body_deg = [-2.0, -9.0, -7.0, 14.0, 10.0, 2.0][i];
+                            r.body_dx = [0.0, -1.5, -0.5, 3.8, 2.5, 0.5][i];
                             r.front_leg_deg = [0.0, -10.0, -5.0, 24.0, 16.0, 6.0][i];
                             r.back_leg_deg = [0.0, 8.0, 6.0, -22.0, -14.0, -4.0][i];
-                            r.shield_dx = [0.5, 3.0, 3.5, -1.0, -0.5, 0.5][i];
-                            r.shield_dy = [-0.5, -2.5, -2.5, 0.5, 0.5, 0.0][i];
+                            r.shield_dx = [0.5, 2.6, 3.0, -1.0, -0.5, 0.5][i];
+                            r.shield_dy = [-0.5, -2.2, -2.2, 0.5, 0.5, 0.0][i];
                         }
                         1 => {
                             // Piercing straight-arm sword lunge directly along target vector!
-                            let thrust = [-3.0, -6.5, 11.0, 12.5, 5.5, 0.5][i];
+                            let thrust = [-2.0, -4.0, 8.8, 9.8, 4.5, 0.5][i];
                             r.weapon_deg = thrust_ang + [-12.0, -4.0, 0.0, 0.0, 2.0, -10.0][i];
-                            r.weapon_dx = 4.0 + thrust * p_cos;
+                            r.weapon_dx = 4.2 + thrust * p_cos;
                             r.weapon_dy = 1.5 + thrust * p_sin;
                             r.body_deg = [-3.0, -7.0, 15.0, 16.0, 8.0, 2.0][i];
-                            r.body_dx = [-1.0, -2.0, 4.5, 5.0, 2.5, 0.5][i] * p_cos.max(0.35);
+                            r.body_dx = [-0.8, -1.8, 4.2, 4.6, 2.2, 0.5][i] * p_cos.max(0.35);
                             r.front_leg_deg = [-4.0, -8.0, 26.0, 28.0, 14.0, 4.0][i];
                             r.back_leg_deg = [4.0, 10.0, -24.0, -26.0, -12.0, -4.0][i];
-                            r.shield_dx = [0.5, 2.0, -2.0, -2.0, -0.5, 0.0][i];
+                            r.shield_dx = [0.5, 1.8, -1.8, -1.8, -0.5, 0.0][i];
                         }
                         _ => {
                             // Kite shield slam + fast targeted cut
-                            r.shield_dx = [0.0, -1.5, 8.0, 6.5, 2.0, 0.0][i];
-                            r.shield_dy = [-0.5, -2.0, -2.5, -1.5, -0.5, 0.0][i];
-                            r.shield_deg = [0.0, -10.0, 18.0, 10.0, 4.0, 0.0][i];
-                            let reach = [-2.0, -3.0, -2.0, 8.5, 6.5, 1.0][i];
+                            r.shield_dx = [0.0, -1.2, 5.8, 4.8, 1.8, 0.0][i];
+                            r.shield_dy = [-0.5, -1.8, -2.2, -1.4, -0.5, 0.0][i];
+                            r.shield_deg = [0.0, -10.0, 16.0, 10.0, 4.0, 0.0][i];
+                            let reach = [-1.0, -1.5, -0.8, 7.2, 5.6, 1.0][i];
                             r.weapon_deg = [
-                                40.0,
-                                -68.0,
-                                -84.0,
+                                32.0,
+                                -48.0,
+                                -64.0,
                                 thrust_ang - 6.0,
                                 thrust_ang + 14.0,
-                                24.0,
+                                22.0,
                             ][i];
                             r.weapon_dx = 3.5 + reach * p_cos;
-                            r.weapon_dy = reach.max(0.0) * p_sin * 0.55;
+                            r.weapon_dy = reach.max(0.0) * p_sin * 0.50;
                             r.body_deg = [0.0, -5.0, 10.0, 14.0, 6.0, 1.0][i];
                             r.front_leg_deg = [0.0, -6.0, 20.0, 24.0, 12.0, 4.0][i];
                             r.back_leg_deg = [0.0, 6.0, -18.0, -20.0, -10.0, -2.0][i];
@@ -481,7 +482,7 @@ fn compute_rig_pose(troop: Troop, k: Key, pitch_deg: f32) -> RigPose {
                 }
                 Troop::Pikemen => {
                     // PIKEMAN: Levels long pike directly along target vector and drives deep two-handed thrusts!
-                    let thrust = [-3.0, -7.5, 12.0, 14.0, 6.0, -0.5][i];
+                    let thrust = [-1.0, -3.0, 6.0, 7.4, 3.2, -0.4][i];
                     let ang_var = if (k.combo & 1) == 0 {
                         [-6.0, -3.0, 0.0, 0.0, -2.0, -8.0][i]
                     } else {
@@ -490,8 +491,8 @@ fn compute_rig_pose(troop: Troop, k: Key, pitch_deg: f32) -> RigPose {
                     r.weapon_deg = pitch_deg + ang_var;
                     r.weapon_dx = thrust * p_cos;
                     r.weapon_dy = thrust * p_sin;
-                    r.body_deg = [-4.0, -9.0, 14.0, 16.0, 8.0, 1.0][i];
-                    r.body_dx = [-1.0, -2.5, 4.0, 4.5, 2.0, 0.0][i] * p_cos.max(0.35);
+                    r.body_deg = [-4.0, -8.0, 14.0, 16.0, 8.0, 1.0][i];
+                    r.body_dx = [-0.8, -2.0, 3.8, 4.2, 1.8, 0.0][i] * p_cos.max(0.35);
                     r.front_leg_deg = [-6.0, -10.0, 26.0, 28.0, 14.0, 4.0][i];
                     r.back_leg_deg = [6.0, 10.0, -24.0, -26.0, -12.0, -4.0][i];
                 }
@@ -500,11 +501,11 @@ fn compute_rig_pose(troop: Troop, k: Key, pitch_deg: f32) -> RigPose {
                     match k.combo & 1 {
                         0 => {
                             // Couched lance charge thrust aimed straight at the target!
-                            let thrust = [-3.0, -6.5, 12.0, 13.5, 5.5, -0.5][i];
+                            let thrust = [-2.0, -4.5, 8.8, 10.0, 4.2, -0.5][i];
                             r.weapon_deg = -pitch_deg + [6.0, 3.0, 0.0, 0.0, 2.0, 8.0][i];
                             r.weapon_dx = -thrust * p_cos;
                             r.weapon_dy = thrust * p_sin;
-                            r.body_dx = -[-1.5, -3.0, 4.5, 5.0, 2.0, 0.0][i] * p_cos.max(0.4);
+                            r.body_dx = -[-1.2, -2.4, 4.0, 4.4, 1.8, 0.0][i] * p_cos.max(0.4);
                             r.body_deg = [2.0, 5.0, -8.0, -9.0, -3.0, 0.0][i];
                             r.front_leg_deg = [-12.0, -22.0, 28.0, 32.0, 14.0, 4.0][i];
                             r.back_leg_deg = [10.0, 18.0, -24.0, -28.0, -12.0, -4.0][i];
@@ -512,17 +513,17 @@ fn compute_rig_pose(troop: Troop, k: Key, pitch_deg: f32) -> RigPose {
                         _ => {
                             // High overhead cavalry lance strike aimed down onto target!
                             r.weapon_deg = [
-                                18.0,
-                                60.0,
-                                72.0,
-                                -pitch_deg - 12.0,
-                                -pitch_deg - 24.0,
-                                14.0,
+                                16.0,
+                                46.0,
+                                56.0,
+                                -pitch_deg - 10.0,
+                                -pitch_deg - 20.0,
+                                12.0,
                             ][i];
-                            let reach = [-1.5, -3.0, -1.5, 8.0, 6.5, 1.0][i];
+                            let reach = [-1.0, -2.0, -1.0, 6.8, 5.6, 1.0][i];
                             r.weapon_dx = -reach * p_cos;
-                            r.weapon_dy = [0.0, -4.5, -5.0, 2.0, 3.0, 0.5][i] + reach.max(0.0) * p_sin * 0.5;
-                            r.body_deg = [2.0, 9.0, 7.0, -9.0, -6.0, -1.0][i];
+                            r.weapon_dy = [0.0, -3.5, -4.0, 1.8, 2.6, 0.5][i] + reach.max(0.0) * p_sin * 0.45;
+                            r.body_deg = [2.0, 8.0, 6.0, -9.0, -6.0, -1.0][i];
                             r.front_leg_deg = [0.0, 16.0, 20.0, -16.0, -10.0, 0.0][i];
                             r.back_leg_deg = [0.0, -12.0, -14.0, 14.0, 8.0, 0.0][i];
                         }
@@ -878,13 +879,13 @@ fn paint(p: &mut Pixmap, k: Key) {
         ((shx - 1.2 * sx_sign, shy + 0.8), knife_pt(-1.6, 0.0))
     } else {
         match k.troop {
-            Troop::Peasants => (weap_pt(0.0, -8.0), weap_pt(0.0, 22.0)),
+            Troop::Peasants => (weap_pt(0.0, -18.0), weap_pt(0.0, 16.0)),
             Troop::Archers => (
                 weap_pt(4.0, 0.0),
                 weap_pt(-10.0 - rig.bow_draw * 28.0, 0.0),
             ),
             Troop::Crossbowmen => (weap_pt(14.0, 4.0), weap_pt(-18.0, 4.0)),
-            Troop::Pikemen => (weap_pt(12.0, 0.0), weap_pt(-18.0, 0.0)),
+            Troop::Pikemen => (weap_pt(18.0, 0.0), weap_pt(-14.0, 0.0)),
             Troop::Macemen => ((shx - 1.2 * sx_sign, shy + 0.8), weap_pt(0.0, 22.0)),
             Troop::Swordsmen => ((shx - 1.2 * sx_sign, shy + 0.8), weap_pt(0.0, 24.0)),
             Troop::Knights => ((shx + 1.2 * sx_sign, shy + 0.8), weap_pt(16.0, 0.0)),
@@ -952,6 +953,10 @@ fn paint(p: &mut Pixmap, k: Key) {
         (rig.front_leg_deg * sx_sign).to_radians(),
     );
 
+    // True forward horizontal direction in screen space (+1 facing right, -1 facing left).
+    // Foot troops face right natively (`fwd = sx_sign`); mounted Knights face left natively (`fwd = -sx_sign`).
+    let fwd = if mounted { -sx_sign } else { sx_sign };
+
     // 2b. Far/Off-hand Articulated IK Arm behind torso (for shield/bow/forward shaft grip!)
     let far_arm_in_front = matches!(k.troop, Troop::Peasants | Troop::Pikemen) || k.motion == 6;
     if !far_arm_in_front && k.motion != 5 {
@@ -961,7 +966,7 @@ fn paint(p: &mut Pixmap, k: Key) {
             far_hand,
             arm_len.0,
             arm_len.1,
-            sx_sign,
+            fwd,
             scale_rgb(sleeve_col, 0.82 * shade),
             scale_rgb(cuff_col, 0.84 * shade),
             scale_rgb(hand_col, 0.88 * shade),
@@ -1070,7 +1075,7 @@ fn paint(p: &mut Pixmap, k: Key) {
                 far_hand,
                 arm_len.0,
                 arm_len.1,
-                sx_sign,
+                fwd,
                 scale_rgb(sleeve_col, 0.90 * shade),
                 scale_rgb(cuff_col, 0.92 * shade),
                 scale_rgb(hand_col, 0.96 * shade),
@@ -1083,7 +1088,7 @@ fn paint(p: &mut Pixmap, k: Key) {
             near_hand,
             arm_len.0,
             arm_len.1,
-            sx_sign,
+            fwd,
             scale_rgb(sleeve_col, shade),
             scale_rgb(cuff_col, shade),
             scale_rgb(hand_col, shade),
@@ -1106,7 +1111,9 @@ fn scale_rgb(c: Rgb, mul: f32) -> Rgb {
 }
 
 /// Analytical 2-bone Inverse Kinematics arm (upper sleeve + bent elbow + forearm + gripping hand)
-/// rendered cleanly at 3x scale so every soldier's arms & hands physically move with their weapon!
+/// with strict human elbow hinge anatomy: the elbow pole always points backward-and-downward
+/// (`(-fwd * 0.86, +0.51)`) relative to the soldier's true facing direction `fwd`, so arms can
+/// NEVER hyper-extend or bend backwards across any 360° swing, thrust, bow draw, or guard pose!
 #[allow(clippy::too_many_arguments)]
 fn draw_ik_arm(
     p: &mut Pixmap,
@@ -1114,7 +1121,7 @@ fn draw_ik_arm(
     hand: (f32, f32),
     l1: f32,
     l2: f32,
-    sx_sign: f32,
+    fwd: f32,
     upper_col: Rgb,
     fore_col: Rgb,
     hand_col: Rgb,
@@ -1122,21 +1129,40 @@ fn draw_ik_arm(
     let dx = hand.0 - sh.0;
     let dy = hand.1 - sh.1;
     let raw_d = dx.hypot(dy).max(0.5);
-    let max_reach = (l1 + l2) * 0.98;
-    // If target hand is slightly beyond natural reach, clamp elbow smoothly along the line
-    let d = raw_d.min(max_reach);
+    let max_reach = (l1 + l2) * 0.97;
+    // If target hand is slightly beyond natural reach, scale both bones proportionally along the
+    // reach vector so the forearm never stretches out of proportion and the elbow never snaps!
+    let (eff_l1, eff_l2, d) = if raw_d > max_reach {
+        let stretch = raw_d / max_reach;
+        (l1 * stretch, l2 * stretch, raw_d)
+    } else {
+        (l1, l2, raw_d.max(1.2))
+    };
     let ux = dx / raw_d;
     let uy = dy / raw_d;
 
-    // Law of cosines for exact elbow bend (elbows naturally drop downward & back!)
-    let cos_a = ((l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)).clamp(-1.0, 1.0);
+    // Law of cosines for exact anatomical elbow joint
+    let cos_a = ((eff_l1 * eff_l1 + d * d - eff_l2 * eff_l2) / (2.0 * eff_l1 * d)).clamp(-1.0, 1.0);
     let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
-    // Pick the perpendicular direction that drops the elbow downward (+Y)
+
+    // Anatomical human elbow hinge pole vector: 86% BACKWARD (-fwd), 51% DOWNWARD (+Y).
+    // Satisfies human elbow mechanics across all quadrants:
+    //   - forward reach / shield / bow hold -> elbow drops DOWN
+    //   - overhead wind-up -> elbow points BACK-DOWN behind shoulder
+    //   - hanging at side / low strike -> elbow bends gently BACK (never forward!)
+    //   - rear spear / bowstring draw -> elbow bends BACK behind torso (never forward into ribs!)
     let px1 = -uy;
     let py1 = ux;
-    let bend = if py1 > 0.0 || (py1.abs() < 0.15 && px1 * sx_sign < 0.0) { 1.0 } else { -1.0 };
-    let ex = sh.0 + (ux * cos_a + px1 * bend * sin_a) * l1;
-    let ey = sh.1 + (uy * cos_a + py1 * bend * sin_a) * l1;
+    let pole_x = -fwd * 0.86;
+    let pole_y = 0.51;
+    let dot1 = px1 * pole_x + py1 * pole_y;
+    let bend = if dot1 >= 0.0 { 1.0 } else { -1.0 };
+
+    // When hand is very close to shoulder (e.g. tucked close to chest/chin), softly temper
+    // lateral elbow flare so the elbow stays compact and natural instead of jutting far out.
+    let close_scale = (raw_d / 3.6).clamp(0.45, 1.0);
+    let ex = sh.0 + (ux * cos_a + px1 * bend * sin_a * close_scale) * eff_l1;
+    let ey = sh.1 + (uy * cos_a + py1 * bend * sin_a * close_scale) * eff_l1;
 
     let t = Transform::from_scale(SCALE as f32, SCALE as f32);
     let mut paint = Paint { anti_alias: true, ..Paint::default() };
