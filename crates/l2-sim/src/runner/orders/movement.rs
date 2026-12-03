@@ -141,9 +141,14 @@ impl BattleRunner {
             self.fighters[i].delay = 0;
         }
         if self.fighters[i].delay > 0 {
-            self.fighters[i].delay -= 1;
-            self.fighters[i].anim = Motion::Idle;
-            return;
+            // Never stay frozen in a bump/path wait while an enemy stands immediately adjacent!
+            if self.adjacent_enemy(i).is_some() {
+                self.fighters[i].delay = 0;
+            } else {
+                self.fighters[i].delay -= 1;
+                self.fighters[i].anim = Motion::Idle;
+                return;
+            }
         }
 
         if self.fill_moat_tick(i) {
@@ -281,11 +286,16 @@ impl BattleRunner {
             }
             let facing = self.fighters[i].facing;
             self.strike(i, facing);
+            let (a, b) = (self.fighters[i].sim, self.fighters[enemy].sim);
+            let already_fighting = self.sim.figures[b].state == State::Melee;
             let (ua, ub) = (self.unit_of(i), self.unit_of(enemy));
             self.join_melee(ua);
-            self.join_melee(ub);
-            let (a, b) = (self.fighters[i].sim, self.fighters[enemy].sim);
-            self.sim.engage(a, b);
+            if !already_fighting {
+                self.join_melee(ub);
+            }
+            // Use `engage_stepped` so flanking an already-engaged enemy does NOT steal their duel
+            // and freeze the first friendly soldier in `Role::Defending`!
+            self.sim.engage_stepped(a, b);
             return;
         }
 
@@ -301,10 +311,18 @@ impl BattleRunner {
                 return;
             }
         } else if self.fighters[i].at_target() {
-            self.stand(i);
-            self.fighters[i].progress = Progress::default();
-            self.fire_tick(i);
-            return;
+            // If an idle melee soldier stands right beside a friendly soldier who is under melee
+            // attack (2 tiles from that enemy), step into an open flanking cell to assist instead
+            // of watching passively (without dissolving the unit into `State::Chasing`).
+            if let Some(flank_cell) = self.nearby_ally_flank_cell(i) {
+                self.fighters[i].target = flank_cell;
+                self.fighters[i].path.clear();
+            } else {
+                self.stand(i);
+                self.fighters[i].progress = Progress::default();
+                self.fire_tick(i);
+                return;
+            }
         }
 
         // Melee_AdjacentEnemyDir 0x004972F9 runs before the path direction, 00480000.c:6416-6421 [V]

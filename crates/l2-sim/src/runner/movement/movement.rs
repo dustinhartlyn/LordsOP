@@ -369,5 +369,132 @@ impl BattleRunner {
         }
         None
     }
+
+    fn can_flank_step(&self, i: usize, nx: i32, ny: i32) -> bool {
+        if !(0..DIM as i32).contains(&nx) || !(0..DIM as i32).contains(&ny) {
+            return false;
+        }
+        let dst = ny as usize * DIM + nx as usize;
+        if self.blocked[dst] || self.occupant[dst].is_some() {
+            return false;
+        }
+        let src = self.fighters[i].y as usize * DIM + self.fighters[i].x as usize;
+        if !crate::movement::can_step_elevation(
+            self.field.cells[src].elevation as i32,
+            self.field.cells[dst].elevation as i32,
+        ) {
+            return false;
+        }
+        let castle =
+            crate::siege::FLAG_WALL | crate::siege::FLAG_DRAWBRIDGE | crate::siege::FLAG_KEEP;
+        !(self.siege.is_siege && self.field.cells[dst].flags & castle != 0)
+    }
+
+    /// Look in the 8 immediately adjacent cells for a friendly soldier locked in `State::Melee`
+    /// whose alive, non-siege opponent is within 2 cells of `i`, and return a free passable step
+    /// cell `(fx, fy)` that lets this idle melee soldier flank the attacker instead of watching
+    /// passively (without dissolving the player's unit into `State::Chasing`).
+    pub(crate) fn nearby_ally_flank_cell(&self, i: usize) -> Option<(u8, u8)> {
+        const ORDER: [(i32, i32); 8] = [
+            (0, -1),
+            (-1, -1),
+            (1, -1),
+            (-1, 0),
+            (1, 0),
+            (-1, 1),
+            (1, 1),
+            (0, 1),
+        ];
+        let f = &self.fighters[i];
+        if f.troop.is_siege() || WEAPON_CLASS[f.troop.index()] != 0 {
+            return None;
+        }
+        let sim = f.sim;
+        if self.sim.figures[sim].state != State::Idle {
+            return None;
+        }
+        let unit = self.unit_of(i);
+        if unit != 0 && self.modern.mode(unit).passive {
+            return None;
+        }
+        let (mx, my) = (f.x as i32, f.y as i32);
+        let mut best_wrap: Option<((u8, u8), i32)> = None;
+        for (dx, dy) in ORDER {
+            let ax = mx + dx;
+            let ay = my + dy;
+            if !(0..DIM as i32).contains(&ax) || !(0..DIM as i32).contains(&ay) {
+                continue;
+            }
+            let Some(ally_idx) = self.occupant[ay as usize * DIM + ax as usize] else { continue };
+            let ally_idx = ally_idx as usize;
+            if ally_idx == i || self.fighters[ally_idx].side != f.side || !self.is_alive(ally_idx) {
+                continue;
+            }
+            let ally_sim = &self.sim.figures[self.fighters[ally_idx].sim];
+            if ally_sim.state != State::Melee {
+                continue;
+            }
+            let Some(opp_sim) = ally_sim.opponent else { continue };
+            if opp_sim >= self.sim.figures.len() {
+                continue;
+            }
+            let opp = &self.sim.figures[opp_sim];
+            if !opp.is_alive() || opp.owner == ally_sim.owner || opp.troop.is_siege() {
+                continue;
+            }
+            let Some(of) = self
+                .fighters
+                .iter()
+                .find(|fi| fi.sim == opp_sim && self.sim.figures[fi.sim].is_alive())
+            else {
+                continue;
+            };
+            let (ex, ey) = (of.x as i32, of.y as i32);
+            let cur_cheb = (ex - mx).abs().max((ey - my).abs());
+            if cur_cheb > 2 {
+                continue;
+            }
+            let cur_d2 = (ex - mx) * (ex - mx) + (ey - my) * (ey - my);
+
+            // Priority 1: a free passable cell adjacent to BOTH `i` and `E` (1-step flank straight into melee).
+            let mut best_direct: Option<((u8, u8), i32)> = None;
+            for (sdx, sdy) in ORDER {
+                let nx = mx + sdx;
+                let ny = my + sdy;
+                if (ex - nx).abs().max((ey - ny).abs()) <= 1 && self.can_flank_step(i, nx, ny) {
+                    let d2 = (ex - nx) * (ex - nx) + (ey - ny) * (ey - ny);
+                    if best_direct.map_or(true, |(_, bd)| d2 < bd) {
+                        best_direct = Some(((nx as u8, ny as u8), d2));
+                    }
+                }
+            }
+            if let Some((cell, _)) = best_direct {
+                return Some(cell);
+            }
+
+            // Priority 2: e.g. diagonal `[E] [A] [B]` where the sole shared cell is occupied by `A`.
+            // Step around `A` into a cell closer to `E` that can reach an open cell next to `E` on the next step.
+            for (sdx, sdy) in ORDER {
+                let nx = mx + sdx;
+                let ny = my + sdy;
+                let d2 = (ex - nx) * (ex - nx) + (ey - ny) * (ey - ny);
+                if d2 >= cur_d2 || !self.can_flank_step(i, nx, ny) {
+                    continue;
+                }
+                if (ax - nx).abs().max((ay - ny).abs()) > 1 {
+                    continue;
+                }
+                let reaches_open_flank = ORDER.iter().any(|&(edx, edy)| {
+                    let fx = ex + edx;
+                    let fy = ey + edy;
+                    (fx - nx).abs().max((fy - ny).abs()) <= 1 && self.can_flank_step(i, fx, fy)
+                });
+                if reaches_open_flank && best_wrap.map_or(true, |(_, bd)| d2 < bd) {
+                    best_wrap = Some(((nx as u8, ny as u8), d2));
+                }
+            }
+        }
+        best_wrap.map(|(cell, _)| cell)
+    }
 }
 

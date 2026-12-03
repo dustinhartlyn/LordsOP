@@ -188,3 +188,164 @@ fn of_two_attackers_the_one_whose_tick_it_is_gives_way() {
     assert_eq!(bt.figures[1].role, Role::Defending);
     assert_eq!(bt.figures[0].recovery_counter, 5, "a defender does not wear the other down");
 }
+
+fn place(r: &mut BattleRunner, idx: usize, x: u8, y: u8) {
+    let old = r.fighters[idx].y as usize * DIM + r.fighters[idx].x as usize;
+    if r.occupant[old] == Some(idx as u16) {
+        r.occupant[old] = None;
+    }
+    let f = &mut r.fighters[idx];
+    f.x = x;
+    f.y = y;
+    f.target = (x, y);
+    f.path.clear();
+    f.progress = Progress::default();
+    r.occupant[y as usize * DIM + x as usize] = Some(idx as u16);
+}
+
+#[test]
+fn flanking_an_engaged_enemy_keeps_both_allies_fighting() {
+    let mut r = BattleRunner::deploy_armies(
+        blank_field(),
+        DEFAULT_SEED,
+        Army { troops: &[(Troop::Swordsmen, 16)], owner: 2, human: true },
+        Army { troops: &[(Troop::Knights, 16)], owner: 1, human: true },
+    );
+    let allies: Vec<usize> = (0..r.fighters.len()).filter(|&i| r.fighters[i].side == SIDE_A).collect();
+    let enemy = (0..r.fighters.len()).find(|&i| r.fighters[i].side == SIDE_B).unwrap();
+    let (a, b) = (allies[0], allies[1]);
+    place(&mut r, enemy, 20, 20);
+    place(&mut r, a, 21, 20);
+    place(&mut r, b, 20, 21);
+
+    let (asim, bsim, esim) = (r.fighters[a].sim, r.fighters[b].sim, r.fighters[enemy].sim);
+    r.sim.engage(esim, asim);
+    assert_eq!(r.sim.figures[asim].role, Role::Defending);
+    assert_eq!(r.sim.figures[esim].opponent, Some(asim));
+
+    // Flanker B steps adjacent to E: must join as Attacking without stealing E's mutual duel from A.
+    r.step_one(b);
+    assert_eq!(r.sim.figures[bsim].state, State::Melee);
+    assert_eq!(r.sim.figures[bsim].opponent, Some(esim));
+    assert_eq!(r.sim.figures[bsim].role, Role::Attacking);
+    assert_eq!(
+        r.sim.figures[esim].opponent,
+        Some(asim),
+        "flanker must not steal the duel and strand A in Defending"
+    );
+
+    // Over subsequent ticks, A swaps into Attacking normally and B stays Attacking.
+    let mut a_attacked = false;
+    for _ in 0..80 {
+        r.step_one(enemy);
+        r.step_one(a);
+        r.step_one(b);
+        if r.sim.figures[asim].role == Role::Attacking {
+            a_attacked = true;
+        }
+        if r.sim.figures[bsim].state == State::Melee {
+            assert_eq!(r.sim.figures[bsim].role, Role::Attacking);
+        }
+    }
+    assert!(a_attacked, "first defender A must swap back to Attacking during 2v1 melee");
+}
+
+#[test]
+fn delayed_soldier_immediately_fights_adjacent_enemy() {
+    let mut r = BattleRunner::deploy_armies(
+        blank_field(),
+        DEFAULT_SEED,
+        Army { troops: &[(Troop::Swordsmen, 1)], owner: 2, human: true },
+        Army { troops: &[(Troop::Pikemen, 1)], owner: 1, human: true },
+    );
+    let a = (0..r.fighters.len()).find(|&i| r.fighters[i].side == SIDE_A).unwrap();
+    let e = (0..r.fighters.len()).find(|&i| r.fighters[i].side == SIDE_B).unwrap();
+    place(&mut r, e, 20, 20);
+    place(&mut r, a, 21, 20);
+    r.fighters[a].delay = 50;
+
+    r.step_one(a);
+    assert_eq!(r.fighters[a].delay, 0, "adjacent enemy must cancel bump/path delay");
+    assert_eq!(r.sim.figures[r.fighters[a].sim].state, State::Melee);
+    assert_eq!(r.sim.figures[r.fighters[a].sim].opponent, Some(r.fighters[e].sim));
+}
+
+#[test]
+fn idle_melee_neighbor_flanks_enemy_attacking_adjacent_comrade() {
+    let mut r = BattleRunner::deploy_armies(
+        blank_field(),
+        DEFAULT_SEED,
+        Army { troops: &[(Troop::Swordsmen, 16)], owner: 2, human: true },
+        Army { troops: &[(Troop::Knights, 16)], owner: 1, human: true },
+    );
+    let allies: Vec<usize> = (0..r.fighters.len()).filter(|&i| r.fighters[i].side == SIDE_A).collect();
+    let enemy = (0..r.fighters.len()).find(|&i| r.fighters[i].side == SIDE_B).unwrap();
+    let (a, b) = (allies[0], allies[1]);
+    place(&mut r, enemy, 20, 20);
+    place(&mut r, a, 21, 20);
+    place(&mut r, b, 22, 20);
+    // Keep any extra deployed figures well out of the way.
+    for (k, &idx) in allies.iter().skip(2).enumerate() {
+        place(&mut r, idx, 60 + k as u8, 60);
+    }
+
+    let (asim, bsim, esim) = (r.fighters[a].sim, r.fighters[b].sim, r.fighters[enemy].sim);
+    r.sim.engage(esim, asim);
+
+    let mut saw_chasing = false;
+    for _ in 0..80 {
+        r.step_one(enemy);
+        r.step_one(a);
+        r.step_one(b);
+        if r.sim.figures[bsim].state == State::Chasing {
+            saw_chasing = true;
+        }
+        if r.sim.figures[bsim].state == State::Melee {
+            break;
+        }
+    }
+    assert!(!saw_chasing, "flank assist must not dissolve the player unit into Chasing");
+    assert!(r.is_alive(a), "comrade A should still be alive when B flanks in");
+    assert_eq!(r.sim.figures[bsim].state, State::Melee, "neighbor B should step in and attack E");
+    assert_eq!(r.sim.figures[bsim].opponent, Some(esim));
+}
+
+#[test]
+fn passive_hold_unit_and_archers_do_not_auto_flank_from_two_cells() {
+    // Hold-ordered melee soldier does not auto-flank from 2 cells away.
+    let mut r = BattleRunner::deploy_armies(
+        blank_field(),
+        DEFAULT_SEED,
+        Army { troops: &[(Troop::Swordsmen, 16)], owner: 2, human: true },
+        Army { troops: &[(Troop::Knights, 16)], owner: 1, human: true },
+    );
+    r.settle();
+    let allies: Vec<usize> = (0..r.fighters.len()).filter(|&i| r.fighters[i].side == SIDE_A).collect();
+    let enemy = (0..r.fighters.len()).find(|&i| r.fighters[i].side == SIDE_B).unwrap();
+    let (a, b) = (allies[0], allies[1]);
+    place(&mut r, enemy, 20, 20);
+    place(&mut r, a, 21, 20);
+    place(&mut r, b, 22, 20);
+    r.settle();
+    let u = r.unit_of(b);
+    let owner = r.sim.figures[r.fighters[b].sim].owner;
+    assert!(r.command(owner, &[u as u8], Verb::Hold, (22, 20), None, false).is_some());
+    r.sim.engage(r.fighters[enemy].sim, r.fighters[a].sim);
+    assert_eq!(r.nearby_ally_flank_cell(b), None, "Verb::Hold must suppress auto-flank");
+
+    // Archer standing 2 cells away behind a friendly swordsman does not rush into melee.
+    let mut r2 = BattleRunner::deploy_armies(
+        blank_field(),
+        DEFAULT_SEED,
+        Army { troops: &[(Troop::Swordsmen, 1), (Troop::Archers, 1)], owner: 2, human: true },
+        Army { troops: &[(Troop::Knights, 1)], owner: 1, human: true },
+    );
+    let sword = (0..r2.fighters.len()).find(|&i| r2.fighters[i].troop == Troop::Swordsmen).unwrap();
+    let archer = (0..r2.fighters.len()).find(|&i| r2.fighters[i].troop == Troop::Archers).unwrap();
+    let foe = (0..r2.fighters.len()).find(|&i| r2.fighters[i].troop == Troop::Knights).unwrap();
+    place(&mut r2, foe, 20, 20);
+    place(&mut r2, sword, 21, 20);
+    place(&mut r2, archer, 22, 20);
+    r2.sim.engage(r2.fighters[foe].sim, r2.fighters[sword].sim);
+    assert_eq!(r2.nearby_ally_flank_cell(archer), None, "archers must not charge in from 2 cells");
+}

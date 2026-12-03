@@ -66,8 +66,11 @@ pub fn tick(figs: &mut [Figure], idx: usize) {
     let mutual = other.opponent == Some(idx);
 
     // 00490000.c:1791: `if (scan == cur && other.role == 1) cur.role = 2` [V]
+    // Non-mutual flankers (2v1 / 3v1) are never left stuck in `Defending` against an enemy facing someone else.
     if mutual && other.role == Role::Attacking {
         me.role = Role::Defending;
+    } else if !mutual {
+        me.role = Role::Attacking;
     }
 
     if me.recovery_counter <= 0 {
