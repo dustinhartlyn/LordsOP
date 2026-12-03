@@ -345,7 +345,15 @@ impl Screen for BattlefieldScreen {
             if self.ground == scene::Ground::Field {
                 crate::original::draw_field_detail(canvas, &live.runner.field, cam);
             } else {
-                crate::original::draw_siege_detail(canvas, &live.runner.field, cam, self.ground);
+                crate::original::draw_siege_detail(
+                    canvas,
+                    &live.runner.field,
+                    &live.runner.siege,
+                    cam,
+                    self.ground,
+                    side0,
+                    live.runner.tick,
+                );
             }
             // Draw alive fighters back-to-front using native AoE2/EE soldiers & siege engines
             let mut order: Vec<usize> = (0..live.runner.fighters.len())
