@@ -1438,37 +1438,18 @@ pub(crate) fn room_backdrop(canvas: &mut Canvas, name: &str) -> bool {
             // Dramatic sunlit medieval battlefield painting behind muster UI
             let ev = art_pack::events_quad();
             art_pack::blit_region_to_canvas(canvas, ev, 480, 360, 480, 360, 0, 0, 640, 480, true);
-            rule(canvas, 0, 0, 640, 480, [16, 12, 8, 96]);
+            rule(canvas, 0, 0, 640, 480, [14, 11, 8, 128]);
             if custom {
-                panel(canvas, 13, 81, 205, 389, Surface::Stone, Border::RivetedGold);
-                panel(canvas, 222, 82, 211, 385, Surface::Stone, Border::RivetedGold);
-                for (row, icon_idx) in [9, 10, 7, 7, 7, 10, 8].into_iter().enumerate() {
-                    icon_badge(canvas, 20, 102 + row as i32 * 30, 24, 24, icon_idx);
-                }
-                for y in [150, 373] {
-                    panel(canvas, 280, y, 124, 26, Surface::Bronze, Border::Gold);
-                }
-                panel(canvas, 267, 423, 32, 32, Surface::Bronze, Border::Gold);
+                // Two-column Armies editor: left unit muster + right battle/forces panel
+                panel(canvas, 11, 14, 225, 455, Surface::Stone, Border::RivetedGold);
+                panel(canvas, 242, 14, 194, 455, Surface::Stone, Border::RivetedGold);
             } else {
-                panel(canvas, 11, 80, 425, 389, Surface::Stone, Border::RivetedGold);
-                for x in [11, 278] {
-                    panel(canvas, x, 259, 158, 45, Surface::DarkOak, Border::Gold);
-                }
-                for (i, x) in [20, 275].into_iter().enumerate() {
-                    panel(canvas, x, 350, 160, 92, Surface::DarkOak, Border::Gold);
-                    mini_shield(canvas, x + 52, 358, 56, 62, if i == 0 { 0 } else { 4 });
-                }
+                // Unified map briefing, live map preview, role selector, and compact army cards
+                panel(canvas, 11, 14, 425, 455, Surface::Stone, Border::RivetedGold);
             }
             // Right Battle Ledger column
-            panel(canvas, 444, 80, 194, 389, Surface::DarkOak, Border::RivetedGold);
-            panel(canvas, 463, 174, 167, 117, Surface::Stone, Border::Gold);
-            for (i, y) in [291, 322, 353, 384].into_iter().enumerate() {
-                panel(canvas, 463, y, 167, 30, Surface::Stone, Border::Bevel);
-                icon_badge(canvas, 466, y + 3, 24, 24, [8, 7, 10, 9][i]);
-            }
-            for x in [461, 519, 577] {
-                panel(canvas, x, 422, 56, 52, Surface::Bronze, Border::Gold);
-            }
+            panel(canvas, 444, 14, 194, 455, Surface::DarkOak, Border::RivetedGold);
+            panel(canvas, 463, 174, 167, 115, Surface::Stone, Border::Gold);
             true
         }
         "merchant.pl8" => {

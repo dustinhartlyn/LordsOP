@@ -54,7 +54,32 @@ impl SetupScreen {
     /// `Widget_Draw(0, 0, &DAT_004DE000, DAT_0056D5C0)` (`004b0000.c:7100`),
     /// drawn only under the same `DAT_0056899C == 1` guard.
     pub(crate) fn paint_custom_count_buttons(&self, canvas: &mut Canvas, pen: &Pen) {
+        let detail = pen.assets.original && canvas.has_detail();
         let rows = if self.skirmish.kind == 2 { STRENGTH_WEIGHT.len() } else { 7 };
+        if detail {
+            let (mine, _) = self.skirmish.fill_armies(&self.troops);
+            for row in 0..rows {
+                let y = COUNT_Y0 + row as i32 * COUNT_PITCH;
+                let can_buy = self.skirmish.may_buy(&self.troops, row);
+                let can_sell = mine.counts[row] > 0;
+                for col in 0..4 {
+                    let enabled = if col == ONE_MORE || col == ALL_MORE {
+                        can_buy
+                    } else {
+                        can_sell
+                    };
+                    crate::original::draw_count_button(
+                        canvas,
+                        COUNT_X[col],
+                        y,
+                        COUNT_SIDE,
+                        col,
+                        enabled,
+                    );
+                }
+            }
+            return;
+        }
         for row in 0..rows {
             let y = COUNT_Y0 + row as i32 * COUNT_PITCH;
             for col in 0..4 {
@@ -133,8 +158,20 @@ impl Skirmish {
             crate::screens::setup::ONE_FEWER => {
                 self.sell_one(table, slot);
             }
-            crate::screens::setup::ALL_MORE => while self.buy_one(table, slot) {},
-            _ => while self.sell_one(table, slot) {},
+            crate::screens::setup::ALL_MORE => {
+                for _ in 0..10_000 {
+                    if !self.buy_one(table, slot) {
+                        break;
+                    }
+                }
+            }
+            _ => {
+                for _ in 0..10_000 {
+                    if !self.sell_one(table, slot) {
+                        break;
+                    }
+                }
+            }
         }
     }
 

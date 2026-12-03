@@ -9,6 +9,7 @@ mod figures_detail;
 mod gateway_detail;
 mod missiles_detail;
 mod siege_detail;
+mod skirmish_preview;
 mod world;
 
 pub(crate) fn pictures(_palette: &l2_formats::Palette) -> Vec<l2_formats::cursors::Picture> {
@@ -23,6 +24,9 @@ pub(crate) use gateway_detail::{
 };
 pub(crate) use missiles_detail::draw_missile;
 pub(crate) use siege_detail::draw_siege_detail;
+pub(crate) use skirmish_preview::{
+    draw_count_button, draw_scroll_arrow, draw_siege_engine_badge, draw_skirmish_preview,
+};
 pub(crate) use world::{minimaps, COUNTY_NAMES, MAP_NAMES};
 
 pub(crate) fn asset(name: &str) -> Option<Vec<u8>> {

@@ -52,26 +52,25 @@ impl SetupScreen {
         for (y, d) in [(181, -1), (266, 1)] {
             v.push((Rect::new(604, y, 20, 20), Action::Skirmish(SkirmishArm::Scroll(d))));
         }
-        for (kind, y) in [(2usize, 291), (0, 322), (1, 353), (3, 384)] {
-            v.push((Rect::new(463, y, 30, 30), Action::Skirmish(SkirmishArm::Kind(kind))));
+        for (kind, y) in [(2usize, 291), (0, 322), (1, 353)] {
+            v.push((Rect::new(463, y, 167, 30), Action::Skirmish(SkirmishArm::Kind(kind))));
         }
+        v.push((Rect::new(463, 384, 30, 30), Action::Skirmish(SkirmishArm::Kind(3))));
         v.push((Rect::new(495, 384, 141, 30), Action::Skirmish(SkirmishArm::OpenFiles)));
         if self.skirmish.custom {
-            for (i, y) in [150, 373].iter().enumerate() {
+            for (i, y) in [212, 336].iter().enumerate() {
                 v.push((
-                    Rect::new(280, *y, 124, 26),
+                    Rect::new(258, *y, 162, 30),
                     Action::Skirmish(SkirmishArm::Cycle(i + 1)),
                 ));
             }
-            v.push((Rect::new(267, 423, 32, 32), Action::Skirmish(SkirmishArm::Sides)));
+            v.push((Rect::new(250, 392, 178, 66), Action::Skirmish(SkirmishArm::Sides)));
             return;
         }
-        for x in [11, 278] {
-            v.push((Rect::new(x, 259, 158, 45), Action::Skirmish(SkirmishArm::Sides)));
-        }
-        for (i, x) in [20, 275].iter().enumerate() {
+        v.push((Rect::new(11, 259, 425, 48), Action::Skirmish(SkirmishArm::Sides)));
+        for (i, x) in [20, 241].iter().enumerate() {
             v.push((
-                Rect::new(*x, 350, 160, 125),
+                Rect::new(*x, 314, 186, 146),
                 Action::Skirmish(SkirmishArm::Handicap(i + 1)),
             ));
         }

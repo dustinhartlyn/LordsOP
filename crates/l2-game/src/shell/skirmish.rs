@@ -23,11 +23,11 @@ const FIELDS: [(&str, &str, &str); troops::ROWS] = [
     ("Wren Gap", "The narrow way at Wren Gap", "Two scouts reached the gap at dawn. The rival hosts soon followed them."),
     ("Flint Weald", "Muster at Flint Weald", "The smiths have sent enough spare arms to keep both armies in the field. No one plans to give up the weald without a fight."),
     ("West Tor", "The last march to West Tor", "Both commanders have called up their best companies. The field is the last strong position before the coast."),
-    ("Birch Motte", "The stakes of Birch Motte", "Fresh timber crowns a low earthen bank. Break the ring or protect the road through its gate."),
-    ("Juniper Yard", "The Juniper Yard palisade", "The people of the outer farms are sheltering behind the timber wall. The defenders have only a short time to make ready."),
-    ("Hawk Roost", "The hill fort of Hawk Roost", "The fort overlooks an old hunting road. The wall will not defend itself; keep men moving to threatened points."),
-    ("Oak Ward", "The siege of Oak Ward", "The gate has held since the first timber was set. A proper train of engines is coming to test it."),
-    ("Moorgate", "The garrison at Moorgate", "The little stone ward controls a hard road across the moor. Its garrison has seen the approaching army from the west tower."),
+    ("Wooden Palisade", "Wooden Palisade", "Sharpened timber stakes and corner watchtowers guard a packed-earth ward. Storm the wooden gate or hold the palisade."),
+    ("Motte & Bailey", "Motte & Bailey", "A stone keep crowns an earthen motte behind a dry ditch and timber wall. Defend the high ground or breach the outer ring."),
+    ("Stone Keep", "Stone Keep", "A water moat and limestone walls with square corner towers shield a central keep. Fill the ditch and bring up the engines."),
+    ("Stone Castle", "Stone Castle", "Sandstone walls, round corner bastions, and a twin-tower drawbridge gatehouse command the road. Hold the gate or batter through."),
+    ("Royal Castle", "Royal Castle", "Golden walls, flanking round bastions, a working drawbridge, and a soaring royal keep stand as the crown's strongest citadel."),
     ("Tintagel Ford", "Tintagel Ford under siege", "The toll house has become a way station for the army. Neither side intends to leave the ford to its enemy."),
     ("Hearthwall", "The two walls of Hearthwall", "A second line of stone shelters the old kitchens. The cooks remain inside with the garrison."),
     ("Ivory Ward", "The old ward of ivory stone", "The high walls still show the marks of earlier sieges. The new garrison hopes its repairs will hold."),
@@ -80,12 +80,13 @@ pub(super) fn troops() -> Troops {
             defend[n] += scale * (4 - n.min(3) as i16);
         }
         if row >= 20 {
-            attack[7] = 1 + (row - 20) as i16 / 4;
-            attack[8] = (row - 20) as i16 / 5;
-            attack[9] = 1 + (row - 20) as i16 / 6;
+            let tier = row - 20;
+            attack[7] = 1 + (tier as i16 / 2).min(3);
+            attack[8] = if tier >= 2 { 1 + (tier as i16 - 2) / 3 } else { 0 };
+            attack[9] = 1 + (tier as i16 / 3).min(2);
             defend[5] += 18;
-            defend[10] = (row - 20) as i16 / 3;
-            out.advantage[row] = 2 + (row - 20) as i16 / 4;
+            defend[10] = 1 + (tier as i16 / 2).min(4);
+            out.advantage[row] = 2 + (tier as i16) / 4;
         }
         for (side, normal) in [attack, defend].into_iter().enumerate() {
             for (diff, p) in troops::SCALE_PERCENT.into_iter().enumerate() {

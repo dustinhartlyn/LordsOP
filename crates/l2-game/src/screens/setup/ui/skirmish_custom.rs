@@ -1,6 +1,21 @@
 #![allow(unused_imports)]
 use super::*;
 use crate::screens::setup::skirmish::STRENGTH_WEIGHT;
+use l2_view::Clip;
+
+const UNIT_SHORT_NAMES: [&str; 11] = [
+    "Peasant",
+    "X-bow",
+    "Mace",
+    "Sword",
+    "Pike",
+    "Archer",
+    "Knight",
+    "Catapult",
+    "Tower",
+    "Ram",
+    "Boil Oil",
+];
 
 /// What page 12 draws in place of the battle description and the two army
 /// boxes once `DAT_0056899C` is up — `FUN_0042051C` (`00420000.c:124-131`)
@@ -9,15 +24,10 @@ use crate::screens::setup::skirmish::STRENGTH_WEIGHT;
 impl SetupScreen {
     /// **`FUN_00420D40` (`0x00420D40`, `00420000.c:296-325`)** — the
     /// twelve-frame animation, whose only state is
-    /// [`SetupScreen::tick_banner`]'s counter. The anchor moves with the flag:
-    /// `(0xB2, 0xF4)` normally, `(0x10E, 0xCE)` custom.
-    ///
-    /// [`BATTLE_SHEET`] and not `Misc_sel.pl8`: `g_miscCtySheet` on this page
-    /// is what `FUN_00498DCB` (`00490000.c:3999`) left in it.
+    /// [`SetupScreen::tick_banner`]'s counter.
     pub(crate) fn paint_skirmish_banner(&self, canvas: &mut Canvas, pen: &Pen) {
         let (x, y) = BANNER_AT[usize::from(self.skirmish.custom)];
         if pen.assets.original && canvas.has_detail() {
-            crate::original::ui_chrome::icon_badge(canvas, x + 16, y + 6, 40, 40, 7);
             return;
         }
         if let Some(f) =
@@ -31,27 +41,249 @@ impl SetupScreen {
     /// `FUN_00420DE4` (`0x00420DE4`, `00420000.c:330-364`)**, in the painter's
     /// order.
     pub(crate) fn paint_skirmish_custom(&self, ctx: &Ctx, canvas: &mut Canvas, pen: &Pen) {
+        if pen.assets.original && canvas.has_detail() {
+            self.paint_custom_muster_detail(canvas, pen);
+            self.paint_custom_sides_detail(ctx, canvas, pen);
+            self.paint_custom_count_buttons(canvas, pen);
+            return;
+        }
         self.paint_custom_muster(canvas, pen);
         self.paint_custom_sides(ctx, canvas, pen);
         self.paint_custom_count_buttons(canvas, pen);
     }
 
-    /// `FUN_0042130F` — the strength still unspent, the head count, and the
-    /// chosen army's column of counts with each one's strength weight beside it.
-    ///
-    /// **Eleven rows when the category is a castle and seven otherwise**
-    /// (`00420000.c:467-472`): the four siege engines are only offered for a
-    /// siege. The count is `0x20` when it is not zero and `0x3F` when it is;
-    /// the weight beside it is always `0x3F`.
+    /// Native 3x left-column Armies editor (`x = 11..236`, `y = 14..469`).
+    fn paint_custom_muster_detail(&self, canvas: &mut Canvas, pen: &Pen) {
+        let s = &self.skirmish;
+        let (mine, _) = s.fill_armies(&self.troops);
+        let spare = s.spare_strength(&self.troops);
+
+        // Header + role subtitle
+        pen.heading_centred(canvas, 15, 20, 217, "Your Army", font::HIGHLIGHT);
+        let role_sub = if s.local_defends {
+            "Defender Roster"
+        } else {
+            "Attacker Roster"
+        };
+        pen.body_centred(canvas, 15, 43, 217, role_sub, font::TEXT);
+        crate::original::ui_chrome::rule(canvas, 20, 60, 207, 1, [196, 158, 92, 190]);
+
+        // Unspent strength points + total head count bar (y = 64..84)
+        crate::original::ui_chrome::panel(
+            canvas,
+            17,
+            64,
+            213,
+            20,
+            crate::original::ui_chrome::Surface::DarkOak,
+            crate::original::ui_chrome::Border::Bevel,
+        );
+        let pts_str = format!("Points left: {spare}");
+        let pts_ink = if spare > 0 { font::HIGHLIGHT } else { font::TEXT };
+        pen.body(canvas, 23, 67, &pts_str, pts_ink);
+        let men_str = format!("{} {}", mine.men, if mine.men == 1 { "man" } else { "men" });
+        pen.body_centred(canvas, 152, 67, 74, &men_str, font::HIGHLIGHT);
+
+        // Column labels (y = 88..101)
+        pen.body(canvas, 20, 88, "Unit", font::TEXT);
+        pen.body_centred(canvas, 95, 88, 71, "+ / -", font::TEXT);
+        pen.body_centred(canvas, 168, 88, 32, "Qty", font::TEXT);
+        pen.body_centred(canvas, 201, 88, 30, "Wt", font::TEXT);
+        crate::original::ui_chrome::rule(canvas, 18, 101, 211, 1, [160, 134, 88, 160]);
+
+        let rows = if s.kind == 2 { STRENGTH_WEIGHT.len() } else { 7 };
+        let my_shield = (self.shield % 5 + 1) as u8;
+        for slot in 0..rows {
+            let row_y = COUNT_Y0 + slot as i32 * COUNT_PITCH;
+            let role_allows = slot <= 6 || (s.kind == 2 && s.local_defends == (slot == 10));
+            let count = mine.counts[slot] as i32;
+
+            // Subtle row strip
+            crate::original::ui_chrome::panel(
+                canvas,
+                16,
+                row_y - 4,
+                215,
+                25,
+                if !role_allows {
+                    crate::original::ui_chrome::Surface::Stone
+                } else if slot % 2 == 0 {
+                    crate::original::ui_chrome::Surface::DarkOak
+                } else {
+                    crate::original::ui_chrome::Surface::Stone
+                },
+                crate::original::ui_chrome::Border::None,
+            );
+
+            // Real soldier sprite (slots 0..7) or medieval siege engine icon (slots 7..10)
+            if slot < 7 {
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    18,
+                    row_y - 3,
+                    22,
+                    22,
+                    crate::original::ui_chrome::Surface::DarkOak,
+                    crate::original::ui_chrome::Border::Bevel,
+                );
+                let troop = l2_sim::ALL_TROOPS[slot];
+                let clip = Clip {
+                    x0: 19,
+                    y0: row_y - 2,
+                    x1: 39,
+                    y1: row_y + 18,
+                };
+                let cy = if slot == 6 { row_y + 21 } else { row_y + 23 };
+                crate::original::draw_map_troop(
+                    canvas,
+                    troop,
+                    my_shield,
+                    4,
+                    0,
+                    (29, cy),
+                    clip,
+                );
+            } else {
+                crate::original::draw_siege_engine_badge(
+                    canvas,
+                    slot - 7,
+                    18,
+                    row_y - 3,
+                    22,
+                    role_allows,
+                );
+            }
+
+            // Unit name
+            let name_ink = if !role_allows {
+                font::DISABLED
+            } else if count > 0 {
+                font::HIGHLIGHT
+            } else {
+                font::TEXT
+            };
+            pen.body(canvas, 43, row_y + 2, UNIT_SHORT_NAMES[slot], name_ink);
+
+            // Quantity & Strength Weight (cleanly to the right of COUNT_X[3] + 16 = 166)
+            let qty_ink = if !role_allows {
+                font::DISABLED
+            } else if count > 0 {
+                font::HIGHLIGHT
+            } else {
+                font::TEXT
+            };
+            pen.number_centred(canvas, 168, row_y + 2, 32, count, ' ', "", qty_ink);
+            pen.number_centred(
+                canvas,
+                201,
+                row_y + 2,
+                30,
+                STRENGTH_WEIGHT[slot],
+                ' ',
+                "",
+                if role_allows { font::TEXT } else { font::DISABLED },
+            );
+        }
+
+        // Bottom hint strip
+        let footer = if s.kind == 2 {
+            if s.local_defends {
+                "Defenders use Boiling Oil"
+            } else {
+                "Attackers use Siege Engines"
+            }
+        } else {
+            "Sell troops to free points"
+        };
+        pen.body_centred(canvas, 16, 443, 215, footer, font::TEXT);
+    }
+
+    /// Native 3x middle-column Forces & Battle panel (`x = 242..436`, `y = 14..469`).
+    fn paint_custom_sides_detail(&self, ctx: &Ctx, canvas: &mut Canvas, pen: &Pen) {
+        let s = &self.skirmish;
+        let (mine, theirs) = s.fill_armies(&self.troops);
+        let (realm1, realm2) = if s.local_realm() == 1 { (mine, theirs) } else { (theirs, mine) };
+
+        // 1. Live mini 3x map preview + title (y = 22..132)
+        self.paint_skirmish_preview_in(ctx, canvas, 250, 22, 178, 88);
+        let text = self.battle_text(ctx, s.row);
+        pen.body_centred(canvas, 248, 114, 182, &text.name, font::HIGHLIGHT);
+
+        // 2. Your Force card + Difficulty button (y = 136..250)
+        let my_role = if s.realm1_defends() { "Defender" } else { "Attacker" };
+        let foe_role = if s.realm1_defends() { "Attacker" } else { "Defender" };
+        let my_shield = self.shield % 5;
+        let foe_shield = self.skirmish_foe_shield();
+
+        let cards = [
+            (136i32, 212i32, my_shield, self.name(), my_role, realm1, s.difficulty[0], "Your Tier", true),
+            (260i32, 336i32, foe_shield, "The Baron".to_string(), foe_role, realm2, s.difficulty[1], "Foe Tier", false),
+        ];
+        for (card_y, btn_y, sh, lord_name, role_label, army, diff, btn_prefix, is_player) in cards {
+            crate::original::ui_chrome::panel(
+                canvas,
+                250,
+                card_y,
+                178,
+                114,
+                crate::original::ui_chrome::Surface::DarkOak,
+                crate::original::ui_chrome::Border::Gold,
+            );
+            crate::original::ui_chrome::mini_shield(canvas, 258, card_y + 10, 38, 42, sh);
+            pen.body(
+                canvas,
+                302,
+                card_y + 9,
+                &lord_name,
+                if is_player { font::HIGHLIGHT } else { font::TEXT },
+            );
+            pen.body(canvas, 302, card_y + 26, role_label, font::HIGHLIGHT);
+            let stats = format!("{} men | Str {}", army.men, army.strength);
+            pen.body(canvas, 258, card_y + 58, &stats, font::TEXT);
+
+            // Clickable Difficulty cycle button (wired to Cycle(1) / Cycle(2))
+            crate::original::ui_chrome::panel(
+                canvas,
+                258,
+                btn_y,
+                162,
+                30,
+                crate::original::ui_chrome::Surface::Bronze,
+                crate::original::ui_chrome::Border::Gold,
+            );
+            let diff_word = pen.assets.text(GROUP, 0x2A + diff as usize);
+            let btn_text = format!("{btn_prefix}: {diff_word}");
+            pen.body_centred(canvas, 260, btn_y + 8, 158, &btn_text, font::HIGHLIGHT);
+        }
+
+        // 3. Prominent Swap Defender / Attacker box (y = 392..458, wired to Sides)
+        crate::original::ui_chrome::panel(
+            canvas,
+            250,
+            392,
+            178,
+            66,
+            crate::original::ui_chrome::Surface::DarkOak,
+            crate::original::ui_chrome::Border::Gold,
+        );
+        let role_status = format!("You are: {my_role}");
+        pen.body_centred(canvas, 254, 398, 170, &role_status, font::TEXT);
+        crate::original::ui_chrome::panel(
+            canvas,
+            262,
+            418,
+            154,
+            30,
+            crate::original::ui_chrome::Surface::Gold,
+            crate::original::ui_chrome::Border::RivetedGold,
+        );
+        pen.body_centred(canvas, 264, 426, 150, "Swap Def / Atk", 128);
+    }
+
+    /// `FUN_0042130F` — legacy non-native layout.
     fn paint_custom_muster(&self, canvas: &mut Canvas, pen: &Pen) {
         let s = &self.skirmish;
         let (mine, _) = s.fill_armies(&self.troops);
-        // **`DAT_00521C90` is what is LEFT to spend, not the army's strength.**
-        // `FUN_0042C476` (`00420000.c:4803`) is
-        // `DAT_0051FBBC - sum(count x weight)` over the army record, and
-        // `Skirmish_FillArmies` (`00420000.c:4743`) and `FUN_0042C2ED` (`:4784`)
-        // both zero it. It is 0 until a `+`/`-` arm moves the record off the
-        // table row — [`Skirmish::spare_strength`].
         let w = pen.eng(canvas, GROUP, 0x1C, 0x3C, 0x1B0, font::TEXT);
         pen.number_in(
             Face::Body,
@@ -64,9 +296,6 @@ impl SetupScreen {
             font::TEXT,
         );
 
-        // `g_units[DAT_00553EFC].menTotal` at `(0x2B, 0x1C5)`, and then 11/0x21
-        // for one man and 11/0x1B for any other number — at `g_penAdvance +
-        // 0x35`, which is a *different* origin from the number's own.
         let men = mine.men;
         let end = pen.number_in(Face::Body, canvas, 0x2B, 0x1C5, men, ' ', SUFFIX, font::TEXT);
         let noun = if men == 1 { 0x21 } else { 0x1B };
@@ -77,26 +306,16 @@ impl SetupScreen {
             let y = 0x6C + slot as i32 * 0x1E;
             let count = mine.counts[slot] as i32;
             let colour = if count == 0 { 0x3F } else { 0x20 };
-            // `Ui_DrawNumberRight` **centres** in its width (C119), so both
-            // columns are 0x14 wide and the digits sit in the middle of them.
             pen.number_centred(canvas, 0xA6, y, 0x14, count, ' ', SUFFIX, colour);
             pen.number_centred(canvas, 0x37, y, 0x14, STRENGTH_WEIGHT[slot], ' ', SUFFIX, 0x3F);
         }
     }
 
-    /// `FUN_00420DE4` — the two realms stacked instead of side by side: a
-    /// shield, the name, the strength, and the handicap caption under each.
+    /// `FUN_00420DE4` — legacy non-native layout.
     fn paint_custom_sides(&self, ctx: &Ctx, canvas: &mut Canvas, pen: &Pen) {
         let s = &self.skirmish;
         let (mine, theirs) = s.fill_armies(&self.troops);
         let (realm1, realm2) = if s.local_realm() == 1 { (mine, theirs) } else { (theirs, mine) };
-        // `Pl8_DrawFrame(g_miscCtySheet, g_realms[n].shieldIndex + 0xD, 0xE6, …)`
-        // at `:337` and `:348`, and `Ui_DrawText(&DAT_00553D80, 0x113, 0x6E)`
-        // and `(&DAT_00553DAC, 0x113, 0x14D)` at `:338` and `:349`.
-        //
-        // **[D]** realm 2's name box is empty: `FUN_0042BA40` fills
-        // `DAT_00553DAC` from `L2.eng` group 7 by the opponent's lord index out
-        // of the table at `0x004D4BC8`, and neither is built.
         self.shield_frame(ctx, canvas, pen, 1, 0xD, 0xE6, 0x73);
         pen.body(canvas, 0x113, 0x6E, &self.name(), font::TEXT);
         self.shield_frame(ctx, canvas, pen, 2, 0xD, 0xE6, 0x152);
@@ -105,16 +324,10 @@ impl SetupScreen {
             let w = pen.eng(canvas, GROUP, 0x1C, 0x113, y, font::TEXT);
             pen.number_in(Face::Body, canvas, w, y, army.strength, ' ', SUFFIX, font::TEXT);
         }
-        // `Ui_DrawCentred(11, 0x17, 300, 0x1AE, 0x78)` at `:359` — the
-        // *attacker* caption alone, with no defender opposite it.
         pen.eng_centred(canvas, GROUP, 0x17, 300, 0x1AE, 0x78, font::TEXT);
-        // `DAT_00553DA4 + 0x2A` and `DAT_00553DD0 + 0x2A`: the five difficulty
-        // names, 11/0x2A…0x2E, one per realm, centred in 0x81.
         for (y, diff) in [(0x9C, s.difficulty[0]), (0x17B, s.difficulty[1])] {
             pen.eng_centred(canvas, GROUP, 0x2A + diff as usize, 0x108, y, 0x81, font::TEXT);
         }
-        // `g_realms[DAT_0053EF5C].shieldIndex + 0x12` at `:362` — the marker
-        // that says which of the two stacks is attacking.
         let attacker = if s.realm1_defends() { 1 } else { 2 };
         self.shield_frame(ctx, canvas, pen, attacker, 0x12, 0x114, 0x1AF);
     }

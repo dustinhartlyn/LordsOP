@@ -65,7 +65,7 @@ macro_rules! arm {
     };
 }
 
-pub const MAX_WIDGETS: usize = 32;
+pub const MAX_WIDGETS: usize = 64;
 
 /// First every kind-5 record whose countdown reached zero, in record order —
 /// the loop at the top of `Widget_Test` (`0x0040DA1E`) walks the whole table
@@ -74,7 +74,7 @@ pub const MAX_WIDGETS: usize = 32;
 #[must_use = "a fire that is not run is a button that did nothing"]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Fired {
-    delayed: u32,
+    delayed: u64,
     held: Option<usize>,
 }
 
