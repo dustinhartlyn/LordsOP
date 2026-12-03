@@ -55,6 +55,7 @@ struct SiegeAnalysis {
     is_filled_moat: Vec<bool>,
     apron: Vec<f32>,
     bailey: Vec<f32>,
+    road_path: Vec<f32>,
     motte_ring: Vec<f32>,
     intact_wall: Vec<bool>,
     breached_wall: Vec<bool>,
@@ -62,8 +63,8 @@ struct SiegeAnalysis {
     stair_cell: Vec<bool>,
     burning: Vec<bool>,
     dock_ramp: Vec<bool>,
-    /// Multi-ring bastion tower flags per cell: 0 = none, 1 = primary outer corner,
-    /// 2 = inner ring corner / junction / inner-gate bastion, 3 = mid-wall turret.
+    /// Exact tower kind per cell decoded from blueprint `gfx`:
+    /// 0 = none, 1 = wood tower, 2 = stone square bastion, 3 = stone round bastion.
     tower_cells: Vec<u8>,
     /// Castle outer wall bounding box `(x0, y0, x1, y1)` inclusive, if any wall exists.
     wall_bbox: Option<(usize, usize, usize, usize)>,
@@ -223,6 +224,7 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
     let mut is_filled_moat = vec![false; CELLS];
     let mut apron_raw = vec![0.0f32; CELLS];
     let mut bailey_raw = vec![0.0f32; CELLS];
+    let mut road_raw = vec![0.0f32; CELLS];
     let mut keep_pos = None;
     let mut has_any_fire = false;
 
@@ -291,6 +293,9 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
                 bailey_raw[i] = 1.0;
             } else if c.surface == siege::SURFACE_BAILEY {
                 bailey_raw[i] = 1.0;
+                if c.gfx == 2 {
+                    road_raw[i] = 1.0;
+                }
             } else if c.surface == siege::SURFACE_WATER || c.terrain == id::WATER {
                 water_raw[i] = true;
                 if c.terrain > id::WATER {
@@ -336,7 +341,7 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
     let mut gate_rect = None;
     let mut gate_state = GateState::None;
     if let Some((bx0, _by0, bx1, by1)) = wall_bbox {
-        if level >= 3 {
+        if any_drawbridge_flag || (level >= 3 && siege.gate_breached && stone) {
             let gx0 = if any_drawbridge_flag {
                 db_x0
             } else {
@@ -414,81 +419,84 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
         }
     }
 
-    // Ensure full solid courtyard ground underneath wall footprints
-    if let Some((bx0, by0, bx1, by1)) = wall_bbox {
-        for y in by0..=by1 {
-            for x in bx0..=bx1 {
-                let i = y * DIM + x;
-                if bailey_raw[i] < 0.90 {
-                    bailey_raw[i] = 0.90;
-                }
-            }
+    // Ensure courtyard ground sits cleanly under wall footprints (without spilling outside L-shaped/indented castles!)
+    for i in 0..CELLS {
+        if intact_wall[i] || breached_wall[i] {
+            bailey_raw[i] = bailey_raw[i].max(0.85);
         }
     }
 
-    // Motte & Bailey (Level 1): raised grassy-earth motte mound spanning the inner motte ring!
+    // Keep plinth road highlight & subtle mound under Level 1 inner citadel
     let mut motte_raw = vec![0.0f32; CELLS];
-    if level == 1 {
-        if let Some((kx, ky)) = keep_pos {
-            for y in ky.saturating_sub(6)..=(ky + 6).min(DIM - 1) {
-                for x in kx.saturating_sub(7)..=(kx + 7).min(DIM - 1) {
-                    let dx = (x as f32 - kx as f32) / 6.8;
-                    let dy = (y as f32 - ky as f32) / 5.6;
+    if let Some((kx, ky)) = keep_pos {
+        for dy in -1..=2isize {
+            for dx in -1..=1isize {
+                let nx = (kx as isize + dx).clamp(0, (DIM - 1) as isize) as usize;
+                let ny = (ky as isize + dy).clamp(0, (DIM - 1) as isize) as usize;
+                let i = ny * DIM + nx;
+                if bailey_raw[i] > 0.5 {
+                    road_raw[i] = road_raw[i].max(0.65);
+                }
+            }
+        }
+        if level == 1 {
+            for y in ky.saturating_sub(5)..=(ky + 5).min(DIM - 1) {
+                for x in kx.saturating_sub(5)..=(kx + 5).min(DIM - 1) {
+                    let dx = (x as f32 - kx as f32) / 5.4;
+                    let dy = (y as f32 - ky as f32) / 5.4;
                     let d = dx.hypot(dy).clamp(0.0, 1.0);
-                    let m = (1.0 - d * d).powf(0.85);
+                    let m = (1.0 - d * d).powf(0.9);
                     motte_raw[y * DIM + x] = motte_raw[y * DIM + x].max(m);
                 }
             }
         }
     }
 
-    // Automatically detect ALL outer & inner concentric bastion towers:
-    //   1 = primary outer corners
-    //   2 = inner ring corners, T-junctions, and inner-gateway flanking bastions
-    //   3 = outer mid-wall flanking bastions (Levels 3 & 4)
+    // Exact tower placement from blueprint wall frame IDs:
+    //   1 = wooden watchtower (wood gfx 120)
+    //   2 = stone square bastion (stone gfx 174, or wood inner stone tower gfx 121)
+    //   3 = stone round bastion (stone gfx 175)
     let mut tower_cells = vec![0u8; CELLS];
-    if let Some((bx0, by0, bx1, by1)) = wall_bbox {
-        let mid_x = (bx0 + bx1) / 2;
-        let mid_y = (by0 + by1) / 2;
-        let is_wl = |x: isize, y: isize| -> bool {
-            if x < 0 || y < 0 || x >= DIM as isize || y >= DIM as isize {
-                return false;
+    let mut any_explicit_tower = false;
+    for y in 0..DIM {
+        for x in 0..DIM {
+            let i = y * DIM + x;
+            if !intact_wall[i] {
+                continue;
             }
-            let idx = y as usize * DIM + x as usize;
-            intact_wall[idx] || breached_wall[idx]
-        };
-        for y in by0..=by1 {
-            for x in bx0..=bx1 {
-                let i = y * DIM + x;
-                if !intact_wall[i] {
-                    continue;
+            let in_south_gate = gate_rect.is_some_and(|(gx0, gcols, gy)| {
+                y == gy && x >= gx0 && x < gx0 + gcols
+            });
+            if in_south_gate {
+                continue;
+            }
+            let gfx = field.cells[i].gfx;
+            let tk = if stone {
+                match gfx {
+                    174 => 2,
+                    175 => 3,
+                    _ => 0,
                 }
-                let on_outer = x == bx0 || x == bx1 || y == by0 || y == by1;
-                let in_south_gate = gate_rect.is_some_and(|(gx0, gcols, gy)| {
-                    y == gy && x >= gx0 && x < gx0 + gcols
-                });
-                if in_south_gate {
-                    continue;
+            } else {
+                match gfx {
+                    120 => 1,
+                    121 => 2, // Inner stone watchtower on Motte & Bailey
+                    _ => 0,
                 }
-                let has_w = is_wl(x as isize - 1, y as isize);
-                let has_e = is_wl(x as isize + 1, y as isize);
-                let has_n = is_wl(x as isize, y as isize - 1);
-                let has_s = is_wl(x as isize, y as isize + 1);
-                let deg = u8::from(has_w) + u8::from(has_e) + u8::from(has_n) + u8::from(has_s);
-
-                if (x == bx0 || x == bx1) && (y == by0 || y == by1) {
-                    tower_cells[i] = 1;
-                } else if !on_outer
-                    && (((has_w ^ has_e) && (has_n ^ has_s))
-                        || deg >= 3
-                        || ((has_w ^ has_e) && !has_n && !has_s))
-                {
-                    tower_cells[i] = 2;
-                } else if level >= 3
-                    && ((y == mid_y && (x == bx0 || x == bx1))
-                        || (level >= 4 && y == by0 && x == mid_x))
-                {
-                    tower_cells[i] = 3;
+            };
+            if tk != 0 {
+                tower_cells[i] = tk;
+                any_explicit_tower = true;
+            }
+        }
+    }
+    // Fallback for legacy sheets without explicit tower frame IDs: place corner towers
+    if !any_explicit_tower {
+        if let Some((bx0, by0, bx1, by1)) = wall_bbox {
+            for &(tx, ty) in &[(bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1)] {
+                let i = ty * DIM + tx;
+                if intact_wall[i] {
+                    tower_cells[i] = if !stone { 1 } else if level >= 3 { 3 } else { 2 };
                 }
             }
         }
@@ -496,6 +504,7 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
 
     let apron = blur_grid(&apron_raw, 2);
     let bailey = blur_grid(&bailey_raw, 1);
+    let road_path = blur_grid(&road_raw, 1);
     let motte_ring = blur_grid(&motte_raw, 1);
 
     SiegeAnalysis {
@@ -506,6 +515,7 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
         is_filled_moat,
         apron,
         bailey,
+        road_path,
         motte_ring,
         intact_wall,
         breached_wall,
@@ -665,127 +675,66 @@ fn render_siege_ground(
                 b += (ea_b * 0.86 * ditch_shade - b) * dirt_t;
             }
 
-            // 3) Inner bailey courtyard (packed earth for Wood; seamless non-repeating paved stone/cobble for Stone!)
-            let bai_val = sample_grid(&a.bailey, wx + warp_x * 0.24, wy + warp_y * 0.24);
+            // 3) Inner bailey courtyard: lush tended green castle lawn with worn earth/cobble paths
+            //    along decoded courtyard roads & keep plinth (matching Lords III castle courtyards!)
+            let bai_val = sample_grid(&a.bailey, wx + warp_x * 0.22, wy + warp_y * 0.22);
             if bai_val > 0.12 {
                 let bt = smoothstep(0.18, 0.72, bai_val);
-                if a.stone {
-                    // Dual-phase orthogonal de-tiled cobble + sandstone slab blend (ZERO 256px checkerboard!)
-                    let cb0 = cobble.sample_u8(tx, ty);
-                    let cb1 = cobble.sample_u8(ty + 113, -tx + 67);
-                    let rk0 = rock_tex.sample_u8(tx, ty);
-                    let mix_w = smoothstep(0.22, 0.78, n_macro);
-                    let cb_r = f32::from(cb0[0]) * (1.0 - mix_w) + f32::from(cb1[0]) * mix_w;
-                    let cb_g = f32::from(cb0[1]) * (1.0 - mix_w) + f32::from(cb1[1]) * mix_w;
-                    let cb_b = f32::from(cb0[2]) * (1.0 - mix_w) + f32::from(cb1[2]) * mix_w;
+                // Richer tended emerald courtyard turf (distinct from wilder sunlit outer meadow)
+                let turf_var = 0.90 + 0.14 * n_med + 0.05 * (n_fine - 0.5);
+                let mut cr = r * 0.84 * turf_var;
+                let mut cg = g * 0.96 * turf_var;
+                let mut cb_out = b * 0.78 * turf_var;
 
-                    // Soften high-contrast dirt blotches with warm dressed-stone flagstone base
-                    let slab_r = f32::from(rk0[0]) * 0.40 + 168.0 * 0.60;
-                    let slab_g = f32::from(rk0[1]) * 0.40 + 154.0 * 0.60;
-                    let slab_b = f32::from(rk0[2]) * 0.40 + 128.0 * 0.60;
-
-                    let cobble_amt = match a.level {
-                        2 => 0.44, // Stone Keep: rustic worn cobble + gravel yard
-                        3 => 0.34, // Stone Castle: warm courtyard flagstones with cobble wear
-                        _ => 0.24, // Royal Castle: grand dressed royal paving slabs
-                    };
-                    let mut cr = slab_r * (1.0 - cobble_amt) + cb_r * cobble_amt;
-                    let mut cg = slab_g * (1.0 - cobble_amt) + cb_g * cobble_amt;
-                    let mut cb_out = slab_b * (1.0 - cobble_amt) + cb_b * cobble_amt;
-
-                    // Subtle organic mortar/earth patina patches across the yard
-                    let patina = smoothstep(0.45, 0.88, n_med) * 0.18;
-                    cr += (ea_r * 1.08 - cr) * patina;
-                    cg += (ea_g * 1.04 - cg) * patina;
-                    cb_out += (ea_b * 0.96 - cb_out) * patina;
-
-                    // Tier palette harmonization
-                    let (tr, tg, tb) = match a.level {
-                        2 => (0.91, 0.94, 0.98), // Cool limestone yard
-                        3 => (1.02, 0.99, 0.93), // Warm sandstone yard
-                        _ => (1.07, 1.02, 0.91), // Golden royal limestone yard
-                    };
-                    cr *= tr;
-                    cg *= tg;
-                    cb_out *= tb;
-
-                    // Dressed flagstone coursing on Stone Castle (subtle) & Royal Castle (grand inlaid!)
-                    if a.level >= 3 {
-                        let step = if a.level >= 4 { 48 } else { 36 };
-                        let row_id = ty.div_euclid(step);
-                        let sx_off = if (row_id & 1) != 0 { step / 2 } else { 0 };
-                        let gx = (tx + sx_off).rem_euclid(step);
-                        let gy = ty.rem_euclid(step);
-                        let seam_strength = if a.level >= 4 { 0.86 } else { 0.92 };
-                        if gx < 2 || gy < 2 {
-                            cr *= seam_strength;
-                            cg *= seam_strength;
-                            cb_out *= seam_strength;
-                        } else if gx == 2 || gy == 2 {
-                            // Subtle NW stone chamfer highlight
-                            cr *= 1.03;
-                            cg *= 1.03;
-                            cb_out *= 1.02;
-                        } else if a.level >= 4 && (((tx + sx_off).div_euclid(step) + row_id) & 1) == 0 {
-                            cr *= 1.035;
-                            cg *= 1.025;
-                            cb_out *= 1.00;
-                        }
-                    }
-
-                    // Soft ambient occlusion inside the inner foot of the castle walls
-                    if has_castle {
-                        let in_l = (wx - (bx0 + 1) as f32).clamp(0.0, 1.1);
-                        let in_t = (wy - (by0 + 1) as f32).clamp(0.0, 1.1);
-                        let ao = (0.76 + 0.24 * (in_l.min(in_t) / 1.1)).clamp(0.76, 1.0);
-                        cr *= ao;
-                        cg *= ao;
-                        cb_out *= ao;
-                    }
-
-                    r += (cr - r) * bt;
-                    g += (cg - g) * bt;
-                    b += (cb_out - b) * bt;
-                } else {
-                    // Wood tiers (Levels 0-1): beaten earth courtyard with subtle grassy patches
-                    let trampled = 0.74 + 0.20 * smoothstep(0.25, 0.85, n_med);
-                    let mut er = ea_r * 1.04 * trampled + r * (1.0 - trampled) * 0.35;
-                    let mut eg = ea_g * 0.98 * trampled + g * (1.0 - trampled) * 0.35;
-                    let mut eb = ea_b * 0.86 * trampled + b * (1.0 - trampled) * 0.35;
-
-                    // Motte & Bailey (Level 1): raised grassy-earth motte mound under the stone keep!
+                // Subtle motte earth slope highlight around Level 1 inner citadel
+                if a.level == 1 {
                     let motte = sample_grid(&a.motte_ring, wx, wy);
-                    if motte > 0.05 {
-                        let mt = smoothstep(0.08, 0.85, motte);
+                    if motte > 0.08 {
+                        let mt = smoothstep(0.10, 0.85, motte) * 0.42;
                         let grad_x = sample_grid(&a.motte_ring, wx + 0.15, wy)
                             - sample_grid(&a.motte_ring, wx - 0.15, wy);
                         let grad_y = sample_grid(&a.motte_ring, wx, wy + 0.15)
                             - sample_grid(&a.motte_ring, wx, wy - 0.15);
-                        let slope_lit = (1.0 + (grad_x * 0.7 + grad_y * 0.7) * 0.92).clamp(0.72, 1.24);
-                        let mr = (r * 0.62 + ea_r * 0.38) * slope_lit;
-                        let mg = (g * 0.66 + ea_g * 0.34) * slope_lit;
-                        let mb = (b * 0.56 + ea_b * 0.44) * slope_lit;
-                        er += (mr - er) * mt;
-                        eg += (mg - eg) * mt;
-                        eb += (mb - eb) * mt;
+                        let slope_lit = (1.0 + (grad_x * 0.7 + grad_y * 0.7) * 0.85).clamp(0.78, 1.18);
+                        cr = (cr * (1.0 - mt) + ea_r * 0.92 * mt) * slope_lit;
+                        cg = (cg * (1.0 - mt) + ea_g * 0.94 * mt) * slope_lit;
+                        cb_out = (cb_out * (1.0 - mt) + ea_b * 0.82 * mt) * slope_lit;
                     }
-
-                    // Faint worn cobble footpath from south gate up to the keep
-                    if let Some((kx, ky)) = a.keep_pos {
-                        let path_dx = (wx - (kx as f32 + 0.5)).abs();
-                        if path_dx < 1.05 && wy > ky as f32 + 0.3 && wy < by1 as f32 {
-                            let cb0 = cobble.sample_u8(tx, ty);
-                            let pt = (1.0 - path_dx / 1.05).powi(2) * 0.48;
-                            er += (f32::from(cb0[0]) * 0.92 - er) * pt;
-                            eg += (f32::from(cb0[1]) * 0.88 - eg) * pt;
-                            eb += (f32::from(cb0[2]) * 0.80 - eb) * pt;
-                        }
-                    }
-
-                    r += (er - r) * bt;
-                    g += (eg - g) * bt;
-                    b += (eb - b) * bt;
                 }
+
+                // Decoded courtyard cobblestone / beaten-earth roads & keep plinth apron
+                let road_val = sample_grid(&a.road_path, wx + warp_x * 0.30, wy + warp_y * 0.30);
+                if road_val > 0.08 {
+                    let rt = smoothstep(0.10, 0.72, road_val) * 0.88;
+                    if a.stone {
+                        let cb0 = cobble.sample_u8(tx, ty);
+                        let rk0 = rock_tex.sample_u8(tx, ty);
+                        let pr = f32::from(cb0[0]) * 0.50 + f32::from(rk0[0]) * 0.32 + ea_r * 0.18;
+                        let pg = f32::from(cb0[1]) * 0.50 + f32::from(rk0[1]) * 0.32 + ea_g * 0.18;
+                        let pb = f32::from(cb0[2]) * 0.50 + f32::from(rk0[2]) * 0.32 + ea_b * 0.18;
+                        cr += (pr * 1.02 - cr) * rt;
+                        cg += (pg * 0.99 - cg) * rt;
+                        cb_out += (pb * 0.90 - cb_out) * rt;
+                    } else {
+                        cr += (ea_r * 1.04 - cr) * rt;
+                        cg += (ea_g * 0.98 - cg) * rt;
+                        cb_out += (ea_b * 0.86 - cb_out) * rt;
+                    }
+                }
+
+                // Soft ambient occlusion inside the inner foot of the castle walls
+                if has_castle {
+                    let in_l = (wx - (bx0 + 1) as f32).clamp(0.0, 1.1);
+                    let in_t = (wy - (by0 + 1) as f32).clamp(0.0, 1.1);
+                    let ao = (0.80 + 0.20 * (in_l.min(in_t) / 1.1)).clamp(0.80, 1.0);
+                    cr *= ao;
+                    cg *= ao;
+                    cb_out *= ao;
+                }
+
+                r += (cr - r) * bt;
+                g += (cg - g) * bt;
+                b += (cb_out - b) * bt;
             }
 
             // 4) Crisp, Deep Architectural Water Moat + Stone Coping + Progressive Organic Earth Fill!
@@ -1425,7 +1374,7 @@ fn render_structure_shadows(
     }
 
     let parts = art_pack::prop_siege_parts();
-    let wood = art_pack::prop_siege_wood();
+    let _wood = art_pack::prop_siege_wood();
     let stone_sheet = art_pack::prop_siege_stone();
 
     // Exact silhouette-projected NW->SE cast shadows for the Central Keep!
@@ -1447,7 +1396,7 @@ fn render_structure_shadows(
         }
     }
 
-    // Exact silhouette-projected shadows for ALL Outer, Inner, and Mid-Wall Bastion Towers + Gatehouse!
+    // Exact silhouette-projected shadows for ALL blueprint towers + Gatehouse!
     if let Some((_bx0, _by0, _bx1, _by1)) = a.wall_bbox {
         for ty in y0..y1 {
             for tx in x0..x1 {
@@ -1457,26 +1406,18 @@ fn render_structure_shadows(
                 }
                 let cx = (tx as i32 - cam.x as i32) * CELL_PX as i32 + CELL_PX as i32 / 2;
                 let foot_y = (ty as i32 - cam.y as i32) * CELL_PX as i32 + CELL_PX as i32 + 12;
-                let sc = match tk {
-                    1 => if a.level >= 4 { 1.06 } else { 1.0 },
-                    2 => 0.88,
-                    _ => 0.90,
-                };
-                match a.level {
-                    0 => {
+                let sc = if a.level >= 4 { 1.02 } else { 0.96 };
+                match tk {
+                    1 => {
                         let (w, h) = ((148.0 * sc) as i32, (178.0 * sc) as i32);
                         blit_silhouette_shadow(pix, parts, 2 * 160, 0, 160, 192, cx - w / 2, foot_y - h, w, h, foot_y - 8, clip);
                     }
-                    1 => {
-                        let (w, h) = ((158.0 * sc) as i32, (192.0 * sc) as i32);
-                        blit_silhouette_shadow(pix, wood, 3 * 256 + 44, 0, 168, 256, cx - w / 2, foot_y - h + 2, w, h, foot_y - 8, clip);
-                    }
                     2 => {
-                        let (w, h) = ((156.0 * sc) as i32, (188.0 * sc) as i32);
+                        let (w, h) = ((154.0 * sc) as i32, (186.0 * sc) as i32);
                         blit_silhouette_shadow(pix, parts, 160, 0, 160, 192, cx - w / 2, foot_y - h, w, h, foot_y - 8, clip);
                     }
                     _ => {
-                        let (w, h) = ((162.0 * sc) as i32, (194.0 * sc) as i32);
+                        let (w, h) = ((160.0 * sc) as i32, (192.0 * sc) as i32);
                         blit_silhouette_shadow(pix, parts, 0, 0, 160, 192, cx - w / 2, foot_y - h, w, h, foot_y - 8, clip);
                     }
                 }
@@ -1702,7 +1643,7 @@ fn render_fortifications(
             }
         }
 
-        // 2) ALL outer corners, inner concentric corners, inner gate flanking towers & mid-wall bastions on row `my`
+        // 2) ALL blueprint towers (wooden watchtowers, square stone bastions, round stone bastions) on row `my`
         if has_castle {
             for mx in x_start..x_end {
                 let tk = a.tower_cells[my * DIM + mx];
@@ -1711,12 +1652,8 @@ fn render_fortifications(
                 }
                 let sx = (mx as i32 - cam.x as i32) * CELL_PX as i32;
                 let sy = (my as i32 - cam.y as i32) * CELL_PX as i32;
-                let sc = match tk {
-                    1 => if a.level >= 4 { 1.06 } else { 1.0 },
-                    2 => 0.88,
-                    _ => 0.90,
-                };
-                draw_scaled_tower(pix, parts_sheet, wood_sheet, a.level, sx, sy, sc, tower_tint, clip);
+                let sc = if a.level >= 4 { 1.02 } else { 0.96 };
+                draw_scaled_tower(pix, parts_sheet, wood_sheet, tk, sx, sy, sc, tower_tint, clip);
             }
         }
 
@@ -1744,37 +1681,33 @@ fn render_fortifications(
 fn draw_scaled_tower(
     pix: &mut Pixmap,
     parts: &RawImage,
-    wood: &RawImage,
-    level: u8,
+    _wood: &RawImage,
+    tower_kind: u8,
     cell_x: i32,
     cell_y: i32,
     scale: f32,
     tint: [f32; 3],
     clip: (i32, i32, i32, i32),
 ) {
-    match level {
-        0 => {
+    match tower_kind {
+        1 => {
+            // Wooden watchtower (Timber Palisade & outer ring of Motte & Bailey)
             let w = (148.0 * scale) as i32;
             let h = (178.0 * scale) as i32;
             let dx = cell_x + CELL_PX as i32 / 2 - w / 2;
             let dy = cell_y + CELL_PX as i32 + 12 - h;
             blit_sprite_tinted(pix, parts, 2 * 160, 0, 160, 192, dx, dy, w, h, tint, false, clip);
         }
-        1 => {
-            let w = (158.0 * scale) as i32;
-            let h = (192.0 * scale) as i32;
-            let dx = cell_x + CELL_PX as i32 / 2 - w / 2;
-            let dy = cell_y + CELL_PX as i32 + 14 - h;
-            blit_sprite_tinted(pix, wood, 3 * 256 + 44, 0, 168, 256, dx, dy, w, h, tint, false, clip);
-        }
         2 => {
-            let w = (156.0 * scale) as i32;
-            let h = (188.0 * scale) as i32;
+            // Square stone bastion tower (exact Lords III square stone towers & Motte inner stone towers)
+            let w = (154.0 * scale) as i32;
+            let h = (186.0 * scale) as i32;
             let dx = cell_x + CELL_PX as i32 / 2 - w / 2;
             let dy = cell_y + CELL_PX as i32 + 12 - h;
             blit_sprite_tinted(pix, parts, 160, 0, 160, 192, dx, dy, w, h, tint, false, clip);
         }
         _ => {
+            // Round stone bastion tower (exact Lords III round corner & flanking bastions)
             draw_round_bastion(pix, parts, cell_x, cell_y, scale, tint, clip);
         }
     }

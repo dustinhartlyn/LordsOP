@@ -258,211 +258,174 @@ fn castle_layout(i: usize) -> [Grid; 2] {
     use l2_sim::castle::{ESCAPE_GROUND, ESCAPE_MOAT, MARKER_SIDE0, MARKER_SIDE4};
 
     let stone = i > 1;
-    // Tiers 0..=4 are the 5 canonical Lords of the Realm II castle types:
-    //   0 = Wooden Palisade
-    //   1 = Motte & Bailey (outer timber bailey + inner raised motte palisade ring)
-    //   2 = Norman / Stone Keep (stone curtain + water moat + inner square keep wall)
-    //   3 = Stone Castle (bastioned curtain + double moat + drawbridge + inner cross-wall ward)
-    //   4 = Royal Castle (full concentric double-wall fortress + double moat + drawbridge)
-    // Scenarios 5..19 vary across stone fortresses (tiers 2..4) with slight position offsets.
-    let tier = if i < 5 { i } else { 2 + (i % 3) };
-    let cx = 40 + if i < 5 { 0 } else { (i / 5 % 3) as i32 - 1 };
-    let cy = 23;
-    let (hw, hh, ditch) = match tier {
-        0 => (9, 8, 0),    // Compact rugged Wooden Palisade
-        1 => (12, 11, 0),  // Two-stage Motte & Bailey
-        2 => (12, 10, 1),  // Compact imposing Norman Keep + water moat
-        3 => (14, 12, 2),  // Bastioned Stone Castle + wide moat + barbican drawbridge
-        _ => (17, 14, 2),  // Grand Concentric Royal Castle + wide moat + drawbridge
-    };
-    let (left, right, north, south) = (cx - hw, cx + hw, cy - hh, cy + hh);
+    let bp = &super::castle_blueprints::BLUEPRINTS[i % super::castle_blueprints::BLUEPRINTS.len()];
     let mut a = Grid::new(MAP, MAP);
     a.fill(0, 0, MAP, MAP, ESCAPE_GROUND);
 
-    let (curtain, flank, tower, walk, stair, door) = if stone {
-        (172u8, 173u8, 174u8, 113u8, 176u8, 48u8)
+    let (curtain, flank, sq_tower, rnd_tower, walk, stair, door) = if stone {
+        (172u8, 173u8, 174u8, 175u8, 113u8, 176u8, 48u8)
     } else {
-        (118u8, 119u8, 120u8, 20u8, 37u8, 13u8)
+        (118u8, 119u8, 120u8, 121u8, 20u8, 37u8, 13u8)
     };
-    let (gate_l, gate_r) = (cx - 2, cx + 1);
-    let has_drawbridge = stone && tier >= 3;
 
-    // 1) Surrounding moat + outer curtain wall + outer rampart walkways + bailey floor
-    for y in north - ditch..=south + ditch {
-        for x in left - ditch..=right + ditch {
-            let (dx, dy) = ((x - cx).abs(), (y - cy).abs());
-            let in_db_cols = (gate_l..=gate_r).contains(&x);
-            let in_narrow_gate = (cx - 1..=cx).contains(&x);
-            let near_gate = if has_drawbridge { in_db_cols } else { in_narrow_gate };
+    let mut keep_x = (bp.wx0 + bp.wx1) / 2;
+    let mut keep_y = (bp.wy0 + bp.wy1) / 2;
+    let mut bailey_cells: Vec<(i32, i32)> = Vec::new();
+    let mut walk_cells: Vec<(i32, i32)> = Vec::new();
+    let mut db_idx = 0u8;
 
-            let frame = if dx > hw || dy > hh {
-                // Moat ring (causeway strictly at the south gate approach for Tier 2;
-                // Tiers 3-4 leave moat water right under the drawbridge!)
-                if y > south && near_gate && !has_drawbridge {
+    for (ry, row) in bp.rows.iter().enumerate() {
+        let y = bp.y0 + ry as i32;
+        for (rx, ch) in row.bytes().enumerate() {
+            let x = bp.x0 + rx as i32;
+            let frame = match ch {
+                b'.' => ESCAPE_GROUND,
+                b'M' => ESCAPE_MOAT,
+                b'1' => {
+                    bailey_cells.push((x, y));
                     1
-                } else {
-                    ESCAPE_MOAT
                 }
-            } else if dy == hh {
-                if y == south && in_db_cols && has_drawbridge {
-                    164 + (x - gate_l) as u8
-                } else if dx == hw || (dx > 0 && dx % 6 == 0) {
-                    tower
-                } else {
-                    curtain
+                b'2' => {
+                    if x >= bp.wx0 && x <= bp.wx1 && y >= bp.wy0 && y <= bp.wy1 {
+                        bailey_cells.push((x, y));
+                    }
+                    2
                 }
-            } else if dx == hw {
-                flank
-            } else if dx == hw - 1
-                || y == north + 1
-                || (y == south - 1 && !near_gate && dx > 2)
-            {
-                // Continuous elevation-2 rampart walkway along all 4 outer walls
-                walk
-            } else if (dx == hw - 2 && (y == cy - 1 || y == cy || y == cy + 1))
-                || (y == north + 2 && (dx == 3 || dx == 4))
-            {
-                // Courtyard stairs connecting bailey (elev 0) up to ramparts (elev 2)
-                stair
-            } else {
-                // Open level bailey courtyard
-                1 + ((x + y).abs() % 3) as u8
+                b'W' => curtain,
+                b'V' => flank,
+                b'T' => sq_tower,
+                b'R' => rnd_tower,
+                b'D' => {
+                    let f = if stone { 164 + (db_idx & 3) } else { curtain };
+                    db_idx = db_idx.wrapping_add(1);
+                    f
+                }
+                b'w' => {
+                    walk_cells.push((x, y));
+                    walk
+                }
+                b's' => stair,
+                b'K' => {
+                    keep_x = x;
+                    keep_y = y;
+                    0
+                }
+                b'k' => door,
+                _ => ESCAPE_GROUND,
             };
             a.set(x, y, frame);
         }
     }
 
-    // 2) Tier-specific inner Lords of the Realm II fortifications!
-    let keep_y = match tier {
-        0 => cy - 2,
-        1 => {
-            // Motte & Bailey: inner elevated motte palisade ring in northern half
-            let (ml, mr, mn, ms) = (cx - 6, cx + 6, north + 3, cy + 1);
-            for y in mn..=ms {
-                for x in ml..=mr {
-                    let on_h = y == mn || y == ms;
-                    let on_v = x == ml || x == mr;
-                    let inner_gate = y == ms && (x == cx - 1 || x == cx);
-                    if inner_gate {
-                        a.set(x, y, 1);
-                    } else if on_h && on_v {
-                        a.set(x, y, tower);
-                    } else if on_h {
-                        a.set(x, y, curtain);
-                    } else if on_v {
-                        a.set(x, y, flank);
-                    } else if x == ml + 1 || x == mr - 1 || y == mn + 1 {
-                        a.set(x, y, stair);
-                    } else {
-                        a.set(x, y, 1);
-                    }
-                }
-            }
-            mn + 4
+    // 3) Deployment, wall-slot, and siege approach markers (collision-free!)
+    let mut markers = Grid::new(MAP, MAP);
+    let mut used = [false; (MAP * MAP) as usize];
+    let rect_free = |used: &[bool; (MAP * MAP) as usize], x0: i32, y0: i32, x1: i32, y1: i32| -> bool {
+        if x0 < 1 || y0 < 1 || x1 >= MAP - 1 || y1 >= MAP - 1 {
+            return false;
         }
-        2 => {
-            // Norman Keep: fortified inner square stone keep wall surrounding central donjon
-            let (kl, kr, kn, ks) = (cx - 5, cx + 5, north + 4, cy + 2);
-            for y in kn..=ks {
-                for x in kl..=kr {
-                    let on_h = y == kn || y == ks;
-                    let on_v = x == kl || x == kr;
-                    let inner_gate = y == ks && (x == cx - 1 || x == cx);
-                    if inner_gate {
-                        a.set(x, y, 1);
-                    } else if on_h && on_v {
-                        a.set(x, y, tower);
-                    } else if on_h {
-                        a.set(x, y, curtain);
-                    } else if on_v {
-                        a.set(x, y, flank);
-                    } else if y == kn + 1 && x > kl + 1 && x < kr - 1 {
-                        a.set(x, y, walk);
-                    } else {
-                        a.set(x, y, 1);
-                    }
+        for yy in y0..=y1 {
+            for xx in x0..=x1 {
+                if used[(yy * MAP + xx) as usize] {
+                    return false;
                 }
             }
-            kn + 4
         }
-        3 => {
-            // Stone Castle: fortified inner bailey cross-wall dividing outer kill-zone & inner ward
-            let cross_y = cy + 2;
-            for x in left + 1..=right - 1 {
-                let inner_gate = x == cx - 1 || x == cx;
-                if inner_gate {
-                    a.set(x, cross_y, 1);
-                } else if x == cx - 2 || x == cx + 1 {
-                    a.set(x, cross_y, tower);
-                } else {
-                    a.set(x, cross_y, curtain);
-                }
-                if !inner_gate && x > left + 1 && x < right - 1 {
-                    a.set(x, cross_y - 1, walk);
-                }
+        true
+    };
+    let reserve_rect = |used: &mut [bool; (MAP * MAP) as usize], x0: i32, y0: i32, x1: i32, y1: i32| {
+        for yy in y0.max(0)..=y1.min(MAP - 1) {
+            for xx in x0.max(0)..=x1.min(MAP - 1) {
+                used[(yy * MAP + xx) as usize] = true;
             }
-            // Stairs onto cross-wall ramparts
-            a.set(cx - 5, cross_y - 2, stair);
-            a.set(cx + 5, cross_y - 2, stair);
-            north + 6
-        }
-        _ => {
-            // Royal Castle: full concentric inner fortress wall with 4 inner bastions & inner gate
-            let (il, ir, in_, is_) = (cx - 10, cx + 10, north + 5, south - 6);
-            for y in in_..=is_ {
-                for x in il..=ir {
-                    let on_h = y == in_ || y == is_;
-                    let on_v = x == il || x == ir;
-                    let inner_gate = y == is_ && (x == cx - 1 || x == cx);
-                    if inner_gate {
-                        a.set(x, y, 1);
-                    } else if on_h && on_v {
-                        a.set(x, y, tower);
-                    } else if on_h {
-                        a.set(x, y, curtain);
-                    } else if on_v {
-                        a.set(x, y, flank);
-                    } else if x == il + 1 || x == ir - 1 || y == in_ + 1
-                        || (y == is_ - 1 && (x < cx - 2 || x > cx + 1))
-                    {
-                        a.set(x, y, walk);
-                    } else if (x == il + 2 || x == ir - 2) && y == (in_ + is_) / 2 {
-                        a.set(x, y, stair);
-                    } else {
-                        a.set(x, y, 1);
-                    }
-                }
-            }
-            (in_ + is_) / 2 - 1
         }
     };
 
-    // Keep flag tile & adjacent keep door (`code::SEVEN`) for `Battlefield_ClassifyBailey`
-    a.set(cx, keep_y, 0);
-    a.set(cx, keep_y + 1, door);
-    a.set(cx, keep_y + 2, 1);
+    // Reserve castle_ref (`0x43`) at (keep_x, keep_y + 2) first so nothing collides with it
+    if rect_free(&used, keep_x, keep_y + 2, keep_x + 2, keep_y + 2) {
+        reserve_rect(&mut used, keep_x, keep_y + 2, keep_x + 2, keep_y + 2);
+        markers.set(keep_x, keep_y + 2, MARKER_SIDE4);
+        markers.set(keep_x + 1, keep_y + 2, 0x43);
+    }
 
-    // 3) Deployment, wall-slot, and siege approach markers
-    let mut markers = Grid::new(MAP, MAP);
-    let mut deploy = |side, slot, x, y| {
+    let mut deploy = |side, slot, x, y, used: &mut [bool; (MAP * MAP) as usize]| -> bool {
+        // `tables()` reads (x-2, y)..(x, y) and clears (x-1, y), (x+1, y), (x-2..=x-1, y+1)
+        let cells = [
+            (x - 2, y),
+            (x - 1, y),
+            (x, y),
+            (x + 1, y),
+            (x - 2, y + 1),
+            (x - 1, y + 1),
+        ];
+        if cells.iter().any(|&(cx, cy)| cx < 1 || cy < 1 || cx >= MAP - 1 || cy >= MAP - 1 || used[(cy * MAP + cx) as usize]) {
+            return false;
+        }
+        for &(cx, cy) in &cells {
+            used[(cy * MAP + cx) as usize] = true;
+        }
         markers.set(x - 2, y, side);
         markers.set(x - 1, y, side);
         markers.set(x, y, 0x40 + slot as u8);
+        true
     };
-    let gar_y = match tier {
-        0 => south - 3,
-        1 => south - 4,
-        2 => south - 3,
-        3 => south - 4,
-        _ => south - 3,
+
+    let cx = (bp.wx0 + bp.wx1) / 2;
+    let gate_cx = (bp.gate_l + bp.gate_r) / 2;
+    let south = bp.wy1;
+    let ditch = if stone && bp.gate_r - bp.gate_l >= 3 {
+        2
+    } else if stone {
+        1
+    } else {
+        0
     };
-    let gar_span = (hw - 4).clamp(3, 10);
-    for slot in 0..12 {
-        let frac = [-2, 2, -5, 5, -8, 8][(slot % 6) as usize].clamp(-gar_span, gar_span);
-        deploy(MARKER_SIDE0, slot, cx + frac, gar_y - (slot / 6) as i32 * 2);
-        deploy(MARKER_SIDE4, slot, cx - 15 + (slot % 6) * 6, 63 + (slot / 6) * 5);
+
+    // Place all 12 defender deployment spots cleanly inside guaranteed-passable bailey cells.
+    // Brick-staggered alignment `(x - gate_cx - (y % 2) * 2) % 4 == 0` packs up to 24 collision-free
+    // deploy markers even inside the most compact 12x8 stone keeps!
+    bailey_cells.sort_by_key(|&(x, y)| {
+        let row_odd = (y - south).rem_euclid(2);
+        let col_phase = (x - gate_cx - row_odd * 2).rem_euclid(4);
+        let aligned = i32::from(col_phase != 0);
+        let dy = (y - (south - 3)).abs();
+        let dx = (x - gate_cx).abs();
+        (aligned, dy * 2 + dx, y, x)
+    });
+    let mut def_placed = 0usize;
+    // Pass 1: prefer cells away from keep with clean 4x2 marker clearance
+    for &(bx, by) in &bailey_cells {
+        if def_placed >= 12 {
+            break;
+        }
+        let far_keep = (bx - keep_x).abs() + (by - keep_y).abs() >= 2;
+        if far_keep && deploy(MARKER_SIDE0, def_placed, bx, by, &mut used) {
+            def_placed += 1;
+        }
     }
-    let mut mark = |side, kind, slot: usize, bits: usize, x, y| {
+    // Pass 2: any remaining passable bailey cell with clean 4x2 marker clearance
+    for &(bx, by) in &bailey_cells {
+        if def_placed >= 12 {
+            break;
+        }
+        if deploy(MARKER_SIDE0, def_placed, bx, by, &mut used) {
+            def_placed += 1;
+        }
+    }
+
+    // Place all 12 attacker deployment spots in the south approach meadow
+    for slot in 0..12 {
+        let ax = (gate_cx - 15 + (slot % 6) as i32 * 6).clamp(6, 74);
+        let ay = 63 + (slot / 6) as i32 * 5;
+        let _ = deploy(MARKER_SIDE4, slot, ax, ay, &mut used);
+    }
+
+    let mut mark = |side, kind, slot: usize, bits: usize, x, y, used: &mut [bool; (MAP * MAP) as usize]| -> bool {
+        // `tables()` reads (x-2, y-2), (x-1, y-2) and 4-bit row (x-2..=x+1, y-1) and clears (x+1, y-2)
+        if !rect_free(used, x - 2, y - 2, x + 1, y - 1) {
+            return false;
+        }
+        reserve_rect(used, x - 2, y - 2, x + 1, y - 1);
         markers.set(x - 2, y - 2, side);
         markers.set(x - 1, y - 2, kind);
         for b in 0..bits {
@@ -470,21 +433,42 @@ fn castle_layout(i: usize) -> [Grid; 2] {
                 markers.set(x - 2 + b as i32, y - 1, 7);
             }
         }
+        true
     };
-    for (kind, spread) in [(0x40, hw - 1), (0x41, (hw - 4).max(3)), (0x44, 3), (0x47, hw + 4)] {
+
+    // Place wall-slot markers along outer flanks/ramparts without colliding with any deploy marker!
+    let hw = ((bp.wx1 - bp.wx0) / 2).max(5);
+    for (g_idx, kind) in [0x40u8, 0x41, 0x44, 0x47].into_iter().enumerate() {
         for slot in 0..16 {
-            let x = cx + if slot % 2 == 0 { -spread } else { spread };
-            let y = (north + 2 + (slot / 2) as i32 * 2).min(south - 2);
-            mark(MARKER_SIDE0, kind, slot, 4, x, y);
+            let (base_x, base_y) = if !walk_cells.is_empty() && g_idx < 3 {
+                let idx = (slot * walk_cells.len() / 16 + g_idx * 3) % walk_cells.len();
+                walk_cells[idx]
+            } else {
+                let spread = hw + 4;
+                let x = (cx + if slot % 2 == 0 { -spread } else { spread }).clamp(4, 75);
+                let y = (bp.wy0 + 2 + (slot / 2) as i32 * 2).min(south - 2);
+                (x, y)
+            };
+            // Try exact position first, then spiral out gently to find a collision-free marker spot
+            'search: for rad in 0..=8i32 {
+                for dy in -rad..=rad {
+                    for dx in -rad..=rad {
+                        if dx.abs().max(dy.abs()) != rad {
+                            continue;
+                        }
+                        if mark(MARKER_SIDE0, kind, slot, 4, base_x + dx, base_y + dy, &mut used) {
+                            break 'search;
+                        }
+                    }
+                }
+            }
         }
     }
-    for (kind, y) in [(0x40, 60), (0x41, 57), (0x47, 53), (0x44, south + ditch + 5)] {
+    for (kind, y) in [(0x40, 60), (0x41, 57), (0x47, 53), (0x44, (south + ditch + 5).min(50))] {
         for (lane, dx) in [-12, -4, 4, 12].into_iter().enumerate() {
-            mark(MARKER_SIDE4, kind, lane, 2, cx + dx, y);
+            let _ = mark(MARKER_SIDE4, kind, lane, 2, (gate_cx + dx).clamp(6, 74), y, &mut used);
         }
     }
-    markers.set(cx, keep_y + 2, MARKER_SIDE4);
-    markers.set(cx + 1, keep_y + 2, 0x43);
     [a, markers]
 }
 
@@ -703,6 +687,46 @@ mod tests {
                 runner.fighters[walker].x,
                 runner.fighters[walker].y
             );
+        }
+    }
+
+    #[test]
+    fn all_fifteen_castles_have_valid_bailey_walls_and_collision_free_deploy_markers() {
+        let bytes = asset("stnfield.pl8").unwrap();
+        let sheets = l2_sim::CastleSheets::parse(&bytes).unwrap();
+        for lvl in 0..15u8 {
+            let sheet = sheets.get(lvl).unwrap();
+            let field = l2_sim::castle::build(lvl, sheet);
+            let tables = l2_sim::castle::tables(sheet);
+            let keep_cnt = field.cells.iter().filter(|c| c.flags & l2_sim::siege::FLAG_KEEP != 0).count();
+            let wall_cnt = field.cells.iter().filter(|c| c.flags & l2_sim::siege::FLAG_WALL != 0).count();
+            let walk_cnt = field.cells.iter().filter(|c| c.surface == l2_sim::siege::SURFACE_RAMPART_WALK).count();
+            let bailey_cnt = field.cells.iter().filter(|c| c.surface == l2_sim::siege::SURFACE_BAILEY).count();
+            assert_eq!(keep_cnt, 1, "castle {lvl} must have exactly 1 keep cell");
+            assert!(wall_cnt >= 40, "castle {lvl} must have >= 40 wall cells, got {wall_cnt}");
+            assert!(walk_cnt >= 20, "castle {lvl} must have >= 20 rampart walk cells, got {walk_cnt}");
+            assert!(bailey_cnt >= 80, "castle {lvl} must have >= 80 bailey cells, got {bailey_cnt}");
+
+            for slot in 0..12 {
+                let (dx, dy) = tables.deploy_side0[slot];
+                assert_ne!((dx, dy), (0, 0), "castle {lvl} defender deploy slot {slot} collided/missing!");
+                let dc = field.at(dx as usize, dy as usize);
+                assert_eq!(
+                    dc.surface,
+                    l2_sim::siege::SURFACE_BAILEY,
+                    "castle {lvl} defender slot {slot} at ({dx},{dy}) not on bailey (surface={})",
+                    dc.surface
+                );
+                let (ax, ay) = tables.deploy_side4[slot];
+                assert_ne!((ax, ay), (0, 0), "castle {lvl} attacker deploy slot {slot} collided/missing!");
+                let ac = field.at(ax as usize, ay as usize);
+                assert_eq!(
+                    ac.surface,
+                    l2_sim::siege::SURFACE_FIELD,
+                    "castle {lvl} attacker slot {slot} at ({ax},{ay}) not on open field (surface={})",
+                    ac.surface
+                );
+            }
         }
     }
 }
