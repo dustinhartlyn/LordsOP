@@ -960,6 +960,7 @@ static TEX_EARTH: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_byte
 static TEX_WHEAT: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-wheat.qoi")));
 static TEX_COBBLE: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-cobble.qoi")));
 static TEX_SNOW: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-snow.qoi")));
+static TEX_CANOPY: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-canopy.qoi")));
 
 static UI_OAK: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/ui-oak.qoi")));
 static UI_STONE: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/ui-stone.qoi")));
@@ -991,8 +992,6 @@ static PROP_SIEGE_STONE: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-siege-stone.qoi")));
 static PROP_BATTLE_PROPS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-battle-props.qoi")));
-static PROP_BATTLE_CANOPY: LazyLock<RawImage> =
-    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-battle-canopy.qoi")));
 static PROP_WORLD_PROPS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-world-props.qoi")));
 static PROP_CAMP_FOREST: LazyLock<RawImage> =
@@ -1019,6 +1018,7 @@ pub(crate) fn wheat() -> &'static Texture { &TEX_WHEAT }
 #[allow(dead_code)]
 pub(crate) fn cobble() -> &'static Texture { &TEX_COBBLE }
 pub(crate) fn snow() -> &'static Texture { &TEX_SNOW }
+pub(crate) fn canopy() -> &'static Texture { &TEX_CANOPY }
 
 pub(crate) fn ui_oak() -> &'static Texture { &UI_OAK }
 pub(crate) fn ui_stone() -> &'static Texture { &UI_STONE }
@@ -1048,7 +1048,6 @@ pub(crate) fn prop_siege_wood() -> &'static RawImage { &PROP_SIEGE_WOOD }
 pub(crate) fn prop_siege_stone() -> &'static RawImage { &PROP_SIEGE_STONE }
 #[allow(dead_code)]
 pub(crate) fn prop_battle_props() -> &'static RawImage { &PROP_BATTLE_PROPS }
-pub(crate) fn prop_battle_canopy() -> &'static RawImage { &PROP_BATTLE_CANOPY }
 #[allow(dead_code)]
 pub(crate) fn prop_world_props() -> &'static RawImage { &PROP_WORLD_PROPS }
 pub(crate) fn prop_camp_forest() -> &'static RawImage { &PROP_CAMP_FOREST }

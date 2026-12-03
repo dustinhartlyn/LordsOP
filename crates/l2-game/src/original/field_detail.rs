@@ -69,6 +69,7 @@ struct BridgeSpan {
 struct FieldAnalysis {
     water: Vec<f32>,
     wood: Vec<f32>,
+    wood_canopy: Vec<f32>,
     hill: Vec<f32>,
     road: Vec<f32>,
     ford: Vec<f32>,
@@ -228,6 +229,11 @@ fn analyze_field(field: &Battlefield) -> FieldAnalysis {
     // 3) Smooth scalar fields for organic continuous terrain transitions
     let water = blur_grid(&water_raw, 1);
     let wood = blur_grid(&wood_raw, 1);
+    let wood_canopy: Vec<f32> = wood_raw
+        .iter()
+        .zip(wood.iter())
+        .map(|(&raw, &b)| (raw * 0.64 + b * 0.36).max(b))
+        .collect();
     // Keep hill escarpments crisp & steep (blend raw + 1-pass blur) so impassable
     // rocky ridges read unmistakably with bold 3D sunlit/shadowed cliff faces!
     let hill_b = blur_grid(&hill_raw, 1);
@@ -330,6 +336,7 @@ fn analyze_field(field: &Battlefield) -> FieldAnalysis {
     FieldAnalysis {
         water,
         wood,
+        wood_canopy,
         hill,
         road,
         ford,
@@ -874,8 +881,8 @@ struct PropDraw<'a> {
     shadow: ShadowSpec,
 }
 
-/// Collect and depth-sort all visible woodland trees, hillside rocky crags, boulders,
-/// and hedgerows/fences in strict back-to-front painter's order by `foot_y`.
+/// Collect and depth-sort all visible hillside rocky crags, boulders, hedgerows/fences,
+/// southern woodland edge trunks, and the continuous seamless aerial forest canopy.
 fn render_obstacles(
     pix: &mut Pixmap,
     field: &Battlefield,
@@ -884,22 +891,20 @@ fn render_obstacles(
     clip: (i32, i32, i32, i32),
 ) {
     let forest = art_pack::prop_camp_forest();
-    let canopy = art_pack::prop_battle_canopy();
     let world_props = art_pack::prop_world_props();
     let battle_props = art_pack::prop_battle_props();
     let forest_cw = forest.width / 8;
-    let canopy_cw = canopy.width / 4;
     let world_cw = world_props.width / 4;
     let battle_cw = battle_props.width / 4;
 
-    // Expand tile scan window slightly around `clip` so tall trees & cast shadows never pop at edges
+    // Expand tile scan window slightly around `clip` so tall props & cast shadows never pop at edges
     let min_col = ((clip.0 / CELL_PX as i32) - 2).max(-(cam.x as i32));
     let max_col = ((clip.2 / CELL_PX as i32) + 2).min((DIM - 1) as i32 - cam.x as i32);
     let min_row = ((clip.1 / CELL_PX as i32) - 2).max(-(cam.y as i32));
     let max_row = ((clip.3 / CELL_PX as i32) + 3).min((DIM - 1) as i32 - cam.y as i32);
 
     let mut items: Vec<PropDraw<'_>> = Vec::with_capacity(384);
-    let mut canopy_items: Vec<PropDraw<'_>> = Vec::with_capacity(512);
+    let mut edge_trunks: Vec<(f32, f32, f32, f32, u32)> = Vec::with_capacity(96);
 
     for rel_y in min_row..=max_row {
         let my = (cam.y as i32 + rel_y) as usize;
@@ -916,76 +921,25 @@ fn render_obstacles(
             let h0 = hash_u32(mx as i32, my as i32, 701);
 
             if c.terrain == id::WOODLAND {
-                let n_wood = my > 0 && field.cells[(my - 1) * DIM + mx].terrain == id::WOODLAND;
                 let s_wood = my + 1 < DIM && field.cells[(my + 1) * DIM + mx].terrain == id::WOODLAND;
-                let w_wood = mx > 0 && field.cells[my * DIM + mx - 1].terrain == id::WOODLAND;
-                let e_wood = mx + 1 < DIM && field.cells[my * DIM + mx + 1].terrain == id::WOODLAND;
-                let adj = u8::from(n_wood) + u8::from(s_wood) + u8::from(w_wood) + u8::from(e_wood);
-
-                let hk = hash_u32(mx as i32 * 5 + 3, my as i32 * 7 + 13, 829);
-                let jx = ((hk & 0xff) as f32 / 255.0 - 0.5) * (CELL_PX as f32 * 0.46);
-                let jy = (((hk >> 8) & 0xff) as f32 / 255.0 - 0.5) * (CELL_PX as f32 * 0.42);
-                let tree_cx = tile_x + CELL_PX as f32 * 0.5 + jx;
-
-                // Along the southern forest edge (facing the viewer!), tuck a subtle gnarled
-                // oak trunk right underneath the overhanging edge canopy — ZERO trunks inside!
+                // Along the southern forest edge (facing the viewer!), tuck 1–2 subtle shaded oak
+                // trunks emerging cleanly from the dark forest shadow right beneath the eaves!
                 if !s_wood {
-                    let edge_slot = if (h0 & 1) == 0 { 4 } else { 5 };
-                    let sz = CELL_PX as f32 * 0.92;
-                    items.push(PropDraw {
-                        src: forest,
-                        cell_x: edge_slot * forest_cw,
-                        cell_w: forest_cw,
-                        cx: tree_cx,
-                        foot_y: tile_y + CELL_PX as f32 * 1.00,
-                        dest_w: sz,
-                        dest_h: sz * 0.98,
-                        tint: [0.76, 0.80, 0.72],
-                        flip_x: (h0 & 2) != 0,
-                        shadow: TREE_SHADOW,
-                    });
+                    let count = if (h0 & 3) == 0 { 2 } else { 1 };
+                    for k in 0..count {
+                        let hk = hash_u32(mx as i32 * 3 + k, my as i32 * 5 + 11, 881);
+                        let frac = if count == 1 {
+                            0.28 + ((hk & 0xff) as f32 / 255.0) * 0.44
+                        } else {
+                            0.20 + k as f32 * 0.44 + ((hk & 0xff) as f32 / 255.0) * 0.16
+                        };
+                        let tx = tile_x + frac * CELL_PX as f32;
+                        let ty = tile_y + CELL_PX as f32 * (0.94 + (((hk >> 8) & 0x3f) as f32 / 63.0) * 0.12);
+                        let tw = 7.0 + (((hk >> 14) & 0x1f) as f32 / 31.0) * 4.5;
+                        let th = 19.0 + (((hk >> 19) & 0x1f) as f32 / 31.0) * 9.0;
+                        edge_trunks.push((tx, ty, tw, th, hk));
+                    }
                 }
-
-                // ONE stately, billowing interlocking overhead tree crown per woodland cell
-                // (sized 1.48x..1.84x cell width so adjacent crowns overlap smoothly by ~35%
-                // into a calm, dense, continuous forest canopy — zero jumbled clutter!)
-                let pick = (hk >> 16) % 10;
-                let crown_slot = if pick < 4 {
-                    0 // Ancient emerald oak
-                } else if pick < 7 {
-                    1 // Sunlit beech
-                } else if pick < 9 {
-                    2 // Deep highland spruce
-                } else {
-                    3 // Mature warm-moss linden
-                };
-                let base_sc = if adj >= 3 { 1.56 } else { 1.38 };
-                let sc = base_sc + (((hk >> 21) & 0x1f) as f32 / 31.0) * 0.30;
-                let size = CELL_PX as f32 * sc;
-                let var = (((hk >> 26) & 0x0f) as f32 / 15.0 - 0.5) * 0.08;
-                let tint = [1.0 + var, 1.0 + var * 0.5, 1.0 - var * 0.3];
-                // Lift southern-edge canopies slightly so trunks peek naturally under the eaves
-                let edge_lift = if !s_wood { -16.0 } else { 0.0 };
-                canopy_items.push(PropDraw {
-                    src: canopy,
-                    cell_x: crown_slot * canopy_cw,
-                    cell_w: canopy_cw,
-                    cx: tree_cx,
-                    foot_y: tile_y + CELL_PX as f32 * 0.86 + jy + edge_lift,
-                    dest_w: size,
-                    dest_h: size * 0.96,
-                    tint,
-                    flip_x: (hk & 0x1000) != 0,
-                    shadow: ShadowSpec {
-                        shear_x: 0.22,
-                        squash_y: 0.18,
-                        iso_slope: 0.0,
-                        alpha: 86,
-                        contact_alpha: 0,
-                        contact_px: 0.0,
-                        rgb: [12, 22, 10],
-                    },
-                });
             } else if is_rock_cell(c.terrain, c.gfx) {
                 // Mossy boulder crags (`prop-world-props` cells 2 & 3)
                 let slot = if (h0 & 1) == 0 { 2 } else { 3 };
@@ -1135,44 +1089,218 @@ fn render_obstacles(
         );
     }
 
-    // Pass 3c: Dense overhead forest canopy sea — painted OVER the edge trunks so
-    // only lush overlapping treetops are visible across the dense forest interior!
-    canopy_items.sort_by(|a, b| a.foot_y.total_cmp(&b.foot_y));
-    for it in &canopy_items {
-        // Soft canopy-on-canopy depth shadow before each overlapping crown
-        stamp_atlas_shadow_band_rgba(
-            data,
-            pitch,
-            0,
-            VIEW_PH as i32,
-            it.src,
-            it.cell_x,
-            it.cell_w,
-            it.cx,
-            it.foot_y,
-            it.dest_w,
-            it.dest_h,
-            it.flip_x,
-            it.shadow,
-            clip,
-            true,
-        );
-        stamp_atlas_cell_band_rgba(
-            data,
-            pitch,
-            0,
-            VIEW_PH as i32,
-            it.src,
-            it.cell_x,
-            it.cell_w,
-            it.cx,
-            it.foot_y,
-            it.dest_w,
-            it.dest_h,
-            it.tint,
-            0.0,
-            it.flip_x,
-            clip,
-        );
+    // Pass 3c: Continuous seamless aerial forest canopy (`tex-canopy.qoi`) with organic
+    // multi-scale tree-crown scalloping, grounded SE cast shadow, subtle southern-edge
+    // gnarled oak trunks tucked beneath the eaves, and 3D volumetric edge rim lighting!
+    render_forest_canopy(data, a, cam, clip, &edge_trunks);
+}
+
+/// Draw subtle grounded dark-bark oak trunks & flared roots tucked cleanly underneath the
+/// southern overhanging forest eaves (never poking bush foliage out onto the open meadow).
+fn draw_edge_trunks(
+    data: &mut [u8],
+    pitch: usize,
+    clip: (i32, i32, i32, i32),
+    trunks: &[(f32, f32, f32, f32, u32)],
+) {
+    for &(tx, ty, tw, th, hk) in trunks {
+        let lean = (((hk >> 24) & 0x1f) as f32 / 31.0 - 0.5) * 4.5;
+        let x0 = (tx - tw * 1.4 - 6.0).floor() as i32;
+        let x1 = (tx + tw * 1.6 + 10.0).ceil() as i32;
+        let y0 = (ty - th - 4.0).floor() as i32;
+        let y1 = (ty + 7.0).ceil() as i32;
+
+        for py in y0.max(clip.1)..y1.min(clip.3) {
+            let dy = py as f32 - ty; // <= 0 along trunk up to -th, > 0 at root flare
+            let row_off = py as usize * pitch;
+            for px in x0.max(clip.0)..x1.min(clip.2) {
+                let dx = px as f32 - tx;
+
+                // Soft grounded root shadow extending slightly SE onto the meadow grass
+                if dy >= -4.0 && dy <= 6.5 {
+                    let sdx = (dx - 4.0) / (tw * 1.25);
+                    let sdy = (dy - 1.5) / 5.2;
+                    let sd2 = sdx * sdx + sdy * sdy;
+                    if sd2 < 1.0 {
+                        let sh = (1.0 - sd2) * 0.44;
+                        let di = (row_off + px as usize) * 4;
+                        let keep = 1.0 - sh;
+                        data[di] = (f32::from(data[di]) * keep) as u8;
+                        data[di + 1] = (f32::from(data[di + 1]) * keep) as u8;
+                        data[di + 2] = (f32::from(data[di + 2]) * keep) as u8;
+                    }
+                }
+
+                // Shaded gnarled bark trunk rising into the overhanging southern canopy
+                if dy >= -th && dy <= 2.5 {
+                    let t = ((-dy) / th).clamp(0.0, 1.0); // 0 at ground roots, 1 under eaves
+                    let cx_at_y = lean * t;
+                    // Flared buttress roots at ground, tapering cleanly upward
+                    let root_flare = (1.0 - t * 3.5).max(0.0);
+                    let half_w = tw * (0.46 - 0.10 * t + 0.34 * root_flare * root_flare);
+                    let dist = dx - cx_at_y;
+                    let ad = dist.abs();
+                    if ad <= half_w + 1.0 {
+                        let aa = (half_w + 1.0 - ad).clamp(0.0, 1.0);
+                        // Cylindrical bark shading: subtle warm lit left edge -> deep dark bark right edge,
+                        // darkening smoothly upward under the overhanging forest eaves!
+                        let u = (dist / half_w.max(1.0)).clamp(-1.0, 1.0); // -1 left, +1 right
+                        let ridge = ((px as f32 * 0.55 + py as f32 * 0.14).sin() * 0.5 + 0.5) * 0.18;
+                        let shade_y = 0.54 + 0.46 * (1.0 - t * 0.72); // darker up under the eaves
+                        let lit = ((0.64 - 0.38 * u) + ridge) * shade_y;
+                        let br = (62.0 * lit).clamp(12.0, 96.0);
+                        let bg = (46.0 * lit).clamp(10.0, 74.0);
+                        let bb = (30.0 * lit).clamp(8.0, 52.0);
+                        let di = (row_off + px as usize) * 4;
+                        data[di] = (f32::from(data[di]) * (1.0 - aa) + br * aa) as u8;
+                        data[di + 1] = (f32::from(data[di + 1]) * (1.0 - aa) + bg * aa) as u8;
+                        data[di + 2] = (f32::from(data[di + 2]) * (1.0 - aa) + bb * aa) as u8;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Render dense aerial top-down woodland forests as a continuous seamless high-resolution
+/// botanical canopy (`tex-canopy.qoi`) with organic irregular tree-crown edge scalloping,
+/// texture-driven leafy silhouettes, grounded SE ground shadows, and 3D edge volume shading.
+fn render_forest_canopy(
+    data: &mut [u8],
+    a: &FieldAnalysis,
+    cam: Camera,
+    clip: (i32, i32, i32, i32),
+    edge_trunks: &[(f32, f32, f32, f32, u32)],
+) {
+    let canopy_tex = art_pack::canopy();
+    let pitch = VIEW_PW;
+    let inv_cell = 1.0 / CELL_PX as f32;
+    let world_ox = cam.x as f32 * CELL_PX as f32;
+    let world_oy = cam.y as f32 * CELL_PX as f32;
+
+    // Helper: evaluate scalloped organic woodland canopy field at world cell coordinates (wx, wy).
+    // Combines the blurred woodland grid with multi-scale tree-crown billows so forest edges
+    // bulge naturally into irregular interlocking treetops — zero grid edges, zero pom-pom stamps!
+    let eval_crown_field = |wx: f32, wy: f32, tex_lum: f32| -> f32 {
+        let base = sample_grid(&a.wood_canopy, wx, wy);
+        if base <= 0.01 {
+            return 0.0;
+        }
+        // Large tree-crown lobes (~1.1 cells wide) + medium bough billows (~0.4 cells wide)
+        let n_crown = value_noise(wx * 1.45, wy * 1.45, 521) - 0.5;
+        let n_bough = value_noise(wx * 3.80, wy * 3.80, 617) - 0.5;
+        // Let bright sunlit leaf clusters in tex-canopy.qoi protrude outward while dark crevices indent!
+        let tex_edge = (tex_lum - 0.28) * 0.24;
+        base + n_crown * 0.28 + n_bough * 0.12 + tex_edge
+    };
+
+    // Pass 1: Cast soft dark-olive canopy shadow onto the meadow/riverbanks SE of every forest edge
+    for py in clip.1..clip.3 {
+        let wy = cam.y as f32 + (py as f32 + 0.5) * inv_cell;
+        let swy = wy - 0.28; // Look NW toward overhanging trees casting shadow SE
+        let row_off = py as usize * pitch;
+        let wpy = world_oy + py as f32;
+        for px in clip.0..clip.2 {
+            let wx = cam.x as f32 + (px as f32 + 0.5) * inv_cell;
+            let swx = wx - 0.22;
+            let sh_base = sample_grid(&a.wood_canopy, swx, swy);
+            if sh_base < 0.14 {
+                continue;
+            }
+            // Skip shadow pass deep inside solid forest interior (will be fully covered by canopy)
+            let here_base = sample_grid(&a.wood_canopy, wx, wy);
+            if here_base > 0.78 {
+                continue;
+            }
+            let wpx = world_ox + px as f32;
+            let sc = canopy_tex.sample_u8(((wpx - 21.0) * 0.92) as i32, ((wpy - 27.0) * 0.92) as i32);
+            let slum = (f32::from(sc[0]) * 0.299 + f32::from(sc[1]) * 0.587 + f32::from(sc[2]) * 0.114)
+                * (1.0 / 255.0);
+            let sf = eval_crown_field(swx, swy, slum);
+            let sh_t = smoothstep(0.32, 0.52, sf);
+            if sh_t > 0.005 {
+                let dim = sh_t * 0.44;
+                let di = (row_off + px as usize) * 4;
+                let keep = 1.0 - dim;
+                data[di] = (f32::from(data[di]) * keep) as u8;
+                data[di + 1] = (f32::from(data[di + 1]) * (keep + dim * 0.06)) as u8;
+                data[di + 2] = (f32::from(data[di + 2]) * (keep + dim * 0.04)) as u8;
+            }
+        }
+    }
+
+    // Pass 2: Subtle shaded oak trunks emerging into the southern forest shadow right beneath eaves
+    if !edge_trunks.is_empty() {
+        draw_edge_trunks(data, pitch, clip, edge_trunks);
+    }
+
+    // Pass 3: Continuous dense overhead aerial forest canopy with crisp leafy edge & 3D depth rim
+    for py in clip.1..clip.3 {
+        let wy = cam.y as f32 + (py as f32 + 0.5) * inv_cell;
+        // Slight northward canopy lift along southern edges so trunks peek naturally from beneath!
+        let wpy = world_oy + py as f32;
+        let row_off = py as usize * pitch;
+        for px in clip.0..clip.2 {
+            let wx = cam.x as f32 + (px as f32 + 0.5) * inv_cell;
+            let base = sample_grid(&a.wood_canopy, wx, wy);
+            if base < 0.16 {
+                continue;
+            }
+            let wpx = world_ox + px as f32;
+            // Sample seamless 512x512 aerial botanical canopy at crisp 0.92x world scale (~5.8 cells repeat)
+            let tx = (wpx * 0.92).floor() as i32;
+            let ty = (wpy * 0.92).floor() as i32;
+            let c0 = canopy_tex.sample_u8(tx, ty);
+            let lum = (f32::from(c0[0]) * 0.299 + f32::from(c0[1]) * 0.587 + f32::from(c0[2]) * 0.114)
+                * (1.0 / 255.0);
+
+            let cf = eval_crown_field(wx, wy, lum);
+            // Crisp antialiased leafy edge transition (individual leaf tufts cleanly break the edge!)
+            let alpha = smoothstep(0.42, 0.50, cf);
+            if alpha <= 0.004 {
+                continue;
+            }
+
+            // Large-scale natural world-space sunlight/cloud dapple & subtle woodland hue drift
+            // so even a 20-tile contiguous forest has zero detectable texture repeat!
+            let macro_sun = value_noise(wx * 0.24, wy * 0.24, 911);
+            let macro_warm = value_noise(wx * 0.31 + 17.3, wy * 0.31 - 9.7, 977);
+            let sun_mod = 0.91 + 0.20 * macro_sun;
+            let warm_shift = (macro_warm - 0.5) * 0.14;
+
+            // 3D volumetric forest perimeter shading:
+            // Sunlit NW rim rises warmly into sunlight; shaded SE outer eaves drop into rich shadow!
+            let mut rim = 1.0f32;
+            if base < 0.92 {
+                let w_nw = sample_grid(&a.wood_canopy, wx - 0.28, wy - 0.28);
+                let w_se = sample_grid(&a.wood_canopy, wx + 0.28, wy + 0.28);
+                // Positive when pixel sits on the NW sunlit facing slope of the forest wall
+                let slope = (w_se - w_nw).clamp(-1.0, 1.0);
+                let edge_weight = (1.0 - smoothstep(0.45, 0.92, base)).clamp(0.0, 1.0);
+                rim = 1.0 + slope * edge_weight * 0.24;
+                // Slight dark leafy AO along the very outermost 3px overhang lip
+                let outer_lip = 1.0 - smoothstep(0.42, 0.58, cf);
+                rim *= 1.0 - outer_lip * 0.16;
+            }
+
+            let mul = sun_mod * rim;
+            let cr = (f32::from(c0[0]) * mul * (1.0 + warm_shift)).clamp(0.0, 255.0);
+            let cg = (f32::from(c0[1]) * mul * (1.0 + warm_shift * 0.35)).clamp(0.0, 255.0);
+            let cb = (f32::from(c0[2]) * mul * (1.0 - warm_shift * 0.45)).clamp(0.0, 255.0);
+
+            let di = (row_off + px as usize) * 4;
+            if alpha >= 0.996 {
+                data[di] = cr as u8;
+                data[di + 1] = cg as u8;
+                data[di + 2] = cb as u8;
+                data[di + 3] = 255;
+            } else {
+                let inv = 1.0 - alpha;
+                data[di] = (f32::from(data[di]) * inv + cr * alpha) as u8;
+                data[di + 1] = (f32::from(data[di + 1]) * inv + cg * alpha) as u8;
+                data[di + 2] = (f32::from(data[di + 2]) * inv + cb * alpha) as u8;
+                data[di + 3] = 255;
+            }
+        }
     }
 }
