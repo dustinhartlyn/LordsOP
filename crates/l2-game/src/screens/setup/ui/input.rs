@@ -645,19 +645,15 @@ impl SetupScreen {
             _ => [0x25, 0x26, 0x24],
         };
         let detail = pen.assets.original && canvas.has_detail();
-        // Modern menu arrangement: Fight on the left (461), Armies middle (519), Back on the right (577).
-        for (i, x) in [0x241, 0x207, 0x1CD].iter().enumerate() {
-            if detail {
-                let is_armies_active = page == SetupPage::Skirmish && i == 1 && self.skirmish.custom;
-                let is_fight = page == SetupPage::Skirmish && i == 2;
-                let selected = i == self.selected;
-                let (surface, border, ink) = if is_armies_active {
-                    (
-                        crate::original::ui_chrome::Surface::Gold,
-                        crate::original::ui_chrome::Border::RivetedGold,
-                        128,
-                    )
-                } else if is_fight {
+        if detail && page == SetupPage::Skirmish {
+            // Single unified Skirmish screen: clean two-button bar (Fight | Back).
+            let buttons = [
+                (463i32, 2usize, true),
+                (550i32, 0usize, false),
+            ];
+            for (x, idx, is_fight) in buttons {
+                let selected = idx == self.selected;
+                let (surface, border, ink) = if is_fight {
                     (
                         if selected {
                             crate::original::ui_chrome::Surface::Gold
@@ -678,10 +674,25 @@ impl SetupScreen {
                         if selected { font::HIGHLIGHT } else { font::TEXT },
                     )
                 };
-                crate::original::ui_chrome::panel(canvas, *x, 422, 56, 40, surface, border);
-                pen.eng_centred(canvas, GROUP, items[i], *x, 435, 56, ink);
-            } else {
-                pen.eng_centred(canvas, GROUP, items[i], *x, 0x1B8, 0x38, self.colour(i));
+                crate::original::ui_chrome::panel(canvas, x, 422, 80, 40, surface, border);
+                pen.eng_centred(canvas, GROUP, items[idx], x, 435, 80, ink);
+            }
+        } else {
+            for (i, x) in [0x241, 0x207, 0x1CD].iter().enumerate() {
+                if detail {
+                    crate::original::ui_chrome::panel(
+                        canvas,
+                        *x,
+                        422,
+                        56,
+                        40,
+                        crate::original::ui_chrome::Surface::DarkOak,
+                        crate::original::ui_chrome::Border::Gold,
+                    );
+                    pen.eng_centred(canvas, GROUP, items[i], *x, 435, 56, self.colour(i));
+                } else {
+                    pen.eng_centred(canvas, GROUP, items[i], *x, 0x1B8, 0x38, self.colour(i));
+                }
             }
         }
         if page == SetupPage::Skirmish {

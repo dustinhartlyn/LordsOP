@@ -60,11 +60,12 @@ fn dump_rgba_ppm(w: usize, h: usize, rgba: &[u8], dir: &str, name: &str) {
     std::fs::write(path, out).unwrap();
 }
 
+/// Hash the 1:1 square live map preview inside `(255, 24, 168, 168)`.
 fn preview_hash(w: usize, rgba: &[u8]) -> u64 {
     let scale = l2_view::detail::SCALE;
     let mut h: u64 = 0xcbf29ce484222325;
-    for y in (98 * scale..250 * scale).step_by(3) {
-        for x in (28 * scale..418 * scale).step_by(3) {
+    for y in (26 * scale..190 * scale).step_by(3) {
+        for x in (257 * scale..421 * scale).step_by(3) {
             let i = (y * w + x) * 4;
             for &b in &rgba[i..i + 3] {
                 h ^= u64::from(b);
@@ -100,16 +101,24 @@ fn skirmish_menu_previews_five_castle_tiers_role_swap_and_armies_editor_without_
         screen.update(&mut ctx);
     }
 
+    // Native Skirmish opens directly into the single unified army+map editor screen.
+    assert!(screen.skirmish().custom, "native Skirmish opens directly in unified editor mode");
+
+    // Verify visual left-to-right button order: [<<] [-]  [+] [>>]
+    assert!(COUNT_X[ALL_FEWER] < COUNT_X[ONE_FEWER]);
+    assert!(COUNT_X[ONE_FEWER] < COUNT_X[ONE_MORE]);
+    assert!(COUNT_X[ONE_MORE] < COUNT_X[ALL_MORE]);
+
     let dump_dir = std::env::var("L2_DUMP_SKIRMISH").ok();
 
-    // 1. Field battle main screen + live preview
+    // 1. Field battle unified screen + 1:1 square live preview
     let (w, h, field0) = render_rgba(&mut screen, &mut game, &assets);
     if let Some(dir) = &dump_dir {
         dump_rgba_ppm(w, h, &field0, dir, "skirmish_field");
     }
     let h_field0 = preview_hash(w, &field0);
 
-    // Pick another field battle row and verify the live preview updates
+    // Pick another field battle row and verify the square live preview updates
     press_and_release(&mut screen, &mut game, &assets, 520, 185 + 2 * 16 + 7);
     let (w, _, field2) = render_rgba(&mut screen, &mut game, &assets);
     assert_ne!(
@@ -143,7 +152,6 @@ fn skirmish_menu_previews_five_castle_tiers_role_swap_and_armies_editor_without_
         }
         castle_hashes.push(preview_hash(w, &c));
     }
-    // Every castle tier must render a distinct map preview
     for i in 0..castle_hashes.len() {
         for j in (i + 1)..castle_hashes.len() {
             assert_ne!(
@@ -153,13 +161,13 @@ fn skirmish_menu_previews_five_castle_tiers_role_swap_and_armies_editor_without_
         }
     }
 
-    // 3. Test Defender <-> Attacker swap on Stone Castle (row 3) via center Swap Side button
+    // 3. Test inline Defender <-> Attacker swap button on player's tile (x=360, y=260) on Stone Castle
     press_and_release(&mut screen, &mut game, &assets, 520, 185 + 3 * 16 + 7);
     assert!(screen.skirmish().local_defends, "starts as Defender");
     let (w, _, before_buf) = render_rgba(&mut screen, &mut game, &assets);
     let before_swap = preview_hash(w, &before_buf);
-    press_and_release(&mut screen, &mut game, &assets, 223, 284);
-    assert!(!screen.skirmish().local_defends, "swapped to Attacker");
+    press_and_release(&mut screen, &mut game, &assets, 360, 260);
+    assert!(!screen.skirmish().local_defends, "swapped to Attacker via inline role button");
     let (w, h, after_swap_canvas) = render_rgba(&mut screen, &mut game, &assets);
     assert_ne!(
         before_swap,
@@ -170,8 +178,8 @@ fn skirmish_menu_previews_five_castle_tiers_role_swap_and_armies_editor_without_
         dump_rgba_ppm(w, h, &after_swap_canvas, dir, "skirmish_siege_3_castle_atk");
     }
 
-    // Verify Fight launches a siege battle with the player attacking (SIDE_B)
-    let t = press_and_release(&mut screen, &mut game, &assets, 488, 442);
+    // Verify Fight button (x=500, y=442) launches a siege battle with the player attacking (SIDE_B)
+    let t = press_and_release(&mut screen, &mut game, &assets, 500, 442);
     assert_eq!(t, Transition::Push(ScreenId::Battlefield));
     let b = game.battle.as_ref().expect("siege battle launched");
     assert_eq!(b.castle_level, Some(3));
@@ -189,48 +197,81 @@ fn skirmish_menu_previews_five_castle_tiers_role_swap_and_armies_editor_without_
     );
     game.battle = None;
 
-    // 4. Open Armies customizer (middle button at x=547, y=442) in Siege mode (54 widgets > 32!)
-    press_and_release(&mut screen, &mut game, &assets, 547, 442);
-    assert!(screen.skirmish().custom, "Armies editor opened");
-    if let Some(dir) = &dump_dir {
-        let (w, h, c) = render_rgba(&mut screen, &mut game, &assets);
-        dump_rgba_ppm(w, h, &c, dir, "skirmish_armies_siege_atk");
-    }
-
-    // Exercise EVERY single count button across all 11 siege rows (44 widgets!) + difficulty + swap
-    // via full Click -> Update (hold repeat) -> Release cycles to verify zero panic or freeze.
+    // 4. Exercise EVERY single [<<] [-] [+] [>>] button across all 11 siege rows (44 widgets!)
+    // + inline swap + tier cycle buttons to verify zero panic or freeze.
     for row in 0..11usize {
         let y = COUNT_Y0 + row as i32 * COUNT_PITCH + 8;
-        for col in [ONE_FEWER, ONE_MORE, ALL_MORE, ALL_FEWER] {
+        for col in [ALL_FEWER, ONE_FEWER, ONE_MORE, ALL_MORE] {
             let x = COUNT_X[col] + 8;
             press_and_release(&mut screen, &mut game, &assets, x, y);
         }
     }
-    // Swap Defender/Attacker inside Armies editor (widget index past 50!)
-    press_and_release(&mut screen, &mut game, &assets, 339, 430);
-    assert!(screen.skirmish().local_defends, "swapped back to Defender inside Armies editor");
-    // Sell one knight (row 6) and buy peasants (row 0) so spare points > 0 shows cleanly
-    press_and_release(&mut screen, &mut game, &assets, COUNT_X[ONE_FEWER] + 8, COUNT_Y0 + 6 * COUNT_PITCH + 8);
-    press_and_release(&mut screen, &mut game, &assets, COUNT_X[ONE_MORE] + 8, COUNT_Y0 + 8);
-    assert!(screen.skirmish().spare_strength(screen.troops()) > 0);
-    // Click Your Tier & Foe Tier difficulty buttons (widgets past index 48!)
-    press_and_release(&mut screen, &mut game, &assets, 339, 226);
+    // Swap back to Defender via the opponent's inline role button (x=360, y=385)
+    press_and_release(&mut screen, &mut game, &assets, 360, 385);
+    assert!(screen.skirmish().local_defends, "swapped back to Defender");
+    // Click Your Tier & Foe Tier difficulty buttons
+    press_and_release(&mut screen, &mut game, &assets, 339, 315);
     assert_eq!(screen.skirmish().difficulty[0], 3);
-    press_and_release(&mut screen, &mut game, &assets, 339, 350);
+    press_and_release(&mut screen, &mut game, &assets, 339, 440);
     assert_eq!(screen.skirmish().difficulty[1], 3);
-    // Re-sell one knight so screenshot displays nonzero spare points
-    press_and_release(&mut screen, &mut game, &assets, COUNT_X[ONE_FEWER] + 8, COUNT_Y0 + 6 * COUNT_PITCH + 8);
-
+    // Sell one knight (row 6, [-]) so spare points > 0 shows cleanly
+    press_and_release(
+        &mut screen,
+        &mut game,
+        &assets,
+        COUNT_X[ONE_FEWER] + 8,
+        COUNT_Y0 + 6 * COUNT_PITCH + 8,
+    );
+    assert!(screen.skirmish().spare_strength(screen.troops()) > 0);
     if let Some(dir) = &dump_dir {
         let (w, h, c) = render_rgba(&mut screen, &mut game, &assets);
-        dump_rgba_ppm(w, h, &c, dir, "skirmish_armies_siege_def");
+        dump_rgba_ppm(w, h, &c, dir, "skirmish_siege_3_castle_def_edited");
     }
 
-    // Switch to Field battles while in Armies editor and dump screenshot
-    press_and_release(&mut screen, &mut game, &assets, 540, 336);
-    assert_eq!(screen.skirmish().kind, 0);
-    if let Some(dir) = &dump_dir {
-        let (w, h, c) = render_rgba(&mut screen, &mut game, &assets);
-        dump_rgba_ppm(w, h, &c, dir, "skirmish_armies_field");
+    // 5. Verify Back button (x=590, y=442) cleanly returns to the Title starting menu screen!
+    press_and_release(&mut screen, &mut game, &assets, 590, 442);
+    assert_eq!(screen.page(), SetupPage::Title, "Back must return to starting menu screen");
+}
+
+#[test]
+fn all_five_lords2_castles_render_live_on_battlefield() {
+    let platform = Platform::builder().build().unwrap();
+    let assets = Assets::load_original(&platform.vfs).unwrap();
+    let dump_dir = std::env::var("L2_DUMP_CASTLES").ok();
+
+    for level in 0..=4u8 {
+        let mut game = Game::new(1);
+        let mut screen = SetupScreen::new(SetupPage::Skirmish);
+        {
+            let mut ctx = Ctx { game: &mut game, assets: &assets };
+            screen.update(&mut ctx);
+        }
+        // Pick Sieges (x=540, y=305) -> row `level` -> Attacker (so siege engines deploy!) -> Fight
+        press_and_release(&mut screen, &mut game, &assets, 540, 305);
+        press_and_release(&mut screen, &mut game, &assets, 520, 185 + level as i32 * 16 + 7);
+        press_and_release(&mut screen, &mut game, &assets, 360, 260);
+        let t = press_and_release(&mut screen, &mut game, &assets, 500, 442);
+        assert_eq!(t, Transition::Push(ScreenId::Battlefield));
+
+        // Centre camera on the castle & its south gate/inner rings and render the live battlefield!
+        if let Some(battle) = game.battle.as_mut() {
+            battle.cam = (33, 20);
+        }
+        let mut bf = l2_game::screens::battlefield::BattlefieldScreen::new();
+        let mut canvas = Canvas::new(640, 480);
+        canvas.enable_sharp();
+        canvas.enable_detail();
+        {
+            let ctx = Ctx { game: &mut game, assets: &assets };
+            bf.draw(&ctx, &mut canvas);
+        }
+        let scale = l2_view::detail::SCALE;
+        let w = 640 * scale;
+        let h = 480 * scale;
+        let mut rgba = vec![0u8; w * h * 4];
+        canvas.to_rgba_at(&assets.palette, scale, &mut rgba);
+        if let Some(dir) = &dump_dir {
+            dump_rgba_ppm(w, h, &rgba, dir, &format!("live_castle_tier_{level}"));
+        }
     }
 }

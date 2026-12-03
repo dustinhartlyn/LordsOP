@@ -148,10 +148,8 @@ impl SetupScreen {
             self.paint_skirmish_banner(canvas, pen);
         }
 
-        if s.custom {
+        if s.custom || detail {
             self.paint_skirmish_custom(ctx, canvas, pen);
-        } else if detail {
-            self.paint_skirmish_main_detail(ctx, canvas, pen);
         } else {
             self.paint_skirmish_battle(ctx, canvas, pen);
             self.paint_skirmish_armies(canvas, pen);
@@ -231,143 +229,6 @@ impl SetupScreen {
     pub(crate) fn skirmish_foe_shield(&self) -> usize {
         let mine = self.shield % 5;
         if mine == 4 { 0 } else { 4 }
-    }
-
-    /// Native 3x left-panel Skirmish briefing: compact title + description, large live map
-    /// preview, clear Defender/Attacker role switcher, and compact army summary cards.
-    fn paint_skirmish_main_detail(&self, ctx: &Ctx, canvas: &mut Canvas, pen: &Pen) {
-        let s = &self.skirmish;
-        let text = self.battle_text(ctx, s.row);
-
-        // 1. Compact heading + description (y = 20..88)
-        pen.drop_caps().heading_centred(canvas, 22, 20, 403, &text.title, font::HIGHLIGHT);
-        crate::original::ui_chrome::rule(canvas, 26, 43, 395, 1, [196, 158, 92, 190]);
-        pen.buffer_wrapped(canvas, 24, 48, 399, &text.description, font::TEXT);
-
-        // 2. Large live 3x battlefield / castle preview (y = 92..258)
-        self.paint_skirmish_preview_in(ctx, canvas, 22, 92, 403, 166);
-        if let Some(level) = s.castle_level() {
-            let tier_badge = match level.min(4) {
-                0 => "Tier I: Wooden Palisade",
-                1 => "Tier II: Motte & Bailey",
-                2 => "Tier III: Stone Keep",
-                3 => "Tier IV: Stone Castle",
-                _ => "Tier V: Royal Castle",
-            };
-            crate::original::ui_chrome::panel(
-                canvas,
-                30,
-                232,
-                168,
-                20,
-                crate::original::ui_chrome::Surface::DarkOak,
-                crate::original::ui_chrome::Border::Gold,
-            );
-            pen.body_centred(canvas, 32, 235, 164, tier_badge, font::HIGHLIGHT);
-        }
-
-        // 3. Prominent Defender / Attacker role switcher bar (y = 264..304)
-        let my_role = if s.realm1_defends() { 0x17 } else { 0x18 };
-        let foe_role = if s.realm1_defends() { 0x18 } else { 0x17 };
-
-        crate::original::ui_chrome::panel(
-            canvas,
-            20,
-            264,
-            152,
-            40,
-            crate::original::ui_chrome::Surface::Bronze,
-            crate::original::ui_chrome::Border::Gold,
-        );
-        pen.body_centred(canvas, 24, 267, 144, "You play as", font::TEXT);
-        pen.eng_centred(canvas, GROUP, my_role, 24, 283, 144, font::HIGHLIGHT);
-
-        crate::original::ui_chrome::panel(
-            canvas,
-            178,
-            267,
-            91,
-            34,
-            crate::original::ui_chrome::Surface::Gold,
-            crate::original::ui_chrome::Border::RivetedGold,
-        );
-        pen.body_centred(canvas, 180, 277, 87, "Swap Side", 128);
-
-        crate::original::ui_chrome::panel(
-            canvas,
-            275,
-            264,
-            152,
-            40,
-            crate::original::ui_chrome::Surface::DarkOak,
-            crate::original::ui_chrome::Border::Gold,
-        );
-        pen.body_centred(canvas, 279, 267, 144, "Opponent", font::TEXT);
-        pen.eng_centred(canvas, GROUP, foe_role, 279, 283, 144, font::TEXT);
-
-        // 4. Compact Army Cards + Muster Balance (y = 314..460)
-        let (mine, theirs) = s.fill_armies(&self.troops);
-        let (realm1, realm2) = if s.local_realm() == 1 { (mine, theirs) } else { (theirs, mine) };
-        let my_shield = self.shield % 5;
-        let foe_shield = self.skirmish_foe_shield();
-
-        let cards = [
-            (20i32, my_shield, self.name(), realm1, s.difficulty[0], true),
-            (241i32, foe_shield, "The Baron".to_string(), realm2, s.difficulty[1], false),
-        ];
-        for (x, sh, lord_name, army, diff, is_player) in cards {
-            crate::original::ui_chrome::panel(
-                canvas,
-                x,
-                314,
-                186,
-                114,
-                crate::original::ui_chrome::Surface::DarkOak,
-                crate::original::ui_chrome::Border::Gold,
-            );
-            crate::original::ui_chrome::mini_shield(canvas, x + 10, 332, 48, 54, sh);
-            let tx = x + 64;
-            let tw = 116;
-            pen.body_centred(
-                canvas,
-                tx,
-                322,
-                tw,
-                &lord_name,
-                if is_player { font::HIGHLIGHT } else { font::TEXT },
-            );
-            let men_label = format!("{} {}", army.men, if army.men == 1 { "man" } else { "men" });
-            pen.body_centred(canvas, tx, 342, tw, &men_label, font::TEXT);
-            let str_label = format!("Strength {}", army.strength);
-            pen.body_centred(canvas, tx, 360, tw, &str_label, font::TEXT);
-            pen.eng_centred(canvas, GROUP, 0x2A + diff as usize, tx, 380, tw, font::HIGHLIGHT);
-            pen.body_centred(canvas, x + 8, 406, 170, "Click to adjust balance", font::TEXT);
-        }
-
-        // Center VS medallion
-        crate::original::ui_chrome::panel(
-            canvas,
-            209,
-            356,
-            29,
-            26,
-            crate::original::ui_chrome::Surface::Bronze,
-            crate::original::ui_chrome::Border::Gold,
-        );
-        pen.body_centred(canvas, 209, 362, 29, "VS", font::HIGHLIGHT);
-
-        // Balance summary footer
-        crate::original::ui_chrome::panel(
-            canvas,
-            20,
-            434,
-            407,
-            26,
-            crate::original::ui_chrome::Surface::DarkOak,
-            crate::original::ui_chrome::Border::Bevel,
-        );
-        let caption = if s.difficulty[0] == 2 { 0x29 } else { 0x28 };
-        pen.eng_centred(canvas, GROUP, caption, 24, 440, 399, font::HIGHLIGHT);
     }
 
     /// **`FUN_00421231` (`0x00421231`, `00420000.c:422-447`)** — legacy non-native layout.

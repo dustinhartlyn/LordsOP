@@ -33,9 +33,15 @@ use crate::screens::setup::skirmish::ROWS_SHOWN;
 /// one small box between the two stacks.
 impl SetupScreen {
     pub(super) fn skirmish_arms(&self, v: &mut Vec<(Rect, Action)>) {
-        // Modern menu arrangement: Go on the left (461), Cust. middle (519), Back on the right (577).
-        for (i, x) in [577, 519, 461].iter().enumerate() {
-            v.push((Rect::new(*x, 422, 56, 52), Action::Item(i)));
+        if self.native_skirmish && self.page == SetupPage::Skirmish {
+            // Single unified Skirmish screen: clean two-button bar (Fight | Back).
+            v.push((Rect::new(550, 422, 80, 40), Action::Item(0))); // Back -> Title
+            v.push((Rect::new(463, 422, 80, 40), Action::Item(2))); // Fight -> Battlefield
+        } else {
+            // Legacy layout: Go on the left (461), Cust. middle (519), Back on the right (577).
+            for (i, x) in [577, 519, 461].iter().enumerate() {
+                v.push((Rect::new(*x, 422, 56, 52), Action::Item(i)));
+            }
         }
         // Page 11's own arms — the lobby list — are **out of scope**,
         // `docs/plan.md` 0.1.
@@ -57,14 +63,16 @@ impl SetupScreen {
         }
         v.push((Rect::new(463, 384, 30, 30), Action::Skirmish(SkirmishArm::Kind(3))));
         v.push((Rect::new(495, 384, 141, 30), Action::Skirmish(SkirmishArm::OpenFiles)));
-        if self.skirmish.custom {
-            for (i, y) in [212, 336].iter().enumerate() {
+        if self.skirmish.custom || self.native_skirmish {
+            for (i, y) in [301, 426].iter().enumerate() {
                 v.push((
-                    Rect::new(258, *y, 162, 30),
+                    Rect::new(258, *y, 162, 29),
                     Action::Skirmish(SkirmishArm::Cycle(i + 1)),
                 ));
             }
-            v.push((Rect::new(250, 392, 178, 66), Action::Skirmish(SkirmishArm::Sides)));
+            // Inline Defender/Attacker role toggle buttons on both player cards
+            v.push((Rect::new(302, 247, 118, 26), Action::Skirmish(SkirmishArm::Sides)));
+            v.push((Rect::new(302, 372, 118, 26), Action::Skirmish(SkirmishArm::Sides)));
             return;
         }
         v.push((Rect::new(11, 259, 425, 48), Action::Skirmish(SkirmishArm::Sides)));

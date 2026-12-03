@@ -9,6 +9,7 @@ mod figures_detail;
 mod gateway_detail;
 mod missiles_detail;
 mod siege_detail;
+mod siege_engines_detail;
 mod skirmish_preview;
 mod world;
 
@@ -18,7 +19,8 @@ pub(crate) fn pictures(_palette: &l2_formats::Palette) -> Vec<l2_formats::cursor
 }
 pub(crate) use data_sheets::tableau_rect;
 pub(crate) use field_detail::draw_field_detail;
-pub(crate) use figures_detail::{draw_map_troop, draw_siege_engine, draw_troop};
+pub(crate) use figures_detail::{draw_map_troop, draw_troop};
+pub(crate) use siege_engines_detail::draw_siege_engine;
 pub(crate) use gateway_detail::{
     draw_gateway, draw_gateway_button, draw_gateway_mark, draw_menu_frame, draw_shield,
 };
@@ -26,6 +28,7 @@ pub(crate) use missiles_detail::draw_missile;
 pub(crate) use siege_detail::draw_siege_detail;
 pub(crate) use skirmish_preview::{
     draw_count_button, draw_scroll_arrow, draw_siege_engine_badge, draw_skirmish_preview,
+    draw_swap_icon,
 };
 pub(crate) use world::{minimaps, COUNTY_NAMES, MAP_NAMES};
 

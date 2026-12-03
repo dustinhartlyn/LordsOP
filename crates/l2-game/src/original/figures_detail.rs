@@ -170,30 +170,6 @@ pub(crate) fn draw_map_troop(
     draw_cached_clipped(canvas, key, cx - 32, cy - 46, clip);
 }
 
-pub(crate) fn draw_siege_engine(
-    canvas: &mut Canvas,
-    fighter: &Fighter,
-    team: Colour,
-    pose: Pose,
-    (x, y): (i32, i32),
-) {
-    let (motion, step) = match fighter.anim {
-        Motion::Walking => (1, (pose.phase / 4) % 4),
-        Motion::Attacking | Motion::Shooting => (3, (pose.swing / 5).min(4) as u8),
-        Motion::Dying => (5, (pose.corpse / 4).min(5) as u8),
-        _ => (0, 0),
-    };
-    let key = Key {
-        troop: fighter.troop,
-        team,
-        aim16: facing_to_aim16(fighter.facing),
-        motion,
-        step,
-        combo: 0,
-    };
-    draw_cached_clipped(canvas, key, x - 16, y - 24, FIELD_CLIP);
-}
-
 fn draw_cached_clipped(canvas: &mut Canvas, key: Key, ox: i32, oy: i32, clip: Clip) {
     if !canvas.has_detail() {
         return;

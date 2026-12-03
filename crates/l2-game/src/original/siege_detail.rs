@@ -59,8 +59,12 @@ struct SiegeAnalysis {
     intact_wall: Vec<bool>,
     breached_wall: Vec<bool>,
     rampart_walk: Vec<bool>,
+    stair_cell: Vec<bool>,
     burning: Vec<bool>,
     dock_ramp: Vec<bool>,
+    /// Multi-ring bastion tower flags per cell: 0 = none, 1 = primary outer corner,
+    /// 2 = inner ring corner / junction / inner-gate bastion, 3 = mid-wall turret.
+    tower_cells: Vec<u8>,
     /// Castle outer wall bounding box `(x0, y0, x1, y1)` inclusive, if any wall exists.
     wall_bbox: Option<(usize, usize, usize, usize)>,
     keep_pos: Option<(usize, usize)>,
@@ -211,6 +215,7 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
     let mut intact_wall = vec![false; CELLS];
     let mut breached_wall = vec![false; CELLS];
     let mut rampart_walk = vec![false; CELLS];
+    let mut stair_cell = vec![false; CELLS];
     let mut burning = vec![false; CELLS];
     let mut dock_ramp = vec![false; CELLS];
     let mut water_raw = vec![false; CELLS];
@@ -256,8 +261,14 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
             let is_wall_cell = (c.flags & siege::FLAG_WALL != 0 || c.surface == siege::SURFACE_WALL)
                 && c.surface != siege::SURFACE_COLLAPSED
                 && !is_fire;
+            let is_stair_cell = !is_wall_cell
+                && !is_fire
+                && !dock_ramp[i]
+                && c.surface != siege::SURFACE_COLLAPSED
+                && c.elevation == 1
+                && (c.gfx == 176 || c.gfx == 37);
             let is_breach_cell = c.surface == siege::SURFACE_COLLAPSED
-                || (c.surface == siege::SURFACE_BAILEY && c.elevation >= 1 && !dock_ramp[i]);
+                || (c.surface == siege::SURFACE_BAILEY && c.elevation >= 1 && !dock_ramp[i] && !is_stair_cell);
 
             if is_wall_cell {
                 intact_wall[i] = true;
@@ -265,6 +276,9 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
                 wy0 = wy0.min(y);
                 wx1 = wx1.max(x);
                 wy1 = wy1.max(y);
+            } else if is_stair_cell {
+                stair_cell[i] = true;
+                bailey_raw[i] = 1.0;
             } else if is_breach_cell {
                 breached_wall[i] = true;
                 wx0 = wx0.min(x);
@@ -412,15 +426,69 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
         }
     }
 
-    // Motte & Bailey (Level 1): raised grassy-earth motte mound under the central stone keep!
+    // Motte & Bailey (Level 1): raised grassy-earth motte mound spanning the inner motte ring!
     let mut motte_raw = vec![0.0f32; CELLS];
     if level == 1 {
         if let Some((kx, ky)) = keep_pos {
-            for y in ky.saturating_sub(3)..=(ky + 3).min(DIM - 1) {
-                for x in kx.saturating_sub(3)..=(kx + 3).min(DIM - 1) {
-                    let d = ((x as f32 - kx as f32).hypot(y as f32 - ky as f32) / 2.85).clamp(0.0, 1.0);
-                    let m = 1.0 - d * d;
+            for y in ky.saturating_sub(6)..=(ky + 6).min(DIM - 1) {
+                for x in kx.saturating_sub(7)..=(kx + 7).min(DIM - 1) {
+                    let dx = (x as f32 - kx as f32) / 6.8;
+                    let dy = (y as f32 - ky as f32) / 5.6;
+                    let d = dx.hypot(dy).clamp(0.0, 1.0);
+                    let m = (1.0 - d * d).powf(0.85);
                     motte_raw[y * DIM + x] = motte_raw[y * DIM + x].max(m);
+                }
+            }
+        }
+    }
+
+    // Automatically detect ALL outer & inner concentric bastion towers:
+    //   1 = primary outer corners
+    //   2 = inner ring corners, T-junctions, and inner-gateway flanking bastions
+    //   3 = outer mid-wall flanking bastions (Levels 3 & 4)
+    let mut tower_cells = vec![0u8; CELLS];
+    if let Some((bx0, by0, bx1, by1)) = wall_bbox {
+        let mid_x = (bx0 + bx1) / 2;
+        let mid_y = (by0 + by1) / 2;
+        let is_wl = |x: isize, y: isize| -> bool {
+            if x < 0 || y < 0 || x >= DIM as isize || y >= DIM as isize {
+                return false;
+            }
+            let idx = y as usize * DIM + x as usize;
+            intact_wall[idx] || breached_wall[idx]
+        };
+        for y in by0..=by1 {
+            for x in bx0..=bx1 {
+                let i = y * DIM + x;
+                if !intact_wall[i] {
+                    continue;
+                }
+                let on_outer = x == bx0 || x == bx1 || y == by0 || y == by1;
+                let in_south_gate = gate_rect.is_some_and(|(gx0, gcols, gy)| {
+                    y == gy && x >= gx0 && x < gx0 + gcols
+                });
+                if in_south_gate {
+                    continue;
+                }
+                let has_w = is_wl(x as isize - 1, y as isize);
+                let has_e = is_wl(x as isize + 1, y as isize);
+                let has_n = is_wl(x as isize, y as isize - 1);
+                let has_s = is_wl(x as isize, y as isize + 1);
+                let deg = u8::from(has_w) + u8::from(has_e) + u8::from(has_n) + u8::from(has_s);
+
+                if (x == bx0 || x == bx1) && (y == by0 || y == by1) {
+                    tower_cells[i] = 1;
+                } else if !on_outer
+                    && (((has_w ^ has_e) && (has_n ^ has_s))
+                        || deg >= 3
+                        || ((has_w ^ has_e) && !has_n && !has_s))
+                {
+                    tower_cells[i] = 2;
+                } else if level >= 3
+                    && ((y == mid_y && (x == bx0 || x == bx1))
+                        || (level >= 4 && y == by0 && x == mid_x))
+                {
+                    tower_cells[i] = 3;
                 }
             }
         }
@@ -442,8 +510,10 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
         intact_wall,
         breached_wall,
         rampart_walk,
+        stair_cell,
         burning,
         dock_ramp,
+        tower_cells,
         wall_bbox,
         keep_pos,
         gate_rect,
@@ -474,6 +544,10 @@ fn render_siege_rect(
     // PASS 1: Continuous seamless siege meadow, outer glacis/ditch, crisp deep water moat,
     // organic progressive moat earth fill, stone moat coping, and seamless courtyard paving.
     render_siege_ground(pix, a, cam, clip);
+
+    // PASS 1.5: Living medieval courtyard roads, keep plinth, courtyard buildings/wells,
+    // and surrounding countryside trees along the outer flanks.
+    render_courtyard_and_countryside(pix, a, cam, clip);
 
     // PASS 2: Lowered drawbridge deck (over moat water), smashed bridge planks, and docked siege ramps.
     render_bridges_and_ramps(pix, field, siege, a, cam, clip);
@@ -1373,24 +1447,38 @@ fn render_structure_shadows(
         }
     }
 
-    // Exact silhouette-projected shadows for Corner Towers & Gatehouse!
-    if let Some((bx0, by0, bx1, by1)) = a.wall_bbox {
-        let corners = [(bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1)];
-        for (tx, ty) in corners {
-            if !a.intact_wall[ty * DIM + tx] {
-                continue;
-            }
-            let cx = (tx as i32 - cam.x as i32) * CELL_PX as i32 + CELL_PX as i32 / 2;
-            let foot_y = (ty as i32 - cam.y as i32) * CELL_PX as i32 + CELL_PX as i32 + 12;
-            match a.level {
-                0 => blit_silhouette_shadow(pix, parts, 2 * 160, 0, 160, 192, cx - 74, foot_y - 178, 148, 178, foot_y - 8, clip),
-                1 => blit_silhouette_shadow(pix, wood, 3 * 256 + 44, 0, 168, 256, cx - 79, foot_y - 190, 158, 192, foot_y - 8, clip),
-                2 => blit_silhouette_shadow(pix, parts, 160, 0, 160, 192, cx - 78, foot_y - 188, 156, 188, foot_y - 8, clip),
-                _ => {
-                    let sc = if a.level >= 4 { 1.06 } else { 1.0 };
-                    let w = (162.0 * sc) as i32;
-                    let h = (194.0 * sc) as i32;
-                    blit_silhouette_shadow(pix, parts, 0, 0, 160, 192, cx - w / 2, foot_y - h, w, h, foot_y - 8, clip);
+    // Exact silhouette-projected shadows for ALL Outer, Inner, and Mid-Wall Bastion Towers + Gatehouse!
+    if let Some((_bx0, _by0, _bx1, _by1)) = a.wall_bbox {
+        for ty in y0..y1 {
+            for tx in x0..x1 {
+                let tk = a.tower_cells[ty * DIM + tx];
+                if tk == 0 {
+                    continue;
+                }
+                let cx = (tx as i32 - cam.x as i32) * CELL_PX as i32 + CELL_PX as i32 / 2;
+                let foot_y = (ty as i32 - cam.y as i32) * CELL_PX as i32 + CELL_PX as i32 + 12;
+                let sc = match tk {
+                    1 => if a.level >= 4 { 1.06 } else { 1.0 },
+                    2 => 0.88,
+                    _ => 0.90,
+                };
+                match a.level {
+                    0 => {
+                        let (w, h) = ((148.0 * sc) as i32, (178.0 * sc) as i32);
+                        blit_silhouette_shadow(pix, parts, 2 * 160, 0, 160, 192, cx - w / 2, foot_y - h, w, h, foot_y - 8, clip);
+                    }
+                    1 => {
+                        let (w, h) = ((158.0 * sc) as i32, (192.0 * sc) as i32);
+                        blit_silhouette_shadow(pix, wood, 3 * 256 + 44, 0, 168, 256, cx - w / 2, foot_y - h + 2, w, h, foot_y - 8, clip);
+                    }
+                    2 => {
+                        let (w, h) = ((156.0 * sc) as i32, (188.0 * sc) as i32);
+                        blit_silhouette_shadow(pix, parts, 160, 0, 160, 192, cx - w / 2, foot_y - h, w, h, foot_y - 8, clip);
+                    }
+                    _ => {
+                        let (w, h) = ((162.0 * sc) as i32, (194.0 * sc) as i32);
+                        blit_silhouette_shadow(pix, parts, 0, 0, 160, 192, cx - w / 2, foot_y - h, w, h, foot_y - 8, clip);
+                    }
                 }
             }
         }
@@ -1456,7 +1544,6 @@ fn render_fortifications(
     let (bx0, by0, bx1, by1) = a.wall_bbox.unwrap_or((DIM, DIM, 0, 0));
     let has_castle = bx0 <= bx1 && by0 <= by1;
     let mid_x = (bx0 + bx1) / 2;
-    let mid_y = (by0 + by1) / 2;
 
     let y_start = cam.y.saturating_sub(2);
     let y_end = (cam.y + VIEW_ROWS + 3).min(DIM);
@@ -1615,32 +1702,21 @@ fn render_fortifications(
             }
         }
 
-        // 2) Corner bastion towers & Level 4 Royal mid-wall turrets on row `my`
+        // 2) ALL outer corners, inner concentric corners, inner gate flanking towers & mid-wall bastions on row `my`
         if has_castle {
-            if my == by0 || my == by1 {
-                for &cx in &[bx0, bx1] {
-                    if a.intact_wall[my * DIM + cx] {
-                        let sx = (cx as i32 - cam.x as i32) * CELL_PX as i32;
-                        let sy = (my as i32 - cam.y as i32) * CELL_PX as i32;
-                        draw_corner_tower(pix, parts_sheet, wood_sheet, a.level, sx, sy, tower_tint, clip);
-                    }
+            for mx in x_start..x_end {
+                let tk = a.tower_cells[my * DIM + mx];
+                if tk == 0 {
+                    continue;
                 }
-            }
-            if a.level >= 4 {
-                if my == by0 && a.intact_wall[by0 * DIM + mid_x] {
-                    let sx = (mid_x as i32 - cam.x as i32) * CELL_PX as i32;
-                    let sy = (by0 as i32 - cam.y as i32) * CELL_PX as i32;
-                    draw_round_bastion(pix, parts_sheet, sx, sy, 0.90, tower_tint, clip);
-                }
-                if my == mid_y {
-                    for &cx in &[bx0, bx1] {
-                        if a.intact_wall[mid_y * DIM + cx] {
-                            let sx = (cx as i32 - cam.x as i32) * CELL_PX as i32;
-                            let sy = (mid_y as i32 - cam.y as i32) * CELL_PX as i32;
-                            draw_round_bastion(pix, parts_sheet, sx, sy, 0.90, tower_tint, clip);
-                        }
-                    }
-                }
+                let sx = (mx as i32 - cam.x as i32) * CELL_PX as i32;
+                let sy = (my as i32 - cam.y as i32) * CELL_PX as i32;
+                let sc = match tk {
+                    1 => if a.level >= 4 { 1.06 } else { 1.0 },
+                    2 => 0.88,
+                    _ => 0.90,
+                };
+                draw_scaled_tower(pix, parts_sheet, wood_sheet, a.level, sx, sy, sc, tower_tint, clip);
             }
         }
 
@@ -1664,41 +1740,216 @@ fn render_fortifications(
     }
 }
 
-fn draw_corner_tower(
+#[allow(clippy::too_many_arguments)]
+fn draw_scaled_tower(
     pix: &mut Pixmap,
     parts: &RawImage,
     wood: &RawImage,
     level: u8,
     cell_x: i32,
     cell_y: i32,
+    scale: f32,
     tint: [f32; 3],
     clip: (i32, i32, i32, i32),
 ) {
     match level {
         0 => {
-            let w = 148;
-            let h = 178;
+            let w = (148.0 * scale) as i32;
+            let h = (178.0 * scale) as i32;
             let dx = cell_x + CELL_PX as i32 / 2 - w / 2;
             let dy = cell_y + CELL_PX as i32 + 12 - h;
             blit_sprite_tinted(pix, parts, 2 * 160, 0, 160, 192, dx, dy, w, h, tint, false, clip);
         }
         1 => {
-            let w = 158;
-            let h = 192;
+            let w = (158.0 * scale) as i32;
+            let h = (192.0 * scale) as i32;
             let dx = cell_x + CELL_PX as i32 / 2 - w / 2;
             let dy = cell_y + CELL_PX as i32 + 14 - h;
             blit_sprite_tinted(pix, wood, 3 * 256 + 44, 0, 168, 256, dx, dy, w, h, tint, false, clip);
         }
         2 => {
-            let w = 156;
-            let h = 188;
+            let w = (156.0 * scale) as i32;
+            let h = (188.0 * scale) as i32;
             let dx = cell_x + CELL_PX as i32 / 2 - w / 2;
             let dy = cell_y + CELL_PX as i32 + 12 - h;
             blit_sprite_tinted(pix, parts, 160, 0, 160, 192, dx, dy, w, h, tint, false, clip);
         }
         _ => {
-            let scale = if level >= 4 { 1.06 } else { 1.0 };
             draw_round_bastion(pix, parts, cell_x, cell_y, scale, tint, clip);
+        }
+    }
+}
+
+/// PASS 1.5: Textured stone/timber staircases (`stair_cell`), subtle feathered processional
+/// courtyard path, and natural aerial countryside trees along the outer castle flanks.
+fn render_courtyard_and_countryside(
+    pix: &mut Pixmap,
+    a: &SiegeAnalysis,
+    cam: Camera,
+    clip: (i32, i32, i32, i32),
+) {
+    let Some((bx0, by0, bx1, by1)) = a.wall_bbox else { return };
+    let mut paint = Paint { anti_alias: true, ..Default::default() };
+    let rock = art_pack::rock();
+    let oak = art_pack::ui_oak();
+    let earth = art_pack::earth();
+    let pitch = VIEW_PW;
+    let base_tx = (cam.x * CELL_PX) as i32;
+    let base_ty = (cam.y * CELL_PX) as i32;
+
+    // 1) Subtle, feathered textured walkway connecting South Gate -> Inner Gate -> Central Keep
+    if let (Some((_kx, ky)), Some((gx0, gcols, gy))) = (a.keep_pos, a.gate_rect) {
+        let road_cx = (gx0 as f32 + gcols as f32 * 0.5) * CELL_PX as f32 - (cam.x * CELL_PX) as f32;
+        let half_w = CELL_PX as f32 * 0.82;
+        let sy0 = ((ky as i32 + 1) * CELL_PX as i32 - (cam.y * CELL_PX) as i32).max(clip.1);
+        let sy1 = (gy as i32 * CELL_PX as i32 - (cam.y * CELL_PX) as i32).min(clip.3);
+        let sx0 = ((road_cx - half_w) as i32).max(clip.0);
+        let sx1 = ((road_cx + half_w) as i32).min(clip.2);
+        if sy1 > sy0 && sx1 > sx0 {
+            let data = pix.data_mut();
+            for py in sy0..sy1 {
+                let ty = base_ty + py;
+                let row_off = py as usize * pitch;
+                for px in sx0..sx1 {
+                    let tx = base_tx + px;
+                    let edge = (1.0 - ((px as f32 - road_cx).abs() / half_w)).clamp(0.0, 1.0);
+                    let w = (edge * 3.0).clamp(0.0, 1.0) * 0.42;
+                    let (tr, tg, tb) = if a.stone {
+                        let rk = rock.sample_u8(tx, ty);
+                        let joint = if ty.rem_euclid(32) < 2 || (tx + (ty / 32) * 14).rem_euclid(32) < 2 {
+                            0.78
+                        } else {
+                            1.06
+                        };
+                        (f32::from(rk[0]) * joint, f32::from(rk[1]) * joint, f32::from(rk[2]) * joint * 0.96)
+                    } else {
+                        let ea = earth.sample_u8(tx, ty);
+                        (f32::from(ea[0]) * 1.08, f32::from(ea[1]) * 1.02, f32::from(ea[2]) * 0.90)
+                    };
+                    let di = (row_off + px as usize) * 4;
+                    let inv = 1.0 - w;
+                    data[di] = (f32::from(data[di]) * inv + tr.clamp(0.0, 255.0) * w) as u8;
+                    data[di + 1] = (f32::from(data[di + 1]) * inv + tg.clamp(0.0, 255.0) * w) as u8;
+                    data[di + 2] = (f32::from(data[di + 2]) * inv + tb.clamp(0.0, 255.0) * w) as u8;
+                    data[di + 3] = 255;
+                }
+            }
+        }
+    }
+
+    // 2) Carved textured stone / timber courtyard staircases on `a.stair_cell` tiles
+    let y0 = cam.y.saturating_sub(1);
+    let y1 = (cam.y + VIEW_ROWS + 1).min(DIM);
+    let x0 = cam.x.saturating_sub(1);
+    let x1 = (cam.x + VIEW_COLS + 1).min(DIM);
+    for my in y0..y1 {
+        for mx in x0..x1 {
+            if !a.stair_cell[my * DIM + mx] {
+                continue;
+            }
+            let sx = (mx as i32 - cam.x as i32) * CELL_PX as i32;
+            let sy = (my as i32 - cam.y as i32) * CELL_PX as i32;
+            let rx0 = (sx + 6).max(clip.0);
+            let ry0 = (sy + 6).max(clip.1);
+            let rx1 = (sx + CELL_PX as i32 - 6).min(clip.2);
+            let ry1 = (sy + CELL_PX as i32 - 6).min(clip.3);
+            if rx0 >= rx1 || ry0 >= ry1 {
+                continue;
+            }
+            let walk_w = mx > 0 && a.rampart_walk[my * DIM + mx - 1];
+            let walk_e = mx + 1 < DIM && a.rampart_walk[my * DIM + mx + 1];
+            let horiz = walk_w || walk_e;
+            let data = pix.data_mut();
+            for py in ry0..ry1 {
+                let ly = py - sy;
+                let ty = base_ty + py;
+                let row_off = py as usize * pitch;
+                for px in rx0..rx1 {
+                    let lx = px - sx;
+                    let tx = base_tx + px;
+                    let step_pos = if horiz { lx } else { ly };
+                    let tread = (step_pos % 16) as f32 / 16.0;
+                    let shade = if tread < 0.16 { 0.56 } else if tread < 0.34 { 1.12 } else { 0.94 };
+                    let (r, g, b) = if a.stone {
+                        let c = rock.sample_u8(tx, ty);
+                        (
+                            (f32::from(c[0]) * 0.4 + 132.0 * 0.6) * shade,
+                            (f32::from(c[1]) * 0.4 + 124.0 * 0.6) * shade,
+                            (f32::from(c[2]) * 0.4 + 108.0 * 0.6) * shade,
+                        )
+                    } else {
+                        let c = oak.sample_u8(tx, ty);
+                        (
+                            (f32::from(c[0]) * 1.18 + 20.0) * shade,
+                            (f32::from(c[1]) * 1.10 + 14.0) * shade,
+                            (f32::from(c[2]) * 0.98 + 8.0) * shade,
+                        )
+                    };
+                    let di = (row_off + px as usize) * 4;
+                    data[di] = r.clamp(0.0, 255.0) as u8;
+                    data[di + 1] = g.clamp(0.0, 255.0) as u8;
+                    data[di + 2] = b.clamp(0.0, 255.0) as u8;
+                    data[di + 3] = 255;
+                }
+            }
+        }
+    }
+
+    // 3) Natural surrounding siege countryside: lush aerial oak/pine canopy clusters along far outer flanks
+    let canopy = art_pack::canopy();
+    let mut tree_spots = Vec::new();
+    let moat_pad = if a.level >= 2 { 5usize } else { 4usize };
+    let west_x = bx0.saturating_sub(moat_pad);
+    let east_x = (bx1 + moat_pad).min(DIM - 3);
+    for (idx, dy) in [0usize, 4, 9, 14, 19].into_iter().enumerate() {
+        let ty = (by0 + dy).min(by1 + 2);
+        if west_x >= 3 {
+            tree_spots.push((west_x - (idx % 3), ty, 1.0 + (idx % 2) as f32 * 0.22));
+        }
+        if east_x + 2 < DIM {
+            tree_spots.push((east_x + ((idx + 1) % 3), ty, 1.0 + ((idx + 1) % 2) as f32 * 0.22));
+        }
+    }
+    for (tcx, tcy, sc) in tree_spots {
+        if a.water_raw[tcy * DIM + tcx] || a.bailey[tcy * DIM + tcx] > 0.2 {
+            continue;
+        }
+        let sx = (tcx as i32 - cam.x as i32) * CELL_PX as i32 + CELL_PX as i32 / 2;
+        let sy = (tcy as i32 - cam.y as i32) * CELL_PX as i32 + CELL_PX as i32 / 2;
+        let rad = (54.0 * sc) as i32;
+        if sx + rad + 20 < clip.0 || sx - rad > clip.2 || sy + rad + 20 < clip.1 || sy - rad > clip.3 {
+            continue;
+        }
+        if let Some(p) = PathBuilder::from_circle(sx as f32 + 12.0, sy as f32 + 12.0, rad as f32 * 0.92) {
+            paint.set_color(Color::from_rgba8(14, 24, 14, 96));
+            pix.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
+        }
+        let x0 = (sx - rad).max(clip.0);
+        let y0 = (sy - rad).max(clip.1);
+        let x1 = (sx + rad).min(clip.2);
+        let y1 = (sy + rad).min(clip.3);
+        let data = pix.data_mut();
+        for py in y0..y1 {
+            let dy = (py - sy) as f32 / rad as f32;
+            let row = py as usize * pitch;
+            for px in x0..x1 {
+                let dx = (px - sx) as f32 / rad as f32;
+                let ang = dy.atan2(dx);
+                let edge_wobble = 0.88 + 0.12 * (ang * 5.0 + tcx as f32).sin();
+                let dist = dx.hypot(dy) / edge_wobble;
+                if dist > 1.0 {
+                    continue;
+                }
+                let cp = canopy.sample_u8(px + tcx as i32 * 19, py + tcy as i32 * 23);
+                let sun = (1.12 - (dx + dy) * 0.24 - dist * 0.16).clamp(0.62, 1.18);
+                let a_edge = ((1.0 - dist) * 5.0).clamp(0.0, 1.0);
+                let di = (row + px as usize) * 4;
+                let inv = 1.0 - a_edge;
+                data[di] = (f32::from(data[di]) * inv + (f32::from(cp[0]) * sun).clamp(0.0, 255.0) * a_edge) as u8;
+                data[di + 1] = (f32::from(data[di + 1]) * inv + (f32::from(cp[1]) * sun).clamp(0.0, 255.0) * a_edge) as u8;
+                data[di + 2] = (f32::from(data[di + 2]) * inv + (f32::from(cp[2]) * sun).clamp(0.0, 255.0) * a_edge) as u8;
+                data[di + 3] = 255;
+            }
         }
     }
 }

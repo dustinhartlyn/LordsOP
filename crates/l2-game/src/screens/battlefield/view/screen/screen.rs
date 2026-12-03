@@ -372,7 +372,7 @@ impl Screen for BattlefieldScreen {
                 let team = if figure.side == l2_sim::SIDE_B { side4 } else { side0 };
                 let pose = l2_view::figures::pose_of(&live.runner, i);
                 if figure.troop.is_siege() {
-                    crate::original::draw_siege_engine(canvas, figure, team, pose, at);
+                    crate::original::draw_siege_engine(canvas, figure, team, pose, live.runner.sim.tick, at);
                 } else {
                     let sim = &live.runner.sim.figures[figure.sim];
                     let find_sim = |sim_idx: usize| {

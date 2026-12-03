@@ -22,7 +22,10 @@ use crate::screens::setup::skirmish::{Skirmish, TroopsTable, STRENGTH_WEIGHT};
 /// `node tools/oracle/widgets.js widgets 4de000 44`. Records 0…13 and 28…35
 /// are the left column, 14…27 and 36…43 the right; rows 7…10 are the four
 /// siege engines and exist only in the castle table's 44.
-pub const COUNT_X: [i32; 4] = [95, 111, 134, 150];
+// Visual left-to-right order: [<<] [-]  [+] [>>]
+//   col 3 (ALL_FEWER) = 95,  col 1 (ONE_FEWER) = 112,
+//   col 0 (ONE_MORE)  = 132, col 2 (ALL_MORE)  = 149
+pub const COUNT_X: [i32; 4] = [132, 112, 149, 95];
 pub const COUNT_Y0: i32 = 106;
 pub const COUNT_PITCH: i32 = 30;
 pub const COUNT_SIDE: i32 = 16;

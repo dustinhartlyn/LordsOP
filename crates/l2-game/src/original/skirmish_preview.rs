@@ -292,11 +292,13 @@ fn render_siege_preview(
         (bx0, by0, bx1, by1) = (32, 16, 48, 32);
     }
 
-    // Frame symmetrically around the castle plus south siege approach
+    // Frame symmetrically around the castle plus south siege approach with true 1:1 tile proportions
     let cx_mid = (bx0 + bx1) as f32 * 0.5 + 0.5;
-    let cy_mid = (by0 + by1) as f32 * 0.5 + 4.5;
-    let span_y = ((by1 - by0) as f32 + 20.0).clamp(32.0, 56.0);
+    let cy_mid = (by0 + by1) as f32 * 0.5 + 3.5;
     let aspect = pw as f32 / ph as f32;
+    let needed_w = (bx1 - bx0) as f32 + 14.0;
+    let needed_h = (by1 - by0) as f32 + 18.0;
+    let span_y = needed_h.max(needed_w / aspect).clamp(36.0, 62.0);
     let span_x = (span_y * aspect).min(78.0);
     let vx0 = (cx_mid - span_x * 0.5).clamp(0.0, DIM as f32 - span_x);
     let vy0 = (cy_mid - span_y * 0.5).clamp(0.0, DIM as f32 - span_y);
@@ -447,27 +449,54 @@ fn render_siege_preview(
     let wood = art_pack::prop_siege_wood();
     let stone_sheet = art_pack::prop_siege_stone();
 
-    // Stamp miniature corner towers + Royal mid-wall bastions so each tier silhouette pops!
-    let corners = [(bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1)];
-    for &(tx, ty) in &corners {
+    // Stamp ALL outer corner towers, inner concentric ring / inner-gate towers, and mid-wall bastions!
+    let is_wall_cell = |x: isize, y: isize| -> bool {
+        if x < 0 || y < 0 || x >= DIM as isize || y >= DIM as isize {
+            return false;
+        }
+        let c = field.at(x as usize, y as usize);
+        c.flags & siege::FLAG_WALL != 0 || c.surface == siege::SURFACE_WALL
+    };
+    let mid_x = (bx0 + bx1) / 2;
+    let mid_y = (by0 + by1) / 2;
+    let mut towers: Vec<(usize, usize, f32)> = Vec::new();
+    for ty in by0..=by1 {
+        for tx in bx0..=bx1 {
+            if !is_wall_cell(tx as isize, ty as isize) {
+                continue;
+            }
+            let on_outer = tx == bx0 || tx == bx1 || ty == by0 || ty == by1;
+            let has_w = is_wall_cell(tx as isize - 1, ty as isize);
+            let has_e = is_wall_cell(tx as isize + 1, ty as isize);
+            let has_n = is_wall_cell(tx as isize, ty as isize - 1);
+            let has_s = is_wall_cell(tx as isize, ty as isize + 1);
+            let deg = u8::from(has_w) + u8::from(has_e) + u8::from(has_n) + u8::from(has_s);
+
+            if (tx == bx0 || tx == bx1) && (ty == by0 || ty == by1) {
+                towers.push((tx, ty, 2.5));
+            } else if !on_outer
+                && (((has_w ^ has_e) && (has_n ^ has_s))
+                    || deg >= 3
+                    || ((has_w ^ has_e) && !has_n && !has_s))
+            {
+                towers.push((tx, ty, 2.0));
+            } else if level >= 3
+                && ((ty == mid_y && (tx == bx0 || tx == bx1))
+                    || (level >= 4 && ty == by0 && tx == mid_x))
+            {
+                towers.push((tx, ty, 2.15));
+            }
+        }
+    }
+    for (tx, ty, mult) in towers {
         let (cx, cy) = to_px(tx as f32 + 0.5, ty as f32 + 0.5);
-        let tw = (cell_w * 2.6).max(24.0) as i32;
+        let tw = (cell_w * mult).max(18.0) as i32;
         let th = (tw as f32 * 1.18) as i32;
         match level {
             0 => blit_mini(pix, parts, 2 * 160, 0, 160, 192, cx as i32 - tw / 2, cy as i32 - th + tw / 3, tw, th),
             1 => blit_mini(pix, wood, 3 * 256 + 44, 0, 168, 256, cx as i32 - tw / 2, cy as i32 - th + tw / 3, tw, th),
             2 => blit_mini(pix, parts, 160, 0, 160, 192, cx as i32 - tw / 2, cy as i32 - th + tw / 3, tw, th),
             _ => blit_mini(pix, parts, 0, 0, 160, 192, cx as i32 - tw / 2, cy as i32 - th + tw / 3, tw, th),
-        }
-    }
-    if level >= 4 {
-        let mid_x = (bx0 + bx1) / 2;
-        let mid_y = (by0 + by1) / 2;
-        for &(tx, ty) in &[(mid_x, by0), (bx0, mid_y), (bx1, mid_y)] {
-            let (cx, cy) = to_px(tx as f32 + 0.5, ty as f32 + 0.5);
-            let tw = (cell_w * 2.2).max(20.0) as i32;
-            let th = (tw as f32 * 1.18) as i32;
-            blit_mini(pix, parts, 0, 0, 160, 192, cx as i32 - tw / 2, cy as i32 - th + tw / 3, tw, th);
         }
     }
 
@@ -714,22 +743,88 @@ pub(crate) fn draw_count_button(
         }
     };
 
+    let draw_chevron = |pix: &mut Pixmap, tip_x: f32, right: bool| {
+        let dir = if right { -1.0 } else { 1.0 };
+        let dx = s * 0.17 * dir;
+        let dy = s * 0.21;
+        let mut pb = PathBuilder::new();
+        pb.move_to(tip_x + dx, cy - dy);
+        pb.line_to(tip_x, cy);
+        pb.line_to(tip_x + dx, cy + dy);
+        if let Some(path) = pb.finish() {
+            let stroke = Stroke {
+                width: (s * 0.095).max(2.6),
+                line_cap: tiny_skia::LineCap::Round,
+                line_join: tiny_skia::LineJoin::Round,
+                ..Stroke::default()
+            };
+            pix.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+        }
+    };
+
     if !is_all {
-        let half = s * 0.25;
+        let half = s * 0.24;
         if is_add {
             draw_plus(&mut pix, s * 0.5, half);
         } else {
             draw_minus(&mut pix, s * 0.5, half);
         }
+    } else if is_add {
+        // >> (fill max)
+        draw_chevron(&mut pix, s * 0.51, true);
+        draw_chevron(&mut pix, s * 0.74, true);
     } else {
-        let half = s * 0.16;
-        if is_add {
-            draw_plus(&mut pix, s * 0.31, half);
-            draw_plus(&mut pix, s * 0.69, half);
-        } else {
-            draw_minus(&mut pix, s * 0.31, half);
-            draw_minus(&mut pix, s * 0.69, half);
-        }
+        // << (clear all)
+        draw_chevron(&mut pix, s * 0.26, false);
+        draw_chevron(&mut pix, s * 0.49, false);
+    }
+
+    let clip = Clip { x0: x, y0: y, x1: x + size, y1: y + size };
+    canvas.blit_detail(pix.data(), pw as usize, x, y, clip);
+}
+
+/// Draw a crisp 3x opposing dual-arrow switch icon (`⇄`) inside `(x, y, size, size)`.
+pub(crate) fn draw_swap_icon(canvas: &mut Canvas, x: i32, y: i32, size: i32, dark: bool) {
+    if !canvas.has_detail() || size <= 4 {
+        return;
+    }
+    let pw = (size as usize * SCALE) as u32;
+    let ph = (size as usize * SCALE) as u32;
+    let Some(mut pix) = Pixmap::new(pw, ph) else { return };
+    let s = pw as f32;
+    let mut paint = Paint { anti_alias: true, ..Paint::default() };
+    if dark {
+        paint.set_color_rgba8(44, 28, 12, 245);
+    } else {
+        paint.set_color_rgba8(252, 228, 154, 255);
+    }
+    let stroke = Stroke {
+        width: (s * 0.095).max(2.4),
+        line_cap: tiny_skia::LineCap::Round,
+        line_join: tiny_skia::LineJoin::Round,
+        ..Stroke::default()
+    };
+
+    // Top arrow pointing right (->)
+    let mut top = PathBuilder::new();
+    top.move_to(s * 0.16, s * 0.34);
+    top.line_to(s * 0.80, s * 0.34);
+    top.move_to(s * 0.62, s * 0.17);
+    top.line_to(s * 0.82, s * 0.34);
+    top.line_to(s * 0.62, s * 0.50);
+    if let Some(path) = top.finish() {
+        pix.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+
+    // Bottom arrow pointing left (<-)
+    let mut bot = PathBuilder::new();
+    bot.move_to(s * 0.84, s * 0.68);
+    bot.line_to(s * 0.20, s * 0.68);
+    bot.move_to(s * 0.38, s * 0.51);
+    bot.line_to(s * 0.18, s * 0.68);
+    bot.line_to(s * 0.38, s * 0.85);
+    if let Some(path) = bot.finish() {
+        pix.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
     }
 
     let clip = Clip { x0: x, y0: y, x1: x + size, y1: y + size };

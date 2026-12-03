@@ -1434,20 +1434,13 @@ pub(crate) fn room_backdrop(canvas: &mut Canvas, name: &str) -> bool {
             true
         }
         "skirmish.pl8" | "skircust.pl8" => {
-            let custom = name.eq_ignore_ascii_case("skircust.pl8");
             // Dramatic sunlit medieval battlefield painting behind muster UI
             let ev = art_pack::events_quad();
             art_pack::blit_region_to_canvas(canvas, ev, 480, 360, 480, 360, 0, 0, 640, 480, true);
             rule(canvas, 0, 0, 640, 480, [14, 11, 8, 128]);
-            if custom {
-                // Two-column Armies editor: left unit muster + right battle/forces panel
-                panel(canvas, 11, 14, 225, 455, Surface::Stone, Border::RivetedGold);
-                panel(canvas, 242, 14, 194, 455, Surface::Stone, Border::RivetedGold);
-            } else {
-                // Unified map briefing, live map preview, role selector, and compact army cards
-                panel(canvas, 11, 14, 425, 455, Surface::Stone, Border::RivetedGold);
-            }
-            // Right Battle Ledger column
+            // Unified 3-column Skirmish layout: Army Roster | Square Map & Forces | Battle Ledger
+            panel(canvas, 11, 14, 225, 455, Surface::Stone, Border::RivetedGold);
+            panel(canvas, 242, 14, 194, 455, Surface::Stone, Border::RivetedGold);
             panel(canvas, 444, 14, 194, 455, Surface::DarkOak, Border::RivetedGold);
             panel(canvas, 463, 174, 167, 115, Surface::Stone, Border::Gold);
             true

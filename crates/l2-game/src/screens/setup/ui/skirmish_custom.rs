@@ -86,7 +86,7 @@ impl SetupScreen {
 
         // Column labels (y = 88..101)
         pen.body(canvas, 20, 88, "Unit", font::TEXT);
-        pen.body_centred(canvas, 95, 88, 71, "+ / -", font::TEXT);
+        pen.body_centred(canvas, 95, 88, 70, "Adjust", font::TEXT);
         pen.body_centred(canvas, 168, 88, 32, "Qty", font::TEXT);
         pen.body_centred(canvas, 201, 88, 30, "Wt", font::TEXT);
         crate::original::ui_chrome::rule(canvas, 18, 101, 211, 1, [160, 134, 88, 160]);
@@ -198,48 +198,75 @@ impl SetupScreen {
         pen.body_centred(canvas, 16, 443, 215, footer, font::TEXT);
     }
 
-    /// Native 3x middle-column Forces & Battle panel (`x = 242..436`, `y = 14..469`).
+    /// Native 3x middle-column Square Map Preview & Forces panel (`x = 242..436`, `y = 14..469`).
     fn paint_custom_sides_detail(&self, ctx: &Ctx, canvas: &mut Canvas, pen: &Pen) {
         let s = &self.skirmish;
         let (mine, theirs) = s.fill_armies(&self.troops);
         let (realm1, realm2) = if s.local_realm() == 1 { (mine, theirs) } else { (theirs, mine) };
 
-        // 1. Live mini 3x map preview + title (y = 22..132)
-        self.paint_skirmish_preview_in(ctx, canvas, 250, 22, 178, 88);
+        // 1. True 1:1 square live 3x map preview + title (y = 20..216)
+        self.paint_skirmish_preview_in(ctx, canvas, 251, 20, 176, 176);
         let text = self.battle_text(ctx, s.row);
-        pen.body_centred(canvas, 248, 114, 182, &text.name, font::HIGHLIGHT);
+        pen.body_centred(canvas, 248, 200, 182, &text.name, font::HIGHLIGHT);
 
-        // 2. Your Force card + Difficulty button (y = 136..250)
+        // 2. Two stacked Force cards moved down cleanly to the bottom (y = 220..463)
         let my_role = if s.realm1_defends() { "Defender" } else { "Attacker" };
         let foe_role = if s.realm1_defends() { "Attacker" } else { "Defender" };
         let my_shield = self.shield % 5;
         let foe_shield = self.skirmish_foe_shield();
 
         let cards = [
-            (136i32, 212i32, my_shield, self.name(), my_role, realm1, s.difficulty[0], "Your Tier", true),
-            (260i32, 336i32, foe_shield, "The Baron".to_string(), foe_role, realm2, s.difficulty[1], "Foe Tier", false),
+            (220i32, 247i32, 301i32, my_shield, self.name(), my_role, realm1, s.difficulty[0], "Your Tier", true),
+            (345i32, 372i32, 426i32, foe_shield, "The Baron".to_string(), foe_role, realm2, s.difficulty[1], "Foe Tier", false),
         ];
-        for (card_y, btn_y, sh, lord_name, role_label, army, diff, btn_prefix, is_player) in cards {
+        for (card_y, role_y, btn_y, sh, lord_name, role_label, army, diff, btn_prefix, is_player) in cards {
             crate::original::ui_chrome::panel(
                 canvas,
                 250,
                 card_y,
                 178,
-                114,
+                118,
                 crate::original::ui_chrome::Surface::DarkOak,
                 crate::original::ui_chrome::Border::Gold,
             );
-            crate::original::ui_chrome::mini_shield(canvas, 258, card_y + 10, 38, 42, sh);
+            crate::original::ui_chrome::mini_shield(canvas, 257, card_y + 10, 40, 44, sh);
             pen.body(
                 canvas,
                 302,
-                card_y + 9,
+                card_y + 7,
                 &lord_name,
                 if is_player { font::HIGHLIGHT } else { font::TEXT },
             );
-            pen.body(canvas, 302, card_y + 26, role_label, font::HIGHLIGHT);
-            let stats = format!("{} men | Str {}", army.men, army.strength);
-            pen.body(canvas, 258, card_y + 58, &stats, font::TEXT);
+
+            // Inline clickable Defender / Attacker toggle button with switch icon (⇄)
+            if is_player {
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    302,
+                    role_y,
+                    118,
+                    26,
+                    crate::original::ui_chrome::Surface::Gold,
+                    crate::original::ui_chrome::Border::RivetedGold,
+                );
+                pen.body(canvas, 310, role_y + 6, role_label, 128);
+                crate::original::draw_swap_icon(canvas, 396, role_y + 4, 18, true);
+            } else {
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    302,
+                    role_y,
+                    118,
+                    26,
+                    crate::original::ui_chrome::Surface::Bronze,
+                    crate::original::ui_chrome::Border::Gold,
+                );
+                pen.body(canvas, 310, role_y + 6, role_label, font::HIGHLIGHT);
+                crate::original::draw_swap_icon(canvas, 396, role_y + 4, 18, false);
+            }
+
+            let stats = format!("{} men  |  Str {}", army.men, army.strength);
+            pen.body_centred(canvas, 254, card_y + 61, 170, &stats, font::TEXT);
 
             // Clickable Difficulty cycle button (wired to Cycle(1) / Cycle(2))
             crate::original::ui_chrome::panel(
@@ -247,7 +274,7 @@ impl SetupScreen {
                 258,
                 btn_y,
                 162,
-                30,
+                29,
                 crate::original::ui_chrome::Surface::Bronze,
                 crate::original::ui_chrome::Border::Gold,
             );
@@ -255,29 +282,6 @@ impl SetupScreen {
             let btn_text = format!("{btn_prefix}: {diff_word}");
             pen.body_centred(canvas, 260, btn_y + 8, 158, &btn_text, font::HIGHLIGHT);
         }
-
-        // 3. Prominent Swap Defender / Attacker box (y = 392..458, wired to Sides)
-        crate::original::ui_chrome::panel(
-            canvas,
-            250,
-            392,
-            178,
-            66,
-            crate::original::ui_chrome::Surface::DarkOak,
-            crate::original::ui_chrome::Border::Gold,
-        );
-        let role_status = format!("You are: {my_role}");
-        pen.body_centred(canvas, 254, 398, 170, &role_status, font::TEXT);
-        crate::original::ui_chrome::panel(
-            canvas,
-            262,
-            418,
-            154,
-            30,
-            crate::original::ui_chrome::Surface::Gold,
-            crate::original::ui_chrome::Border::RivetedGold,
-        );
-        pen.body_centred(canvas, 264, 426, 150, "Swap Def / Atk", 128);
     }
 
     /// `FUN_0042130F` — legacy non-native layout.

@@ -111,12 +111,18 @@ pub struct SetupScreen {
     pub(crate) load_opener: SetupPage,
     /// FUN_0043400B(1) this frame: a left press on a listed file. [V]
     pub(crate) load_list_hit: bool,
+    /// Native standalone mode uses the single unified Skirmish screen directly.
+    pub(crate) native_skirmish: bool,
 }
 
 impl SetupScreen {
     /// The page reads `g_options` and `g_setupOpt*` in place, so ours seeds
     /// from [`crate::prefs::Kept`] on first touch and writes back.
     pub(crate) fn read_prefs(&mut self, ctx: &Ctx) {
+        self.native_skirmish = ctx.assets.has_native_art();
+        if self.native_skirmish {
+            self.skirmish.custom = true;
+        }
         if core::mem::replace(&mut self.prefs_read, true) {
             return;
         }
