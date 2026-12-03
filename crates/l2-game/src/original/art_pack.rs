@@ -961,6 +961,7 @@ static TEX_WHEAT: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_byte
 static TEX_COBBLE: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-cobble.qoi")));
 static TEX_SNOW: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-snow.qoi")));
 static TEX_CANOPY: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-canopy.qoi")));
+static TEX_ROCK: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-rock.qoi")));
 
 static UI_OAK: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/ui-oak.qoi")));
 static UI_STONE: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/ui-stone.qoi")));
@@ -1019,6 +1020,7 @@ pub(crate) fn wheat() -> &'static Texture { &TEX_WHEAT }
 pub(crate) fn cobble() -> &'static Texture { &TEX_COBBLE }
 pub(crate) fn snow() -> &'static Texture { &TEX_SNOW }
 pub(crate) fn canopy() -> &'static Texture { &TEX_CANOPY }
+pub(crate) fn rock() -> &'static Texture { &TEX_ROCK }
 
 pub(crate) fn ui_oak() -> &'static Texture { &UI_OAK }
 pub(crate) fn ui_stone() -> &'static Texture { &UI_STONE }

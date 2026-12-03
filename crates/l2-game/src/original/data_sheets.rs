@@ -215,12 +215,15 @@ fn field_layout(i: usize) -> Grid {
         }
     }
     if matches!(variant, 0 | 4) {
-        a.fill(34, 38, 14, 6, 0x09);
+        // River channel (y = 38..=41) spanned cleanly by a 4-wide north-south bridge
+        // (abutments on y = 37 & y = 42; clear all 4 bridge columns of water BEFORE
+        // placing the x = 39 bridge markers so the center deck lanes x = 40, 41 are walkable!)
+        a.fill(34, 38, 14, 4, 0x09);
+        a.fill(39, 36, 4, 9, 0);
         a.set(39, 37, 0x10);
         a.set(39, 39, 0x12);
         a.set(39, 40, 0x12);
         a.set(39, 41, 0x14);
-        a.fill(39, 43, 4, 2, 0);
     }
     for (side, y, marker) in [(0, 9, 0x04), (1, 67, 0x0f)] {
         for k in 0..12 {
@@ -486,4 +489,79 @@ fn typeset(face: Face) -> Vec<u8> {
         }
         a
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use l2_sim::runner::{Army, BattleRunner};
+    use l2_sim::terrain::{build_field, flag};
+    use l2_sim::Troop;
+
+    #[test]
+    fn river_bridges_have_passable_center_lanes_and_troops_cross_them() {
+        for map_idx in [0usize, 4, 6, 10] {
+            let grid = field_layout(map_idx);
+            let field = build_field(&grid.cells, 0x4242);
+            // Both center lanes (x = 40, 41) from north bank (36) to south bank (44) must be passable!
+            for y in 36..=44 {
+                for x in [40usize, 41] {
+                    let c = field.at(x, y);
+                    assert_eq!(
+                        c.flags & flag::IMPASSABLE,
+                        0,
+                        "map {map_idx} bridge deck ({x}, {y}) must be passable (gfx={:#x}, terrain={})",
+                        c.gfx,
+                        c.terrain
+                    );
+                }
+            }
+            // Outer bridge parapets over water (y = 38..=41) remain impassable barriers
+            for y in 38..=41 {
+                for x in [39usize, 42] {
+                    assert_ne!(
+                        field.at(x, y).flags & flag::IMPASSABLE,
+                        0,
+                        "map {map_idx} bridge parapet ({x}, {y}) must remain impassable"
+                    );
+                }
+            }
+
+            // Live simulation test: a swordsman ordered from north bank to south bank crosses the bridge!
+            let mut runner = BattleRunner::deploy_armies(
+                field,
+                0x1234,
+                Army { troops: &[(Troop::Peasants, 1)], owner: 2, human: false },
+                Army { troops: &[(Troop::Swordsmen, 1)], owner: 1, human: true },
+            );
+            let walker = runner
+                .fighters
+                .iter()
+                .position(|f| f.side == l2_sim::SIDE_A)
+                .unwrap();
+            let foe = runner
+                .fighters
+                .iter()
+                .position(|f| f.side == l2_sim::SIDE_B)
+                .unwrap();
+            // Keep enemy far away so soldier marches peacefully straight over the bridge
+            runner.fighters[foe].x = 70;
+            runner.fighters[foe].y = 70;
+            runner.fighters[walker].x = 40;
+            runner.fighters[walker].y = 35;
+            runner.order_side(l2_sim::SIDE_A, 40, 45);
+            for _ in 0..450 {
+                runner.step();
+                if runner.fighters[walker].y >= 44 {
+                    break;
+                }
+            }
+            assert!(
+                runner.fighters[walker].y >= 44,
+                "map {map_idx}: soldier failed to cross bridge, stuck at ({}, {})",
+                runner.fighters[walker].x,
+                runner.fighters[walker].y
+            );
+        }
+    }
 }

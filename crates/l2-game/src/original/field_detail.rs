@@ -29,26 +29,6 @@ const CELL_PX: usize = TILE as usize * SCALE; // 32 * 3 = 96 physical px per til
 const VIEW_PW: usize = VIEW_COLS * CELL_PX; // 15 * 96 = 1440
 const VIEW_PH: usize = VIEW_ROWS * CELL_PX; // 14 * 96 = 1344 (or exact VIEW_ROWS * 96)
 
-const TREE_SHADOW: ShadowSpec = ShadowSpec {
-    shear_x: 0.42,
-    squash_y: 0.30,
-    iso_slope: 0.0,
-    alpha: 96,
-    contact_alpha: 112,
-    contact_px: 8.0,
-    rgb: [22, 32, 18],
-};
-
-const ROCK_SHADOW: ShadowSpec = ShadowSpec {
-    shear_x: 0.36,
-    squash_y: 0.28,
-    iso_slope: 0.08,
-    alpha: 112,
-    contact_alpha: 132,
-    contact_px: 10.0,
-    rgb: [26, 28, 22],
-};
-
 const PROP_SHADOW: ShadowSpec = ShadowSpec {
     shear_x: 0.34,
     squash_y: 0.26,
@@ -71,6 +51,7 @@ struct FieldAnalysis {
     wood: Vec<f32>,
     wood_canopy: Vec<f32>,
     hill: Vec<f32>,
+    rock_massif: Vec<f32>,
     road: Vec<f32>,
     ford: Vec<f32>,
     rock_collar: Vec<f32>,
@@ -242,6 +223,24 @@ fn analyze_field(field: &Battlefield) -> FieldAnalysis {
         .zip(hill_b.iter())
         .map(|(&raw, &b)| raw * 0.42 + b * 0.58)
         .collect();
+    // Combined continuous rock massif field covering BOTH highland ridges (`id::OBSTACLE`)
+    // and scattered granite outcrops (`id::ROCKS` / `id::UNUSED6`) — zero stamped boulder sprites!
+    let mut massif_raw = vec![0.0f32; CELLS];
+    for y in 0..DIM {
+        for x in 0..DIM {
+            let i = y * DIM + x;
+            let c = field.cells[i];
+            if !bridge_mask[i] && (c.terrain == id::OBSTACLE || is_rock_cell(c.terrain, c.gfx)) {
+                massif_raw[i] = 1.0;
+            }
+        }
+    }
+    let massif_b = blur_grid(&massif_raw, 1);
+    let rock_massif: Vec<f32> = massif_raw
+        .iter()
+        .zip(massif_b.iter())
+        .map(|(&raw, &b)| (raw * 0.62 + b * 0.38).max(b))
+        .collect();
     let rock_collar = blur_grid(&rock_raw, 1);
 
     // 4) Detect natural river fords (walkable open gaps pinched between water banks!)
@@ -338,6 +337,7 @@ fn analyze_field(field: &Battlefield) -> FieldAnalysis {
         wood,
         wood_canopy,
         hill,
+        rock_massif,
         road,
         ford,
         rock_collar,
@@ -674,11 +674,14 @@ fn render_ground(
                 let gy = (hy_p - hy_m) * (0.5 / eps);
                 let slope = gx.hypot(gy);
 
-                // Rocky scree & earth apron around base of ridge
-                let base_apron = smoothstep(0.04, 0.24, h_val) * (1.0 - smoothstep(0.36, 0.64, h_val));
-                r += (ea_r * 0.96 - r) * (base_apron * 0.58);
-                g += (ea_g * 0.94 - g) * (base_apron * 0.58);
-                b += (ea_b * 0.86 - b) * (base_apron * 0.58);
+                // Subtle mossy rocky scree apron around base of ridge (blends smoothly into meadow, not bright sand!)
+                let base_apron = smoothstep(0.06, 0.28, h_val) * (1.0 - smoothstep(0.40, 0.66, h_val));
+                let scree_r = ea_r * 0.72 + 12.0;
+                let scree_g = ea_g * 0.78 + 16.0;
+                let scree_b = ea_b * 0.68 + 8.0;
+                r += (scree_r - r) * (base_apron * 0.36);
+                g += (scree_g - g) * (base_apron * 0.36);
+                b += (scree_b - b) * (base_apron * 0.36);
 
                 // Exposed natural limestone/shale scree along ridge slopes (organic earth + fine noise, zero brick joints!)
                 let scree_n = fbm2(wx * 3.8 + 4.1, wy * 3.8 - 2.7, 131);
@@ -881,8 +884,8 @@ struct PropDraw<'a> {
     shadow: ShadowSpec,
 }
 
-/// Collect and depth-sort all visible hillside rocky crags, boulders, hedgerows/fences,
-/// southern woodland edge trunks, and the continuous seamless aerial forest canopy.
+/// Collect and render hedgerows/fences, continuous 3D-lit rock formations (`tex-rock.qoi`),
+/// southern woodland edge trunks, and the continuous seamless aerial forest canopy (`tex-canopy.qoi`).
 fn render_obstacles(
     pix: &mut Pixmap,
     field: &Battlefield,
@@ -890,20 +893,16 @@ fn render_obstacles(
     cam: Camera,
     clip: (i32, i32, i32, i32),
 ) {
-    let forest = art_pack::prop_camp_forest();
-    let world_props = art_pack::prop_world_props();
     let battle_props = art_pack::prop_battle_props();
-    let forest_cw = forest.width / 8;
-    let world_cw = world_props.width / 4;
     let battle_cw = battle_props.width / 4;
 
-    // Expand tile scan window slightly around `clip` so tall props & cast shadows never pop at edges
+    // Expand tile scan window slightly around `clip` so edge props & trunks never pop at edges
     let min_col = ((clip.0 / CELL_PX as i32) - 2).max(-(cam.x as i32));
     let max_col = ((clip.2 / CELL_PX as i32) + 2).min((DIM - 1) as i32 - cam.x as i32);
     let min_row = ((clip.1 / CELL_PX as i32) - 2).max(-(cam.y as i32));
     let max_row = ((clip.3 / CELL_PX as i32) + 3).min((DIM - 1) as i32 - cam.y as i32);
 
-    let mut items: Vec<PropDraw<'_>> = Vec::with_capacity(384);
+    let mut items: Vec<PropDraw<'_>> = Vec::with_capacity(96);
     let mut edge_trunks: Vec<(f32, f32, f32, f32, u32)> = Vec::with_capacity(96);
 
     for rel_y in min_row..=max_row {
@@ -940,86 +939,6 @@ fn render_obstacles(
                         edge_trunks.push((tx, ty, tw, th, hk));
                     }
                 }
-            } else if is_rock_cell(c.terrain, c.gfx) {
-                // Mossy boulder crags (`prop-world-props` cells 2 & 3)
-                let slot = if (h0 & 1) == 0 { 2 } else { 3 };
-                let scale = 0.86 + ((h0 >> 4) & 0x0f) as f32 * (0.28 / 15.0);
-                let w = CELL_PX as f32 * 1.10 * scale;
-                let h = CELL_PX as f32 * 1.02 * scale;
-                let jx = (((h0 >> 8) & 0x1f) as f32 / 31.0 - 0.5) * 14.0;
-                let jy = (((h0 >> 13) & 0x1f) as f32 / 31.0 - 0.5) * 10.0;
-                items.push(PropDraw {
-                    src: world_props,
-                    cell_x: slot * world_cw,
-                    cell_w: world_cw,
-                    cx: tile_x + CELL_PX as f32 * 0.5 + jx,
-                    foot_y: tile_y + CELL_PX as f32 * 0.86 + jy,
-                    dest_w: w,
-                    dest_h: h,
-                    tint: [0.98, 0.98, 0.95],
-                    flip_x: (h0 & 2) != 0,
-                    shadow: ROCK_SHADOW,
-                });
-            } else if c.terrain == id::OBSTACLE {
-                // Organic staggered highland massif: large interlocking mossy outcrops with
-                // generous vertical/horizontal jitter (breaks all grid rows!) plus occasional
-                // windswept highland pines clinging to rocky crevices!
-                let south_open = my + 1 < DIM && field.cells[(my + 1) * DIM + mx].terrain != id::OBSTACLE;
-                let north_open = my > 0 && field.cells[(my - 1) * DIM + mx].terrain != id::OBSTACLE;
-                let east_open = mx + 1 < DIM && field.cells[my * DIM + mx + 1].terrain != id::OBSTACLE;
-                let west_open = mx > 0 && field.cells[my * DIM + mx - 1].terrain != id::OBSTACLE;
-                let interior = !south_open && !north_open && !east_open && !west_open;
-
-                // Staggered organic placement: ~62% of interior cells get a large overlapping crag
-                // (with big scale & Y jitter so crags interlock into natural rock formations,
-                // never lining up in horizontal grid rows!)
-                let place_rock = if interior {
-                    (h0 % 8) < 5
-                } else if south_open || east_open {
-                    (h0 % 5) < 3
-                } else {
-                    (h0 % 3) == 0
-                };
-                if place_rock {
-                    let slot = if south_open || (h0 % 5) < 2 { 2 } else { 3 };
-                    let scale = if interior { 1.32 } else { 1.02 }
-                        + (((h0 >> 5) & 0x1f) as f32 / 31.0) * 0.52;
-                    let w = CELL_PX as f32 * 1.30 * scale;
-                    let h = CELL_PX as f32 * 1.12 * scale;
-                    let jx = (((h0 >> 10) & 0x3f) as f32 / 63.0 - 0.5) * (CELL_PX as f32 * 0.86);
-                    let jy = (((h0 >> 16) & 0x3f) as f32 / 63.0 - 0.5) * (CELL_PX as f32 * 0.88);
-                    let warm = (((h0 >> 22) & 0x0f) as f32 / 15.0 - 0.5) * 0.14;
-                    items.push(PropDraw {
-                        src: world_props,
-                        cell_x: slot * world_cw,
-                        cell_w: world_cw,
-                        cx: tile_x + CELL_PX as f32 * 0.5 + jx,
-                        foot_y: tile_y + CELL_PX as f32 * 0.88 + jy,
-                        dest_w: w,
-                        dest_h: h,
-                        tint: [0.97 + warm, 0.96 + warm * 0.5, 0.91],
-                        flip_x: (h0 & 4) != 0,
-                        shadow: ROCK_SHADOW,
-                    });
-                } else if interior && (h0 % 13) == 0 {
-                    // Occasional windswept pine/scrub clinging to a highland ridge crevice
-                    let tree_slot = if (h0 & 1) == 0 { 0 } else { 3 };
-                    let size = CELL_PX as f32 * (0.95 + ((h0 >> 8) & 0x0f) as f32 * 0.02);
-                    let jx = (((h0 >> 12) & 0x1f) as f32 / 31.0 - 0.5) * 44.0;
-                    let jy = (((h0 >> 17) & 0x1f) as f32 / 31.0 - 0.5) * 42.0;
-                    items.push(PropDraw {
-                        src: forest,
-                        cell_x: tree_slot * forest_cw,
-                        cell_w: forest_cw,
-                        cx: tile_x + CELL_PX as f32 * 0.5 + jx,
-                        foot_y: tile_y + CELL_PX as f32 * 0.82 + jy,
-                        dest_w: size,
-                        dest_h: size * 1.08,
-                        tint: [0.95, 0.97, 0.92],
-                        flip_x: (h0 & 2) != 0,
-                        shadow: TREE_SHADOW,
-                    });
-                }
             } else if c.terrain == id::LINE {
                 // Hedgerows & split-rail wooden fences (`prop-battle-props` cells 1 & 2)
                 let use_fence = (c.gfx & 1) == 1;
@@ -1047,8 +966,12 @@ fn render_obstacles(
 
     let pitch = VIEW_PW;
     let data = pix.data_mut();
-    // Pass 3a: Project all silhouette-matched shadows onto the blended terrain FIRST
-    // so shadows never paint over neighboring tree canopies or boulders!
+
+    // Pass 3a: Continuous seamless 3D-lit fractured limestone/granite rock massifs & outcrops
+    // (`tex-rock.qoi`) — replaces all stamped boulder sprites with cohesive geological ridges!
+    render_rock_formations(data, a, cam, clip);
+
+    // Pass 3b: Project shadows and stamp linear hedgerows / split-rail fences
     for it in &items {
         stamp_atlas_shadow_band_rgba(
             data,
@@ -1068,7 +991,6 @@ fn render_obstacles(
             true,
         );
     }
-    // Pass 3b: Stamp every ground prop (edge trunks, boulder crags, hedges & fences) back-to-front!
     for it in &items {
         stamp_atlas_cell_band_rgba(
             data,
@@ -1093,6 +1015,151 @@ fn render_obstacles(
     // multi-scale tree-crown scalloping, grounded SE cast shadow, subtle southern-edge
     // gnarled oak trunks tucked beneath the eaves, and 3D volumetric edge rim lighting!
     render_forest_canopy(data, a, cam, clip, &edge_trunks);
+}
+
+/// Render battlefield rock ridges (`id::OBSTACLE`) and granite outcrops (`id::ROCKS`) as
+/// continuous, cohesive 3D-lit geological formations (`tex-rock.qoi`) with fractured angular
+/// cliff edges, dramatic NW sunlit / SE shadowed escarpments, grounded scree collars, and
+/// crisp SE cast shadows — zero repetitive stamped boulder sprites!
+fn render_rock_formations(
+    data: &mut [u8],
+    a: &FieldAnalysis,
+    cam: Camera,
+    clip: (i32, i32, i32, i32),
+) {
+    let rock_tex = art_pack::rock();
+    let pitch = VIEW_PW;
+    let inv_cell = 1.0 / CELL_PX as f32;
+    let world_ox = cam.x as f32 * CELL_PX as f32;
+    let world_oy = cam.y as f32 * CELL_PX as f32;
+
+    // Helper: evaluate angular fractured geological cliff contour at world cell coordinates (wx, wy).
+    // Uses ridged angular noise (`1 - |2n - 1|`) + stone facet brightness so edges fracture into
+    // sharp natural crags & talus shelves rather than smooth round blobs!
+    let eval_rock_field = |wx: f32, wy: f32, tex_lum: f32| -> f32 {
+        let base = sample_grid(&a.rock_massif, wx, wy);
+        if base <= 0.01 {
+            return 0.0;
+        }
+        let r1 = 1.0 - (2.0 * value_noise(wx * 1.35, wy * 1.35, 1301) - 1.0).abs();
+        let r2 = 1.0 - (2.0 * value_noise(wx * 3.40, wy * 3.40, 1427) - 1.0).abs();
+        let tex_ledge = (tex_lum - 0.42) * 0.24;
+        base + (r1 - 0.52) * 0.28 + (r2 - 0.52) * 0.14 + tex_ledge
+    };
+
+    // Pass 1: Grounded SE cast cliff shadow onto the surrounding meadow & scree apron
+    for py in clip.1..clip.3 {
+        let wy = cam.y as f32 + (py as f32 + 0.5) * inv_cell;
+        let swy = wy - 0.26;
+        let wpy = world_oy + py as f32;
+        let row_off = py as usize * pitch;
+        for px in clip.0..clip.2 {
+            let wx = cam.x as f32 + (px as f32 + 0.5) * inv_cell;
+            let swx = wx - 0.24;
+            let sh_base = sample_grid(&a.rock_massif, swx, swy);
+            if sh_base < 0.16 {
+                continue;
+            }
+            let here_base = sample_grid(&a.rock_massif, wx, wy);
+            if here_base > 0.80 {
+                continue;
+            }
+            let wpx = world_ox + px as f32;
+            let sc = rock_tex.sample_u8(((wpx - 23.0) * 0.92) as i32, ((wpy - 25.0) * 0.92) as i32);
+            let slum = (f32::from(sc[0]) * 0.299 + f32::from(sc[1]) * 0.587 + f32::from(sc[2]) * 0.114)
+                * (1.0 / 255.0);
+            let sf = eval_rock_field(swx, swy, slum);
+            let sh_t = smoothstep(0.36, 0.56, sf);
+            if sh_t > 0.005 {
+                let dim = sh_t * 0.42;
+                let di = (row_off + px as usize) * 4;
+                let keep = 1.0 - dim;
+                data[di] = (f32::from(data[di]) * keep) as u8;
+                data[di + 1] = (f32::from(data[di + 1]) * keep) as u8;
+                data[di + 2] = (f32::from(data[di + 2]) * (keep + dim * 0.10)) as u8;
+            }
+        }
+    }
+
+    // Pass 2: Continuous 3D fractured limestone/granite massif with steep NW/SE cliff relief
+    for py in clip.1..clip.3 {
+        let wy = cam.y as f32 + (py as f32 + 0.5) * inv_cell;
+        let wpy = world_oy + py as f32;
+        let row_off = py as usize * pitch;
+        for px in clip.0..clip.2 {
+            let wx = cam.x as f32 + (px as f32 + 0.5) * inv_cell;
+            let base = sample_grid(&a.rock_massif, wx, wy);
+            if base < 0.16 {
+                continue;
+            }
+            let wpx = world_ox + px as f32;
+            let tx = (wpx * 0.92).floor() as i32;
+            let ty = (wpy * 0.92).floor() as i32;
+            let c0 = rock_tex.sample_u8(tx, ty);
+            let lum = (f32::from(c0[0]) * 0.299 + f32::from(c0[1]) * 0.587 + f32::from(c0[2]) * 0.114)
+                * (1.0 / 255.0);
+
+            let rf = eval_rock_field(wx, wy, lum);
+            // Crisp jagged rock-edge alpha cutoff (breaks cleanly along limestone ledges!)
+            let alpha = smoothstep(0.45, 0.52, rf);
+            if alpha <= 0.004 {
+                continue;
+            }
+
+            // Large-scale natural mineral tone variation across huge highland ridges
+            let macro_light = value_noise(wx * 0.22, wy * 0.22, 1511);
+            let macro_warm = value_noise(wx * 0.28 + 11.4, wy * 0.28 - 7.2, 1609);
+            let sun_mod = 0.92 + 0.18 * macro_light;
+            let warm_shift = (macro_warm - 0.5) * 0.14;
+
+            // Dramatic 3D volumetric highland ridge & cliff escarpment shading:
+            // Sample a wide NW-SE elevation slope so the entire massif rises organically toward its
+            // sunlit crest while the SE cliff faces plunge into cool deep slate shadow!
+            let r_nw = sample_grid(&a.rock_massif, wx - 0.55, wy - 0.55);
+            let r_se = sample_grid(&a.rock_massif, wx + 0.55, wy + 0.55);
+            let slope = (r_se - r_nw).clamp(-1.0, 1.0);
+            let edge_w = (1.0 - smoothstep(0.50, 0.99, base)).clamp(0.0, 1.0);
+            // Subtle elevation lift toward the massif's interior ridge crest
+            let crest_lift = smoothstep(0.55, 0.98, base) * 0.14;
+            let mut rim = 0.94 + crest_lift + slope * (0.18 + edge_w * 0.30);
+            let cool_shadow = if slope < 0.0 { (-slope) * (8.0 + edge_w * 14.0) } else { 0.0 };
+            // Grounded dark rock-to-earth basal crease right along the outer 3px skirt
+            let basal = 1.0 - smoothstep(0.45, 0.62, rf);
+            rim *= 1.0 - basal * 0.26;
+
+            let mul = sun_mod * rim;
+            let mut rr = f32::from(c0[0]) * mul * (1.0 + warm_shift);
+            let mut rg = f32::from(c0[1]) * mul * (1.0 + warm_shift * 0.55);
+            let mut rb = f32::from(c0[2]) * mul * (1.0 - warm_shift * 0.45) + cool_shadow;
+
+            // Subtle weathered highland moss clinging along the lower basal edge where stone meets meadow
+            let basal_moss = (1.0 - smoothstep(0.48, 0.72, rf))
+                * smoothstep(0.48, 0.80, value_noise(wx * 2.4, wy * 2.4, 1723))
+                * 0.38;
+            if basal_moss > 0.01 {
+                rr = rr * (1.0 - basal_moss) + 64.0 * basal_moss;
+                rg = rg * (1.0 - basal_moss) + 88.0 * basal_moss;
+                rb = rb * (1.0 - basal_moss) + 34.0 * basal_moss;
+            }
+
+            let di = (row_off + px as usize) * 4;
+            let cr = rr.clamp(0.0, 255.0);
+            let cg = rg.clamp(0.0, 255.0);
+            let cb = rb.clamp(0.0, 255.0);
+            if alpha >= 0.996 {
+                data[di] = cr as u8;
+                data[di + 1] = cg as u8;
+                data[di + 2] = cb as u8;
+                data[di + 3] = 255;
+            } else {
+                let inv = 1.0 - alpha;
+                data[di] = (f32::from(data[di]) * inv + cr * alpha) as u8;
+                data[di + 1] = (f32::from(data[di + 1]) * inv + cg * alpha) as u8;
+                data[di + 2] = (f32::from(data[di + 2]) * inv + cb * alpha) as u8;
+                data[di + 3] = 255;
+            }
+        }
+    }
 }
 
 /// Draw subtle grounded dark-bark oak trunks & flared roots tucked cleanly underneath the
