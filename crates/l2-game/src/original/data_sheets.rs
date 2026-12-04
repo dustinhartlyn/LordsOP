@@ -262,12 +262,6 @@ fn castle_layout(i: usize) -> [Grid; 2] {
     let mut a = Grid::new(MAP, MAP);
     a.fill(0, 0, MAP, MAP, ESCAPE_GROUND);
 
-    let (curtain, flank, sq_tower, rnd_tower, walk, stair, door) = if stone {
-        (172u8, 173u8, 174u8, 175u8, 113u8, 176u8, 48u8)
-    } else {
-        (118u8, 119u8, 120u8, 121u8, 20u8, 37u8, 13u8)
-    };
-
     let mut keep_x = (bp.wx0 + bp.wx1) / 2;
     let mut keep_y = (bp.wy0 + bp.wy1) / 2;
     let mut bailey_cells: Vec<(i32, i32)> = Vec::new();
@@ -285,35 +279,79 @@ fn castle_layout(i: usize) -> [Grid; 2] {
                     bailey_cells.push((x, y));
                     1
                 }
-                b'2' => {
-                    if x >= bp.wx0 && x <= bp.wx1 && y >= bp.wy0 && y <= bp.wy1 {
-                        bailey_cells.push((x, y));
-                    }
-                    2
-                }
-                b'W' => curtain,
-                b'V' => flank,
-                b'T' => sq_tower,
-                b'R' => rnd_tower,
-                b'D' => {
-                    let f = if stone { 164 + (db_idx & 3) } else { curtain };
-                    db_idx = db_idx.wrapping_add(1);
-                    f
-                }
+                b's' => if stone { 176 } else { 37 },
+                b'W' => if stone { 80 } else { 4 },
                 b'w' => {
                     walk_cells.push((x, y));
-                    walk
+                    if stone { 96 } else { 20 }
                 }
-                b's' => stair,
+                b't' => {
+                    walk_cells.push((x, y));
+                    if stone { 4 } else { 84 }
+                }
+                b'R' => if stone { 5 } else { 69 },
+                b'H' => {
+                    walk_cells.push((x, y));
+                    if stone { 24 } else { 70 }
+                }
+                b'r' => if stone { 16 } else { 37 },
                 b'K' => {
                     keep_x = x;
                     keep_y = y;
                     0
                 }
-                b'k' => door,
+                b'h' => if stone { 48 } else { 13 },
+                b'G' => if stone { 172 } else { 118 },
+                b'D' => {
+                    let f = if stone { 164 + (db_idx & 3) } else { 118 };
+                    db_idx = db_idx.wrapping_add(1);
+                    f
+                }
+                b'A' => {
+                    bailey_cells.push((x, y));
+                    if stone { 226 } else { 1 }
+                }
+                b'B' => if stone { 220 } else { 4 },
+                b'U' => {
+                    walk_cells.push((x, y));
+                    if stone { 224 } else { 20 }
+                }
                 _ => ESCAPE_GROUND,
             };
             a.set(x, y, frame);
+        }
+    }
+
+    // Build once to know exact classified `SURFACE_BAILEY` and `SURFACE_FIELD` cells so all
+    // 24 deployment markers (12 defender + 12 attacker) are guaranteed 100% passable & valid!
+    let preview_sheet = l2_sim::CastleSheet {
+        frames: a.cells.clone(),
+        structures: vec![0u8; (MAP * MAP) as usize],
+    };
+    let classified = l2_sim::castle::build(i as u8, &preview_sheet);
+    bailey_cells.clear();
+    let mut elevated_def_cells: Vec<(i32, i32)> = Vec::new();
+    let mut field_cells: Vec<(i32, i32)> = Vec::new();
+    for y in 2..MAP - 2 {
+        for x in 2..MAP - 2 {
+            let c = classified.at(x as usize, y as usize);
+            if c.surface == l2_sim::siege::SURFACE_BAILEY
+                && c.flags & l2_sim::terrain::flag::IMPASSABLE == 0
+                && c.elevation == 0
+            {
+                bailey_cells.push((x, y));
+            } else if matches!(c.surface, l2_sim::siege::SURFACE_RAMPART_WALK | l2_sim::siege::SURFACE_KEEP)
+                && c.flags & l2_sim::terrain::flag::IMPASSABLE == 0
+                && c.flags & l2_sim::siege::FLAG_KEEP == 0
+                && c.elevation >= 2
+            {
+                elevated_def_cells.push((x, y));
+            } else if c.surface == l2_sim::siege::SURFACE_FIELD
+                && c.flags & l2_sim::terrain::flag::IMPASSABLE == 0
+                && y >= (bp.wy1 + 3).min(68)
+            {
+                field_cells.push((x, y));
+            }
         }
     }
 
@@ -341,15 +379,14 @@ fn castle_layout(i: usize) -> [Grid; 2] {
         }
     };
 
-    // Reserve castle_ref (`0x43`) at (keep_x, keep_y + 2) first so nothing collides with it
-    if rect_free(&used, keep_x, keep_y + 2, keep_x + 2, keep_y + 2) {
-        reserve_rect(&mut used, keep_x, keep_y + 2, keep_x + 2, keep_y + 2);
+    // Reserve castle_ref (`0x43`) at (keep_x, keep_y + 2) including `i + 3` which `tables` clears
+    if rect_free(&used, keep_x, keep_y + 2, keep_x + 3, keep_y + 2) {
+        reserve_rect(&mut used, keep_x, keep_y + 2, keep_x + 3, keep_y + 2);
         markers.set(keep_x, keep_y + 2, MARKER_SIDE4);
         markers.set(keep_x + 1, keep_y + 2, 0x43);
     }
 
     let mut deploy = |side, slot, x, y, used: &mut [bool; (MAP * MAP) as usize]| -> bool {
-        // `tables()` reads (x-2, y)..(x, y) and clears (x-1, y), (x+1, y), (x-2..=x-1, y+1)
         let cells = [
             (x - 2, y),
             (x - 1, y),
@@ -373,27 +410,17 @@ fn castle_layout(i: usize) -> [Grid; 2] {
     let cx = (bp.wx0 + bp.wx1) / 2;
     let gate_cx = (bp.gate_l + bp.gate_r) / 2;
     let south = bp.wy1;
-    let ditch = if stone && bp.gate_r - bp.gate_l >= 3 {
-        2
-    } else if stone {
-        1
-    } else {
-        0
-    };
 
     // Place all 12 defender deployment spots cleanly inside guaranteed-passable bailey cells.
-    // Brick-staggered alignment `(x - gate_cx - (y % 2) * 2) % 4 == 0` packs up to 24 collision-free
-    // deploy markers even inside the most compact 12x8 stone keeps!
     bailey_cells.sort_by_key(|&(x, y)| {
         let row_odd = (y - south).rem_euclid(2);
         let col_phase = (x - gate_cx - row_odd * 2).rem_euclid(4);
         let aligned = i32::from(col_phase != 0);
-        let dy = (y - (south - 3)).abs();
+        let dy = (y - (south - 5)).abs();
         let dx = (x - gate_cx).abs();
         (aligned, dy * 2 + dx, y, x)
     });
     let mut def_placed = 0usize;
-    // Pass 1: prefer cells away from keep with clean 4x2 marker clearance
     for &(bx, by) in &bailey_cells {
         if def_placed >= 12 {
             break;
@@ -403,7 +430,6 @@ fn castle_layout(i: usize) -> [Grid; 2] {
             def_placed += 1;
         }
     }
-    // Pass 2: any remaining passable bailey cell with clean 4x2 marker clearance
     for &(bx, by) in &bailey_cells {
         if def_placed >= 12 {
             break;
@@ -412,17 +438,61 @@ fn castle_layout(i: usize) -> [Grid; 2] {
             def_placed += 1;
         }
     }
+    // For compact keeps (like Stone Keep), place remaining garrison slots cleanly near the
+    // interior center of the Keep deck / ramparts — never hugging the outer north parapet so
+    // unit formations and boiling oil cauldrons never spill outside the castle walls.
+    let safe_interior = |x: i32, y: i32| -> bool {
+        for dy in -2..=2 {
+            for dx in -2..=2 {
+                let nx = (x + dx).clamp(0, MAP - 1) as usize;
+                let ny = (y + dy).clamp(0, MAP - 1) as usize;
+                let s = classified.at(nx, ny).surface;
+                if s == l2_sim::siege::SURFACE_FIELD || s == l2_sim::siege::SURFACE_WATER {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    let keep_center_y = (keep_y + 5).min(south - 3);
+    elevated_def_cells.sort_by_key(|&(x, y)| {
+        let unsafe_edge = i32::from(!safe_interior(x, y));
+        let row_odd = (y - keep_center_y).rem_euclid(2);
+        let col_phase = (x - gate_cx - row_odd * 2).rem_euclid(4);
+        let aligned = i32::from(col_phase != 0);
+        let dist = (y - keep_center_y).abs() * 2 + (x - gate_cx).abs();
+        (unsafe_edge, aligned, dist, y, x)
+    });
+    for &(ex, ey) in &elevated_def_cells {
+        if def_placed >= 12 {
+            break;
+        }
+        if deploy(MARKER_SIDE0, def_placed, ex, ey, &mut used) {
+            def_placed += 1;
+        }
+    }
 
-    // Place all 12 attacker deployment spots in the south approach meadow (always clear of tall castles!)
-    let atk_y0 = (south + 6).clamp(63, 70);
-    for slot in 0..12 {
-        let ax = (gate_cx - 15 + (slot % 6) as i32 * 6).clamp(6, 74);
-        let ay = atk_y0 + (slot / 6) as i32 * 4;
-        let _ = deploy(MARKER_SIDE4, slot, ax, ay, &mut used);
+    // Place all 12 attacker deployment spots on guaranteed open `SURFACE_FIELD` cells south of the castle
+    let atk_target_y = (south + 7).clamp(63, 72);
+    field_cells.sort_by_key(|&(x, y)| {
+        let row_odd = (y - atk_target_y).rem_euclid(2);
+        let col_phase = (x - gate_cx - row_odd * 2).rem_euclid(5);
+        let aligned = i32::from(col_phase != 0);
+        let dy = (y - atk_target_y).abs();
+        let dx = (x - gate_cx).abs();
+        (aligned, dy * 3 + dx, y, x)
+    });
+    let mut atk_placed = 0usize;
+    for &(fx, fy) in &field_cells {
+        if atk_placed >= 12 {
+            break;
+        }
+        if deploy(MARKER_SIDE4, atk_placed, fx, fy, &mut used) {
+            atk_placed += 1;
+        }
     }
 
     let mut mark = |side, kind, slot: usize, bits: usize, x, y, used: &mut [bool; (MAP * MAP) as usize]| -> bool {
-        // `tables()` reads (x-2, y-2), (x-1, y-2) and 4-bit row (x-2..=x+1, y-1) and clears (x+1, y-2)
         if !rect_free(used, x - 2, y - 2, x + 1, y - 1) {
             return false;
         }
@@ -437,20 +507,29 @@ fn castle_layout(i: usize) -> [Grid; 2] {
         true
     };
 
-    // Place wall-slot markers along outer flanks/ramparts without colliding with any deploy marker!
     let hw = ((bp.wx1 - bp.wx0) / 2).max(5);
     for (g_idx, kind) in [0x40u8, 0x41, 0x44, 0x47].into_iter().enumerate() {
         for slot in 0..16 {
-            let (base_x, base_y) = if !walk_cells.is_empty() && g_idx < 3 {
-                let idx = (slot * walk_cells.len() / 16 + g_idx * 3) % walk_cells.len();
-                walk_cells[idx]
-            } else {
+            if !walk_cells.is_empty() && g_idx < 3 {
+                let start = (slot * walk_cells.len() / 16 + g_idx * 3) % walk_cells.len();
+                let mut placed = false;
+                for off in 0..walk_cells.len() {
+                    let (wx, wy) = walk_cells[(start + off) % walk_cells.len()];
+                    if mark(MARKER_SIDE0, kind, slot, 4, wx, wy, &mut used) {
+                        placed = true;
+                        break;
+                    }
+                }
+                if placed {
+                    continue;
+                }
+            }
+            let (base_x, base_y) = {
                 let spread = hw + 4;
                 let x = (cx + if slot % 2 == 0 { -spread } else { spread }).clamp(4, 75);
                 let y = (bp.wy0 + 2 + (slot / 2) as i32 * 2).min(south - 2);
                 (x, y)
             };
-            // Try exact position first, then spiral out gently to find a collision-free marker spot
             'search: for rad in 0..=8i32 {
                 for dy in -rad..=rad {
                     for dx in -rad..=rad {
@@ -465,7 +544,8 @@ fn castle_layout(i: usize) -> [Grid; 2] {
             }
         }
     }
-    for (kind, y) in [(0x40, 60), (0x41, 57), (0x47, 53), (0x44, (south + ditch + 5).min(50))] {
+    let appr_y = (south + 5).clamp(50, 62);
+    for (kind, y) in [(0x40, 60), (0x41, 57), (0x47, 53), (0x44, appr_y)] {
         for (lane, dx) in [-12, -4, 4, 12].into_iter().enumerate() {
             let _ = mark(MARKER_SIDE4, kind, lane, 2, (gate_cx + dx).clamp(6, 74), y, &mut used);
         }
@@ -700,22 +780,30 @@ mod tests {
             let field = l2_sim::castle::build(lvl, sheet);
             let tables = l2_sim::castle::tables(sheet);
             let keep_cnt = field.cells.iter().filter(|c| c.flags & l2_sim::siege::FLAG_KEEP != 0).count();
-            let wall_cnt = field.cells.iter().filter(|c| c.flags & l2_sim::siege::FLAG_WALL != 0).count();
+            let gate_cnt = field
+                .cells
+                .iter()
+                .filter(|c| c.flags & (l2_sim::siege::FLAG_WALL | l2_sim::siege::FLAG_DRAWBRIDGE) != 0)
+                .count();
             let walk_cnt = field.cells.iter().filter(|c| c.surface == l2_sim::siege::SURFACE_RAMPART_WALK).count();
             let bailey_cnt = field.cells.iter().filter(|c| c.surface == l2_sim::siege::SURFACE_BAILEY).count();
             assert_eq!(keep_cnt, 1, "castle {lvl} must have exactly 1 keep cell");
-            assert!(wall_cnt >= 40, "castle {lvl} must have >= 40 wall cells, got {wall_cnt}");
-            assert!(walk_cnt >= 20, "castle {lvl} must have >= 20 rampart walk cells, got {walk_cnt}");
-            assert!(bailey_cnt >= 80, "castle {lvl} must have >= 80 bailey cells, got {bailey_cnt}");
+            assert!(gate_cnt >= 4, "castle {lvl} must have >= 4 gate/drawbridge cells, got {gate_cnt}");
+            assert!(walk_cnt >= 40, "castle {lvl} must have >= 40 rampart walk cells, got {walk_cnt}");
+            assert!(bailey_cnt >= 16, "castle {lvl} must have >= 16 bailey cells, got {bailey_cnt}");
 
             for slot in 0..12 {
                 let (dx, dy) = tables.deploy_side0[slot];
                 assert_ne!((dx, dy), (0, 0), "castle {lvl} defender deploy slot {slot} collided/missing!");
                 let dc = field.at(dx as usize, dy as usize);
-                assert_eq!(
-                    dc.surface,
-                    l2_sim::siege::SURFACE_BAILEY,
-                    "castle {lvl} defender slot {slot} at ({dx},{dy}) not on bailey (surface={})",
+                assert!(
+                    matches!(
+                        dc.surface,
+                        l2_sim::siege::SURFACE_BAILEY
+                            | l2_sim::siege::SURFACE_RAMPART_WALK
+                            | l2_sim::siege::SURFACE_KEEP
+                    ),
+                    "castle {lvl} defender slot {slot} at ({dx},{dy}) not inside castle (surface={})",
                     dc.surface
                 );
                 let (ax, ay) = tables.deploy_side4[slot];
