@@ -312,9 +312,9 @@ fn render_siege_preview(
     };
     let gate_y = if has_db { db_y0 } else { by1 };
     let aspect = pw as f32 / ph as f32;
-    let needed_w = (bx1 - bx0) as f32 + 12.0;
-    let needed_h = (by1 - by0) as f32 + 16.0;
-    let span_y = needed_h.max(needed_w / aspect).clamp(32.0, 56.0);
+    let needed_w = (bx1 - bx0) as f32 + 16.0;
+    let needed_h = (by1 - by0) as f32 + 20.0;
+    let span_y = needed_h.max(needed_w / aspect).clamp(32.0, 74.0);
     let span_x = (span_y * aspect).min(78.0);
     let vx0 = (cx_mid - span_x * 0.5).clamp(0.0, DIM as f32 - span_x);
     let vy0 = (cy_mid - span_y * 0.5).clamp(0.0, DIM as f32 - span_y);

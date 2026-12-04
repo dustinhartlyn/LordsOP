@@ -395,7 +395,7 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
         // Worn dirt siege approach road leading south from the gatehouse into the meadow
         if let Some((gx0, gcols, gy)) = gate_rect {
             let gcx = gx0 as f32 + gcols as f32 * 0.5 - 0.5;
-            let start_y = gy + if level >= 2 { 2 } else { 1 };
+            let start_y = gy + if any_drawbridge_flag { 2 } else { 1 };
             for step in 0..18usize {
                 let ry = start_y + step;
                 if ry >= DIM - 1 {

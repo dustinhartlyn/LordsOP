@@ -413,10 +413,11 @@ fn castle_layout(i: usize) -> [Grid; 2] {
         }
     }
 
-    // Place all 12 attacker deployment spots in the south approach meadow
+    // Place all 12 attacker deployment spots in the south approach meadow (always clear of tall castles!)
+    let atk_y0 = (south + 6).clamp(63, 70);
     for slot in 0..12 {
         let ax = (gate_cx - 15 + (slot % 6) as i32 * 6).clamp(6, 74);
-        let ay = 63 + (slot / 6) as i32 * 5;
+        let ay = atk_y0 + (slot / 6) as i32 * 4;
         let _ = deploy(MARKER_SIDE4, slot, ax, ay, &mut used);
     }
 
