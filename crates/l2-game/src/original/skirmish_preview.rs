@@ -251,7 +251,7 @@ fn render_field_preview(
     draw_deploy_marker(pix, att_x, att_y, att_rgb, !local_defends, false);
 }
 
-/// Overhead painterly preview of a Siege Castle map (distinctly showing all 5 castle tiers!).
+/// Overhead clean color-block preview of a Siege Castle map (matches the live siege color blocks 1:1).
 fn render_siege_preview(
     pix: &mut Pixmap,
     field: &Battlefield,
@@ -272,14 +272,10 @@ fn render_siege_preview(
     let mut db_x1 = 0usize;
     let mut db_y0 = DIM;
     let mut has_db = false;
-    let mut keep_pos = (40usize, 24usize);
 
     for y in 0..DIM {
         for x in 0..DIM {
             let c = field.at(x, y);
-            if c.flags & siege::FLAG_KEEP != 0 || c.surface == siege::SURFACE_KEEP {
-                keep_pos = (x, y);
-            }
             if c.flags & siege::FLAG_DRAWBRIDGE != 0 || c.surface == siege::SURFACE_DRAWBRIDGE {
                 has_db = true;
                 db_x0 = db_x0.min(x);
@@ -321,13 +317,6 @@ fn render_siege_preview(
     let vx1 = vx0 + span_x;
     let vy1 = vy0 + span_y;
 
-    let grass = art_pack::grass();
-    let earth = art_pack::earth();
-    let water = art_pack::water();
-    let cobble = art_pack::cobble();
-    let rock = art_pack::rock();
-    let data = pix.data_mut();
-
     let tier_style = match level {
         0 => 0,
         1 => 1,
@@ -335,14 +324,15 @@ fn render_siege_preview(
         3 | 6 | 7 | 10 | 11 => 3,
         _ => 4,
     };
-    let wall_rgb: [f32; 3] = match tier_style {
-        0 => [146.0, 102.0, 58.0],  // Timber Palisade
-        1 => [138.0, 96.0, 54.0],   // Motte & Bailey timber
-        2 => [176.0, 178.0, 180.0], // Stone Keep cool limestone
-        3 => [206.0, 188.0, 152.0], // Stone Castle warm sandstone
-        _ => [222.0, 198.0, 144.0], // Royal Castle golden limestone
+    let wall_rgb: [u8; 3] = match tier_style {
+        0 => [146, 94, 48],  // Timber Palisade
+        1 => [132, 84, 44],  // Motte & Bailey timber
+        2 => [186, 188, 192], // Stone Keep cool limestone
+        3 => [198, 184, 154], // Stone Castle warm stone
+        _ => [212, 194, 148], // Royal Castle golden stone
     };
 
+    let data = pix.data_mut();
     for py in 0..ph {
         let wy = vy0 + (py as f32 + 0.5) / ph as f32 * (vy1 - vy0);
         let cy = (wy as usize).min(DIM - 1);
@@ -351,122 +341,49 @@ fn render_siege_preview(
             let wx = vx0 + (px as f32 + 0.5) / pw as f32 * (vx1 - vx0);
             let cx = (wx as usize).min(DIM - 1);
             let c = field.at(cx, cy);
-            let tx = px as i32 * 2;
-            let ty = py as i32 * 2;
 
-            let g0 = grass.sample_u8(tx, ty);
-            let ea = earth.sample_u8(tx, ty);
-            let mut r = f32::from(g0[0]) * 0.96;
-            let mut g = f32::from(g0[1]) * 1.00;
-            let mut b = f32::from(g0[2]) * 0.94;
-
-            let is_interior = c.surface == siege::SURFACE_BAILEY
-                || c.surface == siege::SURFACE_KEEP
-                || c.surface == 7;
-
-            if c.surface == siege::SURFACE_WATER || c.terrain == id::WATER {
-                let wt = water.sample_u8(tx, ty);
-                let rip = (f32::from(wt[0]) - 120.0) * 0.22;
-                r = 34.0 + rip;
-                g = 112.0 + rip;
-                b = 142.0 + rip;
+            let rgb: [u8; 3] = if c.flags & siege::FLAG_KEEP != 0 || c.surface == siege::SURFACE_KEEP {
+                [234, 190, 48] // Keep (gold)
+            } else if c.surface == 7 {
+                [224, 126, 40] // Keep door (orange)
             } else if c.flags & siege::FLAG_DRAWBRIDGE != 0 || c.surface == siege::SURFACE_DRAWBRIDGE {
-                if cy == gate_y {
-                    r = wall_rgb[0] * 0.92;
-                    g = wall_rgb[1] * 0.92;
-                    b = wall_rgb[2] * 0.92;
-                } else {
-                    r = 148.0;
-                    g = 104.0;
-                    b = 58.0;
-                }
+                [194, 68, 56] // Gatehouse / drawbridge (crimson)
             } else if c.flags & siege::FLAG_WALL != 0 || c.surface == siege::SURFACE_WALL {
-                let rk = rock.sample_u8(tx, ty);
-                let tex_mod = 0.85 + (f32::from(rk[0]) / 255.0) * 0.28;
-                let merlon = if ((px + py) & 3) < 2 { 1.08 } else { 0.86 };
-                // Inner stone walls on Level 1 (Motte & Bailey) render light stone!
-                let wcol = if !stone && c.gfx == 121 {
-                    [182.0, 180.0, 174.0]
-                } else {
-                    wall_rgb
-                };
-                r = wcol[0] * tex_mod * merlon;
-                g = wcol[1] * tex_mod * merlon;
-                b = wcol[2] * tex_mod * merlon;
-            } else if c.surface == siege::SURFACE_RAMPART_WALK {
                 if stone {
-                    r = wall_rgb[0] * 0.78;
-                    g = wall_rgb[1] * 0.78;
-                    b = wall_rgb[2] * 0.78;
-                } else {
-                    r = 128.0;
-                    g = 86.0;
-                    b = 48.0;
-                }
-            } else if is_interior {
-                // Lush tended green courtyard lawn (matching Lords III castle portraits!)
-                if c.gfx == 2 {
-                    // Decoded courtyard stone/dirt pathway
-                    if stone {
-                        let cb = cobble.sample_u8(tx, ty);
-                        r = f32::from(cb[0]) * 0.72 + f32::from(ea[0]) * 0.28;
-                        g = f32::from(cb[1]) * 0.72 + f32::from(ea[1]) * 0.28;
-                        b = f32::from(cb[2]) * 0.72 + f32::from(ea[2]) * 0.28;
-                    } else {
-                        r = f32::from(ea[0]) * 1.04;
-                        g = f32::from(ea[1]) * 0.96;
-                        b = f32::from(ea[2]) * 0.82;
+                    match c.gfx {
+                        174 => [124, 130, 140], // Square stone bastion
+                        175 => [94, 124, 164],  // Round stone bastion
+                        _ => wall_rgb,
                     }
-                } else if c.elevation == 1 && (c.gfx == 176 || c.gfx == 37) {
-                    // Courtyard stairs up to ramparts
-                    r = wall_rgb[0] * 0.84;
-                    g = wall_rgb[1] * 0.84;
-                    b = wall_rgb[2] * 0.82;
                 } else {
-                    // Rich tended emerald grass inside castle walls
-                    r = f32::from(g0[0]) * 0.78;
-                    g = f32::from(g0[1]) * 0.94;
-                    b = f32::from(g0[2]) * 0.74;
+                    match c.gfx {
+                        120 => [96, 56, 24],    // Wooden watchtower
+                        121 => [124, 130, 140], // Stone tower
+                        _ => wall_rgb,
+                    }
+                }
+            } else if c.elevation == 1 && (c.gfx == 176 || c.gfx == 37) {
+                [74, 196, 208] // Courtyard stairs (cyan)
+            } else if c.surface == siege::SURFACE_RAMPART_WALK {
+                if stone { [148, 146, 138] } else { [174, 124, 74] }
+            } else if c.surface == siege::SURFACE_WATER || c.terrain == id::WATER {
+                [42, 116, 172] // Water moat (blue)
+            } else if c.surface == siege::SURFACE_BAILEY {
+                if c.gfx == 2 {
+                    [182, 156, 110] // Courtyard road / bridge (tan)
+                } else {
+                    [58, 102, 50] // Bailey courtyard (emerald green)
                 }
             } else if c.surface == siege::SURFACE_GROUND {
-                r = f32::from(g0[0]) * 0.92;
-                g = f32::from(g0[1]) * 0.96;
-                b = f32::from(g0[2]) * 0.88;
+                [100, 128, 68] // Outer apron
             } else {
-                // South siege approach dirt road leading toward main gatehouse
-                let road_dx = (wx - gate_cx).abs();
-                if wy > gate_y as f32 + 1.5 && road_dx < 2.2 {
-                    let rt = (1.0 - road_dx / 2.2).powi(2) * 0.72;
-                    r += (f32::from(ea[0]) - r) * rt;
-                    g += (f32::from(ea[1]) - g) * rt;
-                    b += (f32::from(ea[2]) - b) * rt;
-                }
-            }
-
-            // SE wall shadow cast onto moat / courtyard
-            if cx > 0 && cy > 0 {
-                let nw = field.at(cx - 1, cy - 1);
-                if (nw.flags & siege::FLAG_WALL != 0 || nw.surface == siege::SURFACE_WALL)
-                    && !(c.flags & siege::FLAG_WALL != 0 || c.surface == siege::SURFACE_WALL)
-                {
-                    r *= 0.66;
-                    g *= 0.68;
-                    b *= 0.70;
-                }
-            }
-
-            // Soft dark edge vignette
-            let vx = (px as f32 / pw as f32 - 0.5).abs() * 2.0;
-            let vy = (py as f32 / ph as f32 - 0.5).abs() * 2.0;
-            let vig = 1.0 - (vx.max(vy) - 0.86).max(0.0) * 1.6;
-            r *= vig;
-            g *= vig;
-            b *= vig;
+                [78, 122, 62] // Open meadow
+            };
 
             let idx = (row_off + px) * 4;
-            data[idx] = r.clamp(0.0, 255.0) as u8;
-            data[idx + 1] = g.clamp(0.0, 255.0) as u8;
-            data[idx + 2] = b.clamp(0.0, 255.0) as u8;
+            data[idx] = rgb[0];
+            data[idx + 1] = rgb[1];
+            data[idx + 2] = rgb[2];
             data[idx + 3] = 255;
         }
     }
@@ -477,72 +394,6 @@ fn render_siege_preview(
             ((gy - vy0) / (vy1 - vy0)) * ph as f32,
         )
     };
-    let cell_w = pw as f32 / (vx1 - vx0);
-    let parts = art_pack::prop_siege_parts();
-    let stone_sheet = art_pack::prop_siege_stone();
-
-    // Stamp EVERY exact tower directly from blueprint frame IDs (120=wood, 174/121=square stone, 175=round stone)!
-    let mut towers: Vec<(usize, usize, u8)> = Vec::new();
-    for ty in by0..=by1 {
-        for tx in bx0..=bx1 {
-            let c = field.at(tx, ty);
-            if !(c.flags & siege::FLAG_WALL != 0 || c.surface == siege::SURFACE_WALL) {
-                continue;
-            }
-            let tk = if stone {
-                match c.gfx {
-                    174 => 2,
-                    175 => 3,
-                    _ => 0,
-                }
-            } else {
-                match c.gfx {
-                    120 => 1,
-                    121 => 2,
-                    _ => 0,
-                }
-            };
-            if tk != 0 {
-                towers.push((tx, ty, tk));
-            }
-        }
-    }
-    for (tx, ty, tk) in towers {
-        let (cx, cy) = to_px(tx as f32 + 0.5, ty as f32 + 0.5);
-        let tw = (cell_w * 2.15).clamp(14.0, 32.0) as i32;
-        let th = (tw as f32 * 1.18) as i32;
-        match tk {
-            1 => blit_mini(pix, parts, 2 * 160, 0, 160, 192, cx as i32 - tw / 2, cy as i32 - th + tw / 3, tw, th),
-            2 => blit_mini(pix, parts, 160, 0, 160, 192, cx as i32 - tw / 2, cy as i32 - th + tw / 3, tw, th),
-            _ => blit_mini(pix, parts, 0, 0, 160, 192, cx as i32 - tw / 2, cy as i32 - th + tw / 3, tw, th),
-        }
-    }
-
-    // Stamp miniature central Keep sprite right at `keep_pos`!
-    {
-        let (kx, ky) = to_px(keep_pos.0 as f32 + 0.5, keep_pos.1 as f32 + 0.5);
-        let kw = (cell_w * (3.1 + tier_style as f32 * 0.22)).clamp(28.0, 56.0) as i32;
-        let kh = (kw as f32 * 1.16) as i32;
-        match tier_style {
-            0 => blit_mini(pix, parts, 3 * 160, 28, 160, 164, kx as i32 - kw / 2, ky as i32 - kh / 2, kw, kh),
-            4 => {
-                let sw = (kw as f32 * 0.50) as i32;
-                let sh = (sw as f32 * 1.2) as i32;
-                blit_mini(pix, parts, 0, 0, 160, 192, kx as i32 - kw / 2 - sw / 4, ky as i32 - sh / 2 + 4, sw, sh);
-                blit_mini(pix, parts, 0, 0, 160, 192, kx as i32 + kw / 2 - (sw * 3) / 4, ky as i32 - sh / 2 + 4, sw, sh);
-                blit_mini(pix, parts, 160, 0, 160, 192, kx as i32 - kw / 2, ky as i32 - (kh * 2) / 3, kw, kh);
-            }
-            _ => blit_mini(pix, parts, 160, 0, 160, 192, kx as i32 - kw / 2, ky as i32 - (kh * 3) / 5, kw, kh),
-        }
-    }
-
-    // Stamp miniature twin-tower stone gatehouse right over the exact drawbridge gatehouse!
-    if has_db {
-        let (gx, gy) = to_px(gate_cx, gate_y as f32 + 0.5);
-        let gw = (cell_w * 4.4).clamp(36.0, 62.0) as i32;
-        let gh = (gw as f32 * 0.85) as i32;
-        blit_mini(pix, stone_sheet, 2 * 256, 0, 256, 256, gx as i32 - gw / 2, gy as i32 - (gh * 3) / 4, gw, gh);
-    }
 
     // Draw clear Defender (inside castle) vs Attacker (south siege camp) deployment markers!
     let (def_x, def_y) = to_px(field.home_side0.0 as f32 + 0.5, field.home_side0.1 as f32 + 0.5);
@@ -622,7 +473,7 @@ fn draw_deploy_marker(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 fn blit_mini(
     pix: &mut Pixmap,
     sheet: &RawImage,
