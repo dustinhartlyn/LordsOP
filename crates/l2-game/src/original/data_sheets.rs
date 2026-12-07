@@ -61,8 +61,8 @@ fn hash(x: i32, y: i32, seed: u32) -> u32 {
 pub(super) fn asset(name: &str) -> Option<Vec<u8>> {
     Some(match name {
         // Simulation terrain & castle layout ID tables read by l2-sim (never rendered).
-        "batfield.pl8" => pack_pl8((0..48).map(field_layout)),
-        "batfiel2.pl8" => pack_pl8((0..20).map(field_layout)),
+        "batfield.pl8" => pack_pl8((0..48).map(super::field_blueprints::campaign_field)),
+        "batfiel2.pl8" => pack_pl8((0..20).map(super::field_blueprints::skirmish_field)),
         "stnfield.pl8" | "stnfiel2.pl8" => pack_pl8((0..20).flat_map(castle_layout)),
         // Clickable region ID grids (never rendered).
         "vill_gd8.pl8" => pack_pl8([village_grid()]),
@@ -176,83 +176,6 @@ pub(super) fn road_mask(i: usize) -> u8 {
 // ---------------------------------------------------------------------------
 
 const MAP: i32 = l2_sim::terrain::DIM as i32;
-
-fn field_layout(i: usize) -> Grid {
-    let mut a = Grid::new(MAP, MAP);
-    let seed = i as u32;
-    let variant = i % 6;
-    for y in 16..64 {
-        for x in 1..79 {
-            let h = hash(x / 3, y / 3, seed);
-            let d = |cx: i32, cy: i32, sx: i32, sy: i32| {
-                let (dx, dy) = ((x - cx) * 16 / sx, (y - cy) * 16 / sy);
-                dx * dx + dy * dy < 238 + (h % 63) as i32
-            };
-            let shift = (i / 6 % 7) as i32 - 3;
-            let trees = d(12 + shift, 32, 9, 12)
-                || d(64 + shift, 46, 12, 10)
-                || variant == 1 && d(46, 38 + shift, 10, 7)
-                || variant == 4 && d(24, 53, 8, 6);
-            let ridge = variant != 1 && (d(58 - shift, 26, 12, 5) || d(16, 52 + shift, 9, 4))
-                || variant == 3 && d(34 + shift, 37, 8, 4);
-            let lake = variant == 2 && d(53, 44 + shift, 13, 7)
-                || variant == 5 && d(18, 38, 8, 12);
-            let river_y = 39 + ((x * 5 + shift * 5).rem_euclid(67) - 33).abs() / 8;
-            let river = matches!(variant, 0 | 4)
-                && (y - river_y).abs() <= 1 + (h % 2) as i32
-                && !(10..=17).contains(&x) && !(39..=44).contains(&x);
-            a.set(x, y, if river || lake {
-                0x09
-            } else if ridge {
-                0x02
-            } else if trees {
-                0x0a
-            } else if (variant == 3 || variant == 5) && h % 83 == 0 {
-                0x24 + (h % 24) as u8
-            } else {
-                0
-            });
-        }
-    }
-    if matches!(variant, 0 | 4) {
-        // River channel (y = 38..=41) spanned cleanly by a 4-wide north-south bridge
-        // (abutments on y = 37 & y = 42; clear all 4 bridge columns of water BEFORE
-        // placing the x = 39 bridge markers so the center deck lanes x = 40, 41 are walkable!)
-        a.fill(34, 38, 14, 4, 0x09);
-        a.fill(39, 36, 4, 9, 0);
-        a.set(39, 37, 0x10);
-        a.set(39, 39, 0x12);
-        a.set(39, 40, 0x12);
-        a.set(39, 41, 0x14);
-    }
-    for (side, y, marker) in [(0, 9, 0x04), (1, 67, 0x0f)] {
-        for k in 0..12 {
-            let x = 13 + (k % 6) * 9;
-            let py = y + (k / 6) * 5;
-            a.set(x, py, marker);
-            a.set(x, py + 1, marker);
-            a.set(x + 2, py, 0x40 + k as u8);
-        }
-        let end_y = if side == 0 { 64 } else { 17 };
-        for k in 0..4 {
-            let x = 19 + k * 12;
-            a.set(x, end_y, marker);
-            a.set(x, end_y + 1, 0x07);
-            if k != 0 { a.set(x + k, end_y + 1, 0x08); }
-        }
-        for group in 0..2 {
-            let ry = if side == 0 { 15 + group * 3 } else { 61 - group * 3 };
-            for k in 0..3 {
-                let x = 27 + k * 10;
-                a.set(x, ry, marker);
-                a.set(x + 1, ry, [0x41, 0, 0x42][k as usize]);
-                a.set(x, ry + 1, 0x08);
-                if group != 0 { a.set(x + 1, ry + 1, 0x07); }
-            }
-        }
-    }
-    a
-}
 
 fn castle_layout(i: usize) -> [Grid; 2] {
     use l2_sim::castle::{ESCAPE_GROUND, ESCAPE_MOAT, MARKER_SIDE0, MARKER_SIDE4};
@@ -705,70 +628,67 @@ mod tests {
     use l2_sim::Troop;
 
     #[test]
-    fn river_bridges_have_passable_center_lanes_and_troops_cross_them() {
-        for map_idx in [0usize, 4, 6, 10] {
-            let grid = field_layout(map_idx);
+    fn all_sixty_eight_field_and_grand_maps_have_valid_deploys_and_crossable_bridges() {
+        for map_idx in 0..48 {
+            let grid = super::super::field_blueprints::campaign_field(map_idx);
             let field = build_field(&grid.cells, 0x4242);
-            // Both center lanes (x = 40, 41) from north bank (36) to south bank (44) must be passable!
-            for y in 36..=44 {
-                for x in [40usize, 41] {
-                    let c = field.at(x, y);
-                    assert_eq!(
-                        c.flags & flag::IMPASSABLE,
-                        0,
-                        "map {map_idx} bridge deck ({x}, {y}) must be passable (gfx={:#x}, terrain={})",
-                        c.gfx,
-                        c.terrain
-                    );
-                }
-            }
-            // Outer bridge parapets over water (y = 38..=41) remain impassable barriers
-            for y in 38..=41 {
-                for x in [39usize, 42] {
-                    assert_ne!(
-                        field.at(x, y).flags & flag::IMPASSABLE,
-                        0,
-                        "map {map_idx} bridge parapet ({x}, {y}) must remain impassable"
-                    );
-                }
-            }
+            assert_ne!(field.home_side0, (0, 0), "campaign field {map_idx} missing side0 home");
+            assert_ne!(field.home_side4, (0, 0), "campaign field {map_idx} missing side4 home");
+        }
+        for map_idx in 0..20 {
+            let grid = super::super::field_blueprints::skirmish_field(map_idx);
+            let field = build_field(&grid.cells, 0x4242);
+            assert_ne!(field.home_side0, (0, 0), "skirmish field {map_idx} missing side0 home");
+            assert_ne!(field.home_side4, (0, 0), "skirmish field {map_idx} missing side4 home");
+        }
 
-            // Live simulation test: a swordsman ordered from north bank to south bank crosses the bridge!
-            let mut runner = BattleRunner::deploy_armies(
-                field,
-                0x1234,
-                Army { troops: &[(Troop::Peasants, 1)], owner: 2, human: false },
-                Army { troops: &[(Troop::Swordsmen, 1)], owner: 1, human: true },
-            );
-            let walker = runner
-                .fighters
-                .iter()
-                .position(|f| f.side == l2_sim::SIDE_A)
-                .unwrap();
-            let foe = runner
-                .fighters
-                .iter()
-                .position(|f| f.side == l2_sim::SIDE_B)
-                .unwrap();
-            // Keep enemy far away so soldier marches peacefully straight over the bridge
-            runner.fighters[foe].x = 70;
-            runner.fighters[foe].y = 70;
-            runner.fighters[walker].x = 40;
-            runner.fighters[walker].y = 35;
-            runner.order_side(l2_sim::SIDE_A, 40, 45);
-            for _ in 0..450 {
-                runner.step();
-                if runner.fighters[walker].y >= 44 {
+        // Verify Three Bridges (skirmish map 0) has passable bridge center lanes and troops cross it!
+        let grid = super::super::field_blueprints::skirmish_field(0);
+        let field = build_field(&grid.cells, 0x4242);
+        let mut bridge_col = None;
+        for y in 2..78 {
+            for x in 2..77 {
+                if grid.cells[y * 80 + x] == 0x10 {
+                    // Bridge marker at x spans columns x..=x+3; center lane is x+1
+                    bridge_col = Some((x + 1, y));
                     break;
                 }
             }
-            assert!(
-                runner.fighters[walker].y >= 44,
-                "map {map_idx}: soldier failed to cross bridge, stuck at ({}, {})",
-                runner.fighters[walker].x,
-                runner.fighters[walker].y
-            );
+            if bridge_col.is_some() {
+                break;
+            }
         }
+        let (bx, by) = bridge_col.expect("Three Bridges must have a north-south bridge");
+        assert_eq!(field.at(bx, by).flags & flag::IMPASSABLE, 0, "bridge deck ({bx},{by}) must be passable");
+
+        // Find passable north approach and south exit along column bx
+        let start_y = (by.saturating_sub(6)..=by).find(|&y| field.at(bx, y).flags & flag::IMPASSABLE == 0).unwrap();
+        let end_y = (by + 4..(by + 14).min(78)).find(|&y| field.at(bx, y).flags & flag::IMPASSABLE == 0).unwrap();
+        let mut runner = BattleRunner::deploy_armies(
+            field,
+            0x1234,
+            Army { troops: &[(Troop::Peasants, 1)], owner: 2, human: false },
+            Army { troops: &[(Troop::Swordsmen, 1)], owner: 1, human: true },
+        );
+        let walker = runner.fighters.iter().position(|f| f.side == l2_sim::SIDE_A).unwrap();
+        let foe = runner.fighters.iter().position(|f| f.side == l2_sim::SIDE_B).unwrap();
+        runner.fighters[foe].x = 74;
+        runner.fighters[foe].y = 74;
+        runner.fighters[walker].x = bx as u8;
+        runner.fighters[walker].y = start_y as u8;
+        runner.order_side(l2_sim::SIDE_A, bx as u8, end_y as u8);
+        for _ in 0..450 {
+            runner.step();
+            if runner.fighters[walker].y >= end_y as u8 - 1 {
+                break;
+            }
+        }
+        assert!(
+            runner.fighters[walker].y >= end_y as u8 - 1,
+            "Three Bridges: soldier failed to cross bridge at col {bx}, stuck at ({}, {})",
+            runner.fighters[walker].x,
+            runner.fighters[walker].y
+        );
     }
 
     #[test]

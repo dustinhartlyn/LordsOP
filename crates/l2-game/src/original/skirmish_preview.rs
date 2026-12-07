@@ -251,8 +251,8 @@ fn render_field_preview(
     draw_deploy_marker(pix, att_x, att_y, att_rgb, !local_defends, false);
 }
 
-/// Overhead clean color-block preview of a Siege Castle map over established painterly meadow grass
-/// (matches the live siege color blocks 1:1).
+/// Overhead top-down architectural preview of a Siege Castle map over established painterly meadow grass
+/// (matches the live 3x top-down Lords of the Realm II castle aesthetic).
 fn render_siege_preview(
     pix: &mut Pixmap,
     field: &Battlefield,
@@ -264,16 +264,23 @@ fn render_siege_preview(
     let ph = pix.height() as usize;
     let stone = level >= 2;
     let grass = art_pack::grass();
+    let rock = art_pack::rock();
+    let water = art_pack::water();
+    let earth = art_pack::earth();
+    let oak = art_pack::ui_oak();
+    let wheat = art_pack::wheat();
 
-    // Locate full castle structure bounding box across ALL elevated / wall / gate / keep tiles
+    // Locate full castle structure bounding box & build structural height map for SE cast shadows
     let mut bx0 = DIM;
     let mut by0 = DIM;
     let mut bx1 = 0usize;
     let mut by1 = 0usize;
+    let mut heights = vec![0u8; DIM * DIM];
 
     for y in 0..DIM {
         for x in 0..DIM {
             let c = field.at(x, y);
+            let imp = c.flags & flag::IMPASSABLE != 0;
             let is_struct = c.elevation > 0
                 || c.flags & (siege::FLAG_WALL | siege::FLAG_DRAWBRIDGE | siege::FLAG_KEEP) != 0
                 || c.surface == siege::SURFACE_WALL
@@ -284,10 +291,61 @@ fn render_siege_preview(
                 bx1 = bx1.max(x);
                 by1 = by1.max(y);
             }
+            heights[y * DIM + x] = if c.surface == 7 {
+                2
+            } else if c.elevation == 11 {
+                4
+            } else if c.elevation == 4 {
+                if imp { 5 } else { 4 }
+            } else if c.elevation == 3 {
+                3
+            } else if c.elevation == 2 {
+                if imp { 3 } else { 2 }
+            } else if c.flags & siege::FLAG_WALL != 0 || c.surface == siege::SURFACE_WALL {
+                2
+            } else if c.elevation == 1 {
+                1
+            } else {
+                0
+            };
         }
     }
     if bx0 > bx1 {
         (bx0, by0, bx1, by1) = (32, 16, 48, 32);
+    }
+
+    // Detect 2x2 interior conical dome centers on stone castles
+    let mut dome_mask = vec![false; DIM * DIM];
+    if stone {
+        let is_r = |x: usize, y: usize| {
+            let c = field.at(x, y);
+            c.elevation == 4 && c.flags & flag::IMPASSABLE != 0
+        };
+        let is_h = |x: usize, y: usize| {
+            let c = field.at(x, y);
+            c.elevation == 4 && c.flags & flag::IMPASSABLE == 0
+        };
+        for y in 2..DIM - 3 {
+            for x in 2..DIM - 3 {
+                if !dome_mask[y * DIM + x] && is_r(x, y) && is_r(x + 1, y) && is_r(x, y + 1) && is_r(x + 1, y + 1) {
+                    let mut rh = 0;
+                    for ry in y - 1..=y + 2 {
+                        for rx in x - 1..=x + 2 {
+                            if !((x..=x + 1).contains(&rx) && (y..=y + 1).contains(&ry)) && is_h(rx, ry) {
+                                rh += 1;
+                            }
+                        }
+                    }
+                    if rh >= 9 {
+                        for dy in 0..2 {
+                            for dx in 0..2 {
+                                dome_mask[(y + dy) * DIM + (x + dx)] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Frame symmetrically around the castle plus south siege approach with true 1:1 tile proportions
@@ -313,60 +371,125 @@ fn render_siege_preview(
             let cx = (wx as usize).min(DIM - 1);
             let c = field.at(cx, cy);
             let impassable = c.flags & flag::IMPASSABLE != 0;
+            let self_h = heights[cy * DIM + cx];
+            let tx = px as i32 * 2;
+            let ty = py as i32 * 2;
 
-            let rgb: [u8; 3] = if c.flags & siege::FLAG_KEEP != 0 {
-                [238, 194, 48] // Keep flag (gold)
+            let mut rgb: [f32; 3] = if c.flags & siege::FLAG_KEEP != 0 {
+                [236.0, 194.0, 56.0] // Keep flag plinth (royal gold)
             } else if c.flags & siege::FLAG_DRAWBRIDGE != 0 || c.surface == siege::SURFACE_DRAWBRIDGE {
-                [206, 62, 92] // Drawbridge (crimson-rose)
+                let wd = oak.sample_u8(tx, ty);
+                [f32::from(wd[0]) * 1.15 + 32.0, f32::from(wd[1]) * 0.92 + 12.0, f32::from(wd[2]) * 0.65]
             } else if c.flags & siege::FLAG_WALL != 0 || c.surface == siege::SURFACE_WALL {
-                [208, 56, 48] // Breakable door / gate (bright crimson)
+                let wd = oak.sample_u8(tx, ty);
+                [f32::from(wd[0]) * 0.72 + 18.0, f32::from(wd[1]) * 0.44 + 8.0, f32::from(wd[2]) * 0.30]
             } else if c.surface == 7 {
-                [224, 126, 42] // Courtyard cottage / keep door (orange)
+                // Golden thatched courtyard cottage
+                let wh = wheat.sample_u8(tx, ty);
+                [f32::from(wh[0]) * 0.65 + 118.0, f32::from(wh[1]) * 0.58 + 78.0, f32::from(wh[2]) * 0.42 + 18.0]
             } else if c.elevation == 11 {
-                [74, 72, 86] // Barbican solid masonry
+                let rk = rock.sample_u8(tx, ty);
+                [f32::from(rk[0]) * 0.72, f32::from(rk[1]) * 0.72, f32::from(rk[2]) * 0.76]
             } else if c.elevation == 4 {
-                if impassable {
-                    if stone { [116, 68, 64] } else { [92, 52, 24] } // High corner/keep roof & parapet
-                } else if stone {
-                    [196, 206, 222] // High walkable bastion / keep deck
+                if stone {
+                    if dome_mask[cy * DIM + cx] {
+                        // Conical timber-and-slate dome roof inside round corner / barbican bastions
+                        let wd = oak.sample_u8(tx, ty);
+                        [f32::from(wd[0]) * 0.65 + 78.0, f32::from(wd[1]) * 0.56 + 44.0, f32::from(wd[2]) * 0.48 + 28.0]
+                    } else if impassable {
+                        // Bright dressed stone parapet / battlement coping
+                        let rk = rock.sample_u8(tx, ty);
+                        [f32::from(rk[0]) * 1.24 + 26.0, f32::from(rk[1]) * 1.24 + 26.0, f32::from(rk[2]) * 1.28 + 28.0]
+                    } else {
+                        // High walkable Keep & round bastion flagstones
+                        let rk = rock.sample_u8(tx, ty);
+                        [f32::from(rk[0]) * 1.06 + 14.0, f32::from(rk[1]) * 1.06 + 15.0, f32::from(rk[2]) * 1.10 + 18.0]
+                    }
+                } else if impassable {
+                    // Wooden watchtower perimeter log rail
+                    let wd = oak.sample_u8(tx, ty);
+                    [f32::from(wd[0]) * 0.78 + 16.0, f32::from(wd[1]) * 0.52 + 8.0, f32::from(wd[2]) * 0.34]
                 } else {
-                    [194, 144, 86] // Elevated wooden gate tower deck
+                    // Honey-oak wooden watchtower deck
+                    let wd = oak.sample_u8(tx, ty);
+                    [f32::from(wd[0]) * 1.10 + 68.0, f32::from(wd[1]) * 0.94 + 44.0, f32::from(wd[2]) * 0.68 + 16.0]
                 }
             } else if c.elevation == 3 {
-                if stone { [142, 164, 192] } else { [178, 126, 70] } // Raised tower walk
-            } else if c.elevation == 2 {
-                if impassable {
-                    if stone { [112, 110, 106] } else { [112, 68, 34] } // Outer solid curtain wall face
-                } else if c.gfx == 224 {
-                    [142, 178, 214] // Raised inner ramp
-                } else if stone {
-                    [196, 190, 174] // 2-tile walkable stone rampart platform
+                if stone {
+                    [156.0, 158.0, 162.0]
                 } else {
-                    [168, 118, 66] // Walkable wood rampart platform
+                    [168.0, 134.0, 84.0]
+                }
+            } else if c.elevation == 2 {
+                if stone {
+                    let rk = rock.sample_u8(tx, ty);
+                    if impassable {
+                        // Outer crenellated stone battlement
+                        [f32::from(rk[0]) * 1.18 + 22.0, f32::from(rk[1]) * 1.18 + 22.0, f32::from(rk[2]) * 1.20 + 22.0]
+                    } else {
+                        // 2-tile walkable stone rampart flagstones
+                        [f32::from(rk[0]) * 0.92 + 8.0, f32::from(rk[1]) * 0.92 + 8.0, f32::from(rk[2]) * 0.94 + 8.0]
+                    }
+                } else if impassable {
+                    // Sharpened upright wooden palisade log ring
+                    let fx = wx.fract() - 0.5;
+                    let fy = wy.fract() - 0.5;
+                    let tip = (1.0 - (fx * fx + fy * fy).sqrt() * 2.0).clamp(0.0, 1.0);
+                    [92.0 + tip * 96.0, 62.0 + tip * 82.0, 34.0 + tip * 56.0]
+                } else {
+                    // Dark timber rampart plank walkway
+                    let wd = oak.sample_u8(tx, ty);
+                    [f32::from(wd[0]) * 0.80 + 18.0, f32::from(wd[1]) * 0.54 + 8.0, f32::from(wd[2]) * 0.34]
                 }
             } else if c.elevation == 1 {
-                [72, 194, 206] // Courtyard stairs / slope (cyan)
+                if stone {
+                    let stripe = ((wx * 4.0 + wy * 4.0) as i32 & 1) == 0;
+                    if stripe { [176.0, 176.0, 178.0] } else { [112.0, 112.0, 116.0] }
+                } else {
+                    let ea = earth.sample_u8(tx, ty);
+                    [f32::from(ea[0]) * 1.04, f32::from(ea[1]) * 0.94, f32::from(ea[2]) * 0.74]
+                }
             } else if c.surface == siege::SURFACE_WATER || c.terrain == id::WATER {
-                [42, 116, 172] // Water moat (blue)
+                let wt = water.sample_u8(tx, ty);
+                let edge = (cx > 0 && field.at(cx - 1, cy).surface != siege::SURFACE_WATER)
+                    || (cx + 1 < DIM && field.at(cx + 1, cy).surface != siege::SURFACE_WATER)
+                    || (cy > 0 && field.at(cx, cy - 1).surface != siege::SURFACE_WATER)
+                    || (cy + 1 < DIM && field.at(cx, cy + 1).surface != siege::SURFACE_WATER);
+                let rip = (f32::from(wt[0]) - 120.0) * 0.22;
+                if edge {
+                    [44.0 + rip, 96.0 + rip, 110.0 + rip]
+                } else {
+                    [20.0 + rip, 62.0 + rip, 90.0 + rip]
+                }
             } else if c.gfx == 226 {
-                [150, 184, 142] // Gatehouse / keep archway
-            } else if c.surface == siege::SURFACE_BAILEY {
-                [64, 114, 54] // Bailey courtyard (emerald green)
+                [84.0, 86.0, 90.0] // Shadowed barbican archway
             } else {
-                // Established sunlit painterly field grass matching render_field_preview
-                let g0 = grass.sample_u8(px as i32 * 2, py as i32 * 2);
+                // Established sunlit painterly field grass (slightly trimmed inside bailey)
+                let g0 = grass.sample_u8(tx, ty);
                 let grad = 0.92 + 0.14 * (1.0 - (px as f32 / pw as f32 * 0.5 + py as f32 / ph as f32 * 0.5));
+                let k = if c.surface == siege::SURFACE_BAILEY { 0.88 } else { 1.0 };
                 [
-                    (f32::from(g0[0]) * 0.96 * grad).clamp(0.0, 255.0) as u8,
-                    (f32::from(g0[1]) * 1.00 * grad).clamp(0.0, 255.0) as u8,
-                    (f32::from(g0[2]) * 0.94 * grad).clamp(0.0, 255.0) as u8,
+                    f32::from(g0[0]) * 0.96 * grad * k,
+                    f32::from(g0[1]) * 1.00 * grad * k,
+                    f32::from(g0[2]) * 0.94 * grad * k,
                 ]
             };
 
+            // Directional NW->SE cast shadow from taller walls/towers onto lower grass/ramparts
+            if self_h < 4 && cx > 0 && cy > 0 {
+                let nw_h = heights[(cy - 1) * DIM + (cx - 1)];
+                let nw2_h = if cx > 1 && cy > 1 { heights[(cy - 2) * DIM + (cx - 2)] } else { 0 };
+                if nw_h > self_h || (nw2_h >= 4 && self_h == 0) {
+                    rgb[0] *= 0.62;
+                    rgb[1] *= 0.62;
+                    rgb[2] *= 0.64;
+                }
+            }
+
             let idx = (row_off + px) * 4;
-            data[idx] = rgb[0];
-            data[idx + 1] = rgb[1];
-            data[idx + 2] = rgb[2];
+            data[idx] = rgb[0].clamp(0.0, 255.0) as u8;
+            data[idx + 1] = rgb[1].clamp(0.0, 255.0) as u8;
+            data[idx + 2] = rgb[2].clamp(0.0, 255.0) as u8;
             data[idx + 3] = 255;
         }
     }

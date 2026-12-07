@@ -5,6 +5,7 @@ pub(crate) mod art_pack;
 pub(crate) mod ui_chrome;
 mod castle_blueprints;
 mod data_sheets;
+mod field_blueprints;
 mod field_detail;
 mod figures_detail;
 mod gateway_detail;
