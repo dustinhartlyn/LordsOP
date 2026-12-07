@@ -1,14 +1,16 @@
 //! High-resolution 3x top-down orthographic Siege Castle renderer.
 //!
-//! Styled after the classic top-down architectural language of Lords of the Realm II:
+//! Styled directly after the classic top-down NW->SE lit architecture of Lords of the Realm II:
 //! - Established sunlit painterly meadow grass outside the fortress (`art_pack::grass` + `wheat`)
-//! - Organic curved water moats with muddy earth banks and progressive shoveled causeways
-//! - Seamless 3x ashlar granite flagstones on 2-tile ramparts and elevated Keep / round bastions
-//! - Directional NW-to-SE beveled crenellated battlements, corner merlons, and long SE cast shadows
-//! - Conical radial-rafter tower roofs centered inside round corner bastions & barbican towers
-//! - Auto-oriented stone staircases, vaulted barbican archways, iron-strapped gates & oak drawbridges
-//! - Sharpened top-down palisade log rings, timber plank walkways, earthen embankments,
-//!   honey-oak wooden watchtowers, and cohesive round/pitched golden thatched courtyard cottages
+//! - Silky-smooth domain-warped organic water moats with muddy earth shorelines (zero tile clipping
+//!   or stray isolated moat artifacts) and progressive shoveled earthen causeways
+//! - Heavy 3D beveled stone outer crenellated rampart walls (`W` / `R`) with bold corner capstones,
+//!   pyramidal stair piers, and inner parapet drop faces clearly framing the 2-tile-deep ashlar
+//!   walkable ramparts (`w`) and elevated Keep / filled round bastion decks (`H`)
+//! - Uniform 360-degree 12-rafter conical tower dome roofs centered inside round corner & barbican bastions
+//! - Passable-gradient auto-oriented bright stone staircases & wooden tower step-ladders
+//! - Axe-hewn 6-facet pointed palisade log ends with rough bark collars, dark timber plank walkways,
+//!   feathered earthen embankments, honey-oak watchtowers, and cohesive round/pitched thatched cottages
 //! - Shift-panning `Pixmap` cache so stationary battle frames blit in < 0.5 ms.
 
 use std::cell::RefCell;
@@ -45,7 +47,6 @@ struct CottageBlob {
 
 #[derive(Clone, Copy)]
 struct TowerDome {
-    /// Center in world cell coordinates (e.g. `x + 1.0` for a 2x2 dome).
     cx: f32,
     cy: f32,
     radius_cells: f32,
@@ -54,14 +55,17 @@ struct TowerDome {
 struct SiegeAnalysis {
     stone: bool,
     water_raw: Vec<bool>,
+    /// Two-pass smoothed organic moat mask (filtered of stray 1-tile isolated dots).
     water_smooth: Vec<f32>,
+    /// Smoothed earthen embankment field on wooden castles so dirt slopes feather into bailey grass.
+    earth_slope_smooth: Vec<f32>,
     moat_fill_frac: Vec<f32>,
     is_filled_moat: Vec<bool>,
     burning: Vec<bool>,
     dock_ramp: Vec<bool>,
     /// Visual structural height (0..=5) for crisp directional NW->SE cast shadows & bevels.
     height: Vec<u8>,
-    /// True for `e=4, impassable` tiles that belong to a conical tower dome center.
+    /// True for `e=4, impassable` tiles belonging to a 2x2 conical tower dome center.
     dome_mask: Vec<bool>,
     tower_domes: Vec<TowerDome>,
     cottages: Vec<CottageBlob>,
@@ -124,7 +128,7 @@ pub(crate) fn draw_siege_detail(
                 let dy_cells = cam.y as isize - cache.cam_y as isize;
                 let dx_px = dx_cells * CELL_PX as isize;
                 let dy_px = dy_cells * CELL_PX as isize;
-                let margin = (CELL_PX * 2) as i32; // gutter for SE shadows, domes & cottages
+                let margin = (CELL_PX * 2) as i32;
                 let w = VIEW_PW as i32;
                 let h = VIEW_PH as i32;
 
@@ -188,6 +192,31 @@ fn fingerprint_siege(field: &Battlefield, siege: &SiegeState, stone: bool, defen
     h
 }
 
+fn blur_scalar_field(src: &[f32]) -> Vec<f32> {
+    let mut dst = vec![0.0f32; CELLS];
+    for y in 0..DIM {
+        for x in 0..DIM {
+            let mut sum = 0.0f32;
+            let mut wt = 0.0f32;
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let nx = (x as i32 + dx).clamp(0, DIM as i32 - 1) as usize;
+                    let ny = (y as i32 + dy).clamp(0, DIM as i32 - 1) as usize;
+                    let w = match (dx.abs(), dy.abs()) {
+                        (0, 0) => 4.0,
+                        (1, 0) | (0, 1) => 2.0,
+                        _ => 1.0,
+                    };
+                    sum += src[ny * DIM + nx] * w;
+                    wt += w;
+                }
+            }
+            dst[y * DIM + x] = sum / wt;
+        }
+    }
+    dst
+}
+
 fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeAnalysis {
     let level = siege.castle_level.min(4);
     let mut burning = vec![false; CELLS];
@@ -216,7 +245,12 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
             if is_fire {
                 burning[i] = true;
             }
-            if c.flags & 1 != 0 && (64..=109).contains(&c.gfx) {
+            if c.surface != siege::SURFACE_WATER
+                && c.terrain != id::WATER
+                && c.elevation >= 1
+                && c.flags & 1 != 0
+                && (64..=109).contains(&c.gfx)
+            {
                 dock_ramp[i] = true;
             }
             if c.flags & siege::FLAG_DRAWBRIDGE != 0 || c.surface == siege::SURFACE_DRAWBRIDGE {
@@ -246,7 +280,6 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
                 }
             }
 
-            // Structural height for directional shadows & elevation bevels
             height[i] = if c.surface == siege::SURFACE_COLLAPSED {
                 0
             } else if c.surface == 7 {
@@ -269,67 +302,88 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
         }
     }
 
-    // Smooth water field for organic muddy moat banks
-    let mut water_smooth = vec![0.0f32; CELLS];
+    // Filter stray isolated 1-tile moat noise (from original Stnfield edge scatter) so the visual
+    // moat forms clean, unbroken curved waterways with zero disconnected glitch tiles.
+    let mut water_vis = vec![0.0f32; CELLS];
     for y in 0..DIM {
         for x in 0..DIM {
-            let mut sum = 0.0f32;
-            let mut wt = 0.0f32;
-            for dy in -1i32..=1 {
-                for dx in -1i32..=1 {
-                    let nx = (x as i32 + dx).clamp(0, DIM as i32 - 1) as usize;
-                    let ny = (y as i32 + dy).clamp(0, DIM as i32 - 1) as usize;
-                    let w = match (dx.abs(), dy.abs()) {
-                        (0, 0) => 4.0,
-                        (1, 0) | (0, 1) => 2.0,
-                        _ => 1.0,
-                    };
-                    if water_raw[ny * DIM + nx] {
-                        sum += w;
-                    }
-                    wt += w;
-                }
+            let i = y * DIM + x;
+            if !water_raw[i] {
+                continue;
             }
-            water_smooth[y * DIM + x] = sum / wt;
+            let mut card = 0u8;
+            if x > 0 && water_raw[i - 1] { card += 1; }
+            if x + 1 < DIM && water_raw[i + 1] { card += 1; }
+            if y > 0 && water_raw[i - DIM] { card += 1; }
+            if y + 1 < DIM && water_raw[i + DIM] { card += 1; }
+            if card >= 1 {
+                water_vis[i] = 1.0;
+            }
         }
     }
+    // Two-pass smooth blur blended with raw core for silky-smooth organic moat shorelines!
+    let pass1 = blur_scalar_field(&water_vis);
+    let pass2 = blur_scalar_field(&pass1);
+    let mut water_smooth = vec![0.0f32; CELLS];
+    for i in 0..CELLS {
+        water_smooth[i] = (water_vis[i] * 0.56 + pass1[i] * 0.28 + pass2[i] * 0.16).clamp(0.0, 1.0);
+    }
+
+    // Smooth earthen embankment mask on wooden castles so dirt slopes blend smoothly into bailey grass
+    let mut earth_raw = vec![0.0f32; CELLS];
+    if !stone {
+        for y in 0..DIM {
+            for x in 0..DIM {
+                let i = y * DIM + x;
+                let c = field.cells[i];
+                if c.elevation == 1 && !is_wood_tower_stair(field, x, y) {
+                    earth_raw[i] = 1.0;
+                }
+            }
+        }
+    }
+    let earth_slope_smooth = blur_scalar_field(&earth_raw);
 
     let wall_bbox = (wx0 <= wx1 && wy0 <= wy1).then_some((wx0, wy0, wx1, wy1));
 
-    // Detect filled moat causeway cells (`SURFACE_FILLED`) adjacent to water
-    if let Some((bx0, by0, bx1, by1)) = wall_bbox {
-        let mx0 = bx0.saturating_sub(10);
-        let my0 = by0.saturating_sub(10);
-        let mx1 = (bx1 + 10).min(DIM - 1);
-        let my1 = (by1 + 10).min(DIM - 1);
-        for y in my0..=my1 {
-            for x in mx0..=mx1 {
-                let i = y * DIM + x;
-                let c = field.cells[i];
-                if c.surface == siege::SURFACE_FILLED
-                    && c.terrain == id::OPEN
-                    && !water_raw[i]
-                    && !structure_cell[i]
-                {
-                    let mut water_adj = 0u8;
-                    if x > 0 && water_raw[i - 1] { water_adj += 1; }
-                    if x + 1 < DIM && water_raw[i + 1] { water_adj += 1; }
-                    if y > 0 && water_raw[i - DIM] { water_adj += 1; }
-                    if y + 1 < DIM && water_raw[i + DIM] { water_adj += 1; }
-                    let adj_struct = (x > 0 && structure_cell[i - 1])
-                        || (x + 1 < DIM && structure_cell[i + 1])
-                        || (y > 0 && structure_cell[i - DIM])
-                        || (y + 1 < DIM && structure_cell[i + DIM]);
-                    if (water_adj >= 1 && adj_struct) || water_adj >= 2 {
-                        is_filled_moat[i] = true;
-                        moat_fill_frac[i] = 1.0;
+    // Detect filled moat causeway cells (`SURFACE_FILLED`) ONLY once troops have actually shoveled
+    // earth into the moat (`siege.moat_filled > 0`); otherwise concave grass coves along curved
+    // moats (`SURFACE_FIELD == SURFACE_FILLED == 1`) would falsely appear as square dirt blocks!
+    if siege.moat_filled > 0 {
+        if let Some((bx0, by0, bx1, by1)) = wall_bbox {
+            let mx0 = bx0.saturating_sub(10);
+            let my0 = by0.saturating_sub(10);
+            let mx1 = (bx1 + 10).min(DIM - 1);
+            let my1 = (by1 + 10).min(DIM - 1);
+            for y in my0..=my1 {
+                for x in mx0..=mx1 {
+                    let i = y * DIM + x;
+                    let c = field.cells[i];
+                    if c.surface == siege::SURFACE_FILLED
+                        && c.terrain == id::OPEN
+                        && !water_raw[i]
+                        && !structure_cell[i]
+                    {
+                        let mut water_adj = 0u8;
+                        if x > 0 && water_raw[i - 1] { water_adj += 1; }
+                        if x + 1 < DIM && water_raw[i + 1] { water_adj += 1; }
+                        if y > 0 && water_raw[i - DIM] { water_adj += 1; }
+                        if y + 1 < DIM && water_raw[i + DIM] { water_adj += 1; }
+                        let adj_struct = (x > 0 && structure_cell[i - 1])
+                            || (x + 1 < DIM && structure_cell[i + 1])
+                            || (y > 0 && structure_cell[i - DIM])
+                            || (y + 1 < DIM && structure_cell[i + DIM]);
+                        if (water_adj >= 1 && adj_struct) || water_adj >= 3 {
+                            is_filled_moat[i] = true;
+                            moat_fill_frac[i] = 1.0;
+                        }
                     }
                 }
             }
         }
     }
 
-    // Detect interior 2x2 conical tower roofs (`e=4, impassable` completely enclosed by `e=4, passable` bastion deck)
+    // Detect interior 2x2 conical tower roofs (`e=4, impassable` enclosed by `e=4, passable` bastion deck)
     let mut dome_mask = vec![false; CELLS];
     let mut tower_domes = Vec::new();
     if stone {
@@ -347,7 +401,6 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
                     continue;
                 }
                 if is_r(x, y) && is_r(x + 1, y) && is_r(x, y + 1) && is_r(x + 1, y + 1) {
-                    // Check ring around the 2x2 block: almost all neighbors are high bastion deck (`H`)
                     let mut ring_h = 0usize;
                     let mut ring_tot = 0usize;
                     for ry in y - 1..=y + 2 {
@@ -370,7 +423,7 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
                         tower_domes.push(TowerDome {
                             cx: x as f32 + 1.0,
                             cy: y as f32 + 1.0,
-                            radius_cells: 1.28,
+                            radius_cells: 1.24,
                         });
                     }
                 }
@@ -440,6 +493,7 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
         stone,
         water_raw,
         water_smooth,
+        earth_slope_smooth,
         moat_fill_frac,
         is_filled_moat,
         burning,
@@ -451,6 +505,84 @@ fn analyze_siege(field: &Battlefield, siege: &SiegeState, stone: bool) -> SiegeA
         gate_rect,
         gate_state,
     }
+}
+
+/// True when an `e=1` cell on a wooden castle is a real wooden stair (flanked by tower/pier walls
+/// like `RsR`, `WsW`, or entering a Keep/tower) rather than the continuous inner earthen berm.
+fn is_wood_tower_stair(field: &Battlefield, cx: usize, cy: usize) -> bool {
+    let at = |dx: i32, dy: i32| {
+        let nx = cx as i32 + dx;
+        let ny = cy as i32 + dy;
+        if (0..DIM as i32).contains(&nx) && (0..DIM as i32).contains(&ny) {
+            Some(field.cells[ny as usize * DIM + nx as usize])
+        } else {
+            None
+        }
+    };
+    let is_imp_wall = |dx: i32, dy: i32| {
+        at(dx, dy).is_some_and(|c| c.elevation >= 2 && c.flags & flag::IMPASSABLE != 0)
+    };
+    let is_tower_or_keep = |dx: i32, dy: i32| {
+        at(dx, dy).is_some_and(|c| c.elevation >= 3 || c.flags & siege::FLAG_KEEP != 0)
+    };
+    // Flanked on both opposite sides by impassable timber piers (`RsR` or `WsW`), or directly abutting a tower/keep!
+    (is_imp_wall(-1, 0) && is_imp_wall(1, 0))
+        || (is_imp_wall(0, -1) && is_imp_wall(0, 1))
+        || is_tower_or_keep(0, -1)
+        || is_tower_or_keep(0, 1)
+        || is_tower_or_keep(-1, 0)
+        || is_tower_or_keep(1, 0)
+}
+
+/// Determine whether a staircase at `(cx, cy)` climbs East-West (`true` = vertical step lines)
+/// or North-South (`false` = horizontal step lines) strictly by checking **passable** neighbors,
+/// so flanking impassable stone piers (`WsW`) or tower walls (`RsR`) never flip stair direction!
+fn stair_climbs_ew(field: &Battlefield, cx: usize, cy: usize) -> bool {
+    let self_e = field.cells[cy * DIM + cx].elevation as i32;
+    let pass_e = |dx: i32, dy: i32| -> Option<i32> {
+        let nx = cx as i32 + dx;
+        let ny = cy as i32 + dy;
+        if !(0..DIM as i32).contains(&nx) || !(0..DIM as i32).contains(&ny) {
+            return None;
+        }
+        let nc = field.cells[ny as usize * DIM + nx as usize];
+        // Ignore impassable walls/piers (`W`, `R`, `B`, cottages `surface=7`); include passable floors & gates
+        if (nc.flags & flag::IMPASSABLE != 0 && nc.flags & siege::FLAG_WALL == 0) || nc.surface == 7 {
+            return None;
+        }
+        let e = if nc.flags & siege::FLAG_KEEP != 0 {
+            self_e + 1
+        } else {
+            nc.elevation as i32
+        };
+        Some(e)
+    };
+
+    let n = pass_e(0, -1);
+    let s = pass_e(0, 1);
+    let w = pass_e(-1, 0);
+    let e = pass_e(1, 0);
+
+    let grad_ns = match (n, s) {
+        (Some(a), Some(b)) => (a - b).abs() * 2 + i32::from(a != self_e || b != self_e),
+        (Some(a), None) => (a - self_e).abs(),
+        (None, Some(b)) => (b - self_e).abs(),
+        (None, None) => 0,
+    };
+    let grad_ew = match (w, e) {
+        (Some(a), Some(b)) => (a - b).abs() * 2 + i32::from(a != self_e || b != self_e),
+        (Some(a), None) => (a - self_e).abs(),
+        (None, Some(b)) => (b - self_e).abs(),
+        (None, None) => 0,
+    };
+
+    if grad_ew != grad_ns {
+        return grad_ew > grad_ns;
+    }
+    // Tie-breaker: if flanked N & S by impassable piers, climb E-W; if flanked E & W, climb N-S.
+    let imp_ew = w.is_none() && e.is_none();
+    let imp_ns = n.is_none() && s.is_none();
+    imp_ns && !imp_ew
 }
 
 fn team_rgb(team: Colour) -> [u8; 3] {
@@ -565,7 +697,6 @@ fn sample_field_grass_f32(wx: f32, wy: f32, tx: i32, ty: i32, bailey: bool) -> [
     let mut b = f32::from(g0[2]) * 0.78 + f32::from(g_macro[2]) * 0.22;
 
     if bailey {
-        // Trimmed inner bailey courtyard lawn: slightly deeper, lush courtyard green
         let undul = 0.88 + 0.08 * n_macro + 0.03 * (n_med - 0.5);
         r *= undul * 0.90;
         g *= undul * 0.95;
@@ -602,7 +733,6 @@ fn sample_ashlar_stone(tx: i32, ty: i32, bright_keep: bool) -> [f32; 3] {
     let rk = rock.sample_u8(tx, ty);
     let rk2 = rock.sample_u8((tx >> 1) + 41, (ty >> 1) + 89);
 
-    // Running-bond stone courses: 16px tall x 32px wide blocks at 3x scale
     let course_h = 16i32;
     let block_w = 32i32;
     let row = ty.div_euclid(course_h);
@@ -612,14 +742,12 @@ fn sample_ashlar_stone(tx: i32, ty: i32, bright_keep: bool) -> [f32; 3] {
     let ly = ty.rem_euclid(course_h);
 
     let block_var = 0.88 + 0.24 * hash_f32(bx, row, 409);
-    // Crisp dark mortar line on bottom/right + subtle sunlit stone edge on top/left
     let mortar = lx <= 1 || ly <= 1;
     let bevel_hi = !mortar && (lx == 2 || ly == 2);
     let bevel_lo = !mortar && (lx == block_w - 1 || ly == course_h - 1);
 
-    // Neutral-cool granite base modulated by real painted rock grain
     let grain = (f32::from(rk[0]) * 0.65 + f32::from(rk2[0]) * 0.35) / 145.0;
-    let base_l = if bright_keep { 156.0 } else { 132.0 };
+    let base_l = if bright_keep { 142.0 } else { 116.0 };
     let mut l = base_l * block_var * (0.72 + 0.28 * grain);
     if mortar {
         l *= 0.44;
@@ -634,6 +762,16 @@ fn sample_ashlar_stone(tx: i32, ty: i32, bright_keep: bool) -> [f32; 3] {
     } else {
         [l * 1.00, l * 0.99, l * 0.96]
     }
+}
+
+/// Dressed lighter stone slab for raised battlement parapets, merlons & corner capstones.
+#[inline]
+fn sample_dressed_parapet_stone(tx: i32, ty: i32) -> [f32; 3] {
+    let rock = art_pack::rock();
+    let rk = rock.sample_u8(tx, ty);
+    let grain = (f32::from(rk[0]) * 0.7 + 44.0) / 150.0;
+    let l = 178.0 * (0.80 + 0.24 * grain);
+    [l * 0.99, l * 1.00, l * 1.02]
 }
 
 /// Seamless top-down dark stained timber planks (`horizontal` = planks run E-W, else N-S).
@@ -653,22 +791,21 @@ fn sample_wood_planks(tx: i32, ty: i32, horizontal: bool, pale_tower: bool) -> [
     let hi = pv == 1;
 
     let mut rgb = if pale_tower {
-        [192.0, 154.0, 96.0]
+        [194.0, 158.0, 102.0]
     } else {
-        [108.0, 62.0, 32.0]
+        [98.0, 56.0, 28.0]
     };
-    let k = var * (0.72 + 0.30 * g_lum) * if seam { 0.42 } else if hi { 1.12 } else { 1.0 };
+    let k = var * (0.72 + 0.30 * g_lum) * if seam { 0.40 } else if hi { 1.12 } else { 1.0 };
     rgb[0] *= k;
     rgb[1] *= k;
     rgb[2] *= k;
     rgb
 }
 
-/// Directional NW->SE cast shadow factor (`0.0` = full sun, up to `0.52` = deep cast shadow).
+/// Directional NW->SE cast shadow factor (`0.0` = full sun, up to `0.50` = deep cast shadow).
 #[inline]
 fn cast_shadow_at(a: &SiegeAnalysis, wx: f32, wy: f32, self_h: u8) -> f32 {
     let mut best = 0.0f32;
-    // March NW along sun ray (-dx, -dy) up to 1.25 cells
     for step in 1..=5 {
         let d = step as f32 * 0.24;
         let sx = (wx - d).floor() as i32;
@@ -682,7 +819,7 @@ fn cast_shadow_at(a: &SiegeAnalysis, wx: f32, wy: f32, self_h: u8) -> f32 {
             let reach = (0.34 + dh * 0.22).min(1.22);
             if d <= reach {
                 let fade = 1.0 - (d / reach) * 0.25;
-                let s = (0.36 + dh * 0.05).min(0.50) * fade;
+                let s = (0.36 + dh * 0.05).min(0.48) * fade;
                 if s > best {
                     best = s;
                 }
@@ -711,7 +848,6 @@ fn sample_siege_pixel(
     let impassable = c.flags & flag::IMPASSABLE != 0;
     let h_self = a.height[i];
 
-    // Helper: check neighbor structural height safely
     let nh = |dx: i32, dy: i32| -> u8 {
         let nx = cx as i32 + dx;
         let ny = cy as i32 + dy;
@@ -722,7 +858,7 @@ fn sample_siege_pixel(
         }
     };
 
-    // 1. Burning cell (roaring orange-gold embers & flame core over charred stone/wood)
+    // 1. Burning cell
     if a.burning[i] {
         let n = fbm2(wx * 4.5, wy * 4.5, 991);
         let dx = (lx as f32 / CELL_PX as f32 - 0.5) * 2.0;
@@ -741,8 +877,7 @@ fn sample_siege_pixel(
     // 2. Docked siege tower assault ramp
     if a.dock_ramp[i] {
         let mut rgb = sample_wood_planks(tx, ty, true, true);
-        let iron = lx < 8 || lx >= CELL_PX - 8;
-        if iron {
+        if lx < 8 || lx >= CELL_PX - 8 {
             rgb = [72.0, 74.0, 78.0];
         }
         return rgb;
@@ -752,7 +887,6 @@ fn sample_siege_pixel(
     if let Some((gx0, gcols, gy)) = a.gate_rect {
         if cx >= gx0 && cx < gx0 + gcols && cy == gy + 1 && a.gate_state == GateState::DrawbridgeLowered {
             let mut rgb = sample_wood_planks(tx, ty, true, true);
-            // Iron side rails & chains on outer edges of the bridge span
             let on_left = cx == gx0 && lx < 12;
             let on_right = cx + 1 == gx0 + gcols && lx >= CELL_PX - 12;
             if on_left || on_right {
@@ -774,20 +908,16 @@ fn sample_siege_pixel(
         if a.gate_state == GateState::Breached {
             return sample_rubble(tx, ty, wx, wy);
         }
-        // Raised drawbridge: thick oak gate retracted upright under iron-barred stone arch + twin chains
-        let arch = ly < 22;
-        if arch {
+        if ly < 22 {
             let mut st = sample_ashlar_stone(tx, ty, false);
             let bev = if ly < 6 { 1.18 } else if ly >= 18 { 0.58 } else { 0.92 };
             st[0] *= bev; st[1] *= bev; st[2] *= bev;
             return st;
         }
         let mut wood = sample_wood_planks(tx, ty, false, true);
-        // Dark portcullis shadow strip along top + vertical iron reinforcement bars
         if ly < 32 {
             wood[0] *= 0.48; wood[1] *= 0.48; wood[2] *= 0.48;
         } else if ly >= CELL_PX - 14 {
-            // Stone sill lip at bottom edge
             let st = sample_ashlar_stone(tx, ty, false);
             return [st[0] * 0.86, st[1] * 0.86, st[2] * 0.86];
         }
@@ -804,7 +934,6 @@ fn sample_siege_pixel(
 
     // 6. Breakable Doors & Gates (`FLAG_WALL` / `SURFACE_WALL`)
     if c.flags & siege::FLAG_WALL != 0 || c.surface == siege::SURFACE_WALL {
-        // Worn earth threshold at bottom edge + heavy recessed iron-banded timber gate
         if ly >= CELL_PX - 16 {
             let ea = art_pack::earth().sample_u8(tx, ty);
             let g = sample_field_grass_f32(wx, wy, tx, ty, false);
@@ -813,14 +942,12 @@ fn sample_siege_pixel(
             return lerp_rgb(earth_rgb, g, t * 0.55);
         }
         if a.stone && ly < 18 {
-            // Stone gate lintel arch above the recessed door
             let mut st = sample_ashlar_stone(tx, ty, false);
             let k = if ly < 5 { 1.18 } else if ly >= 14 { 0.55 } else { 0.94 };
             st[0] *= k; st[1] *= k; st[2] *= k;
             return apply_damage(st, c.terrain, tx, ty);
         }
         let mut gate = sample_wood_planks(tx, ty, false, false);
-        // Dark iron cross-bands and vertical iron hinge straps
         let strap_h = (ly >= 26 && ly <= 34) || (ly >= 60 && ly <= 68);
         let stud = strap_h && (lx % 16 == 8);
         if stud {
@@ -831,17 +958,22 @@ fn sample_siege_pixel(
         return apply_damage(gate, c.terrain, tx, ty);
     }
 
-    // 7. Barbican solid masonry (`e = 11`, impassable)
-    if c.elevation == 11 {
+    // 7. Barbican solid masonry bridge / murder-hole arch span (`gfx == 220` or `e == 11`)
+    if c.elevation == 11 || (a.stone && c.gfx == 220) {
         let mut st = sample_ashlar_stone(tx, ty, true);
-        // Deep crenellated machicolation slots along the center of the barbican
-        let slot = (ly >= 34 && ly <= 60) && ((lx + 12) % 32 < 14);
+        // Heavy crenellated stone bridge span with dark murder-hole slots along top/bottom parapet
+        if ly < 14 {
+            let mut cap = sample_dressed_parapet_stone(tx, ty);
+            cap[0] *= 1.12; cap[1] *= 1.12; cap[2] *= 1.12;
+            return apply_damage(cap, c.terrain, tx, ty);
+        } else if ly >= CELL_PX - 14 {
+            let mut cap = sample_dressed_parapet_stone(tx, ty);
+            cap[0] *= 0.58; cap[1] *= 0.58; cap[2] *= 0.60;
+            return apply_damage(cap, c.terrain, tx, ty);
+        }
+        let slot = (ly >= 38 && ly <= 58) && ((lx + 16) % 32 < 12);
         if slot {
-            st = [34.0, 34.0, 38.0];
-        } else if ly < 10 || lx < 8 {
-            st[0] *= 1.20; st[1] *= 1.20; st[2] *= 1.20;
-        } else if ly >= CELL_PX - 10 || lx >= CELL_PX - 8 {
-            st[0] *= 0.62; st[1] *= 0.62; st[2] *= 0.62;
+            st = [30.0, 30.0, 34.0];
         }
         return apply_damage(st, c.terrain, tx, ty);
     }
@@ -849,21 +981,18 @@ fn sample_siege_pixel(
     // 8. High elevation (`e = 4`): Stone Keep / Filled Bastions OR Wooden Watchtowers
     if c.elevation == 4 {
         if a.stone {
-            // Dome center tiles get base bastion stone here; the conical dome overlay draws over them in Pass 2!
             if impassable && !a.dome_mask[i] {
-                let rgb = sample_stone_parapet(tx, ty, lx, ly, nh, h_self, true);
+                let rgb = sample_stone_parapet(field, cx, cy, tx, ty, lx, ly, nh, h_self, true);
                 return apply_damage(rgb, c.terrain, tx, ty);
             }
             let mut rgb = sample_ashlar_stone(tx, ty, true);
-            // Subtle inner shadow cast by taller perimeter parapet (`R`, height 5) on NW side
             let sh = cast_shadow_at(a, wx, wy, h_self);
             if sh > 0.01 {
-                let k = 1.0 - sh * 0.72;
+                let k = 1.0 - sh * 0.65;
                 rgb[0] *= k; rgb[1] *= k; rgb[2] *= k;
             }
             return apply_damage(rgb, c.terrain, tx, ty);
         } else {
-            // Wooden gate towers & central wooden Keep (honey-oak deck + log rail parapet)
             if impassable {
                 return apply_damage(sample_wood_tower_rim(tx, ty, lx, ly, nh, h_self), c.terrain, tx, ty);
             }
@@ -871,46 +1000,56 @@ fn sample_siege_pixel(
         }
     }
 
-    // 9. Raised tower walk (`e = 3`, `RAISED_3`)
+    // 9. Raised tower stairs / steps (`e = 3`, `RAISED_3`)
     if c.elevation == 3 {
+        let climbs_ew = stair_climbs_ew(field, cx, cy);
         if a.stone {
-            return apply_damage(sample_stone_stairs(tx, ty, lx, ly, nh, h_self, true), c.terrain, tx, ty);
+            return apply_damage(sample_stone_stairs(tx, ty, lx, ly, climbs_ew), c.terrain, tx, ty);
         } else {
-            return apply_damage(sample_wood_stairs(tx, ty, lx, ly, nh, h_self), c.terrain, tx, ty);
+            return apply_damage(sample_wood_stairs(tx, ty, lx, ly, climbs_ew), c.terrain, tx, ty);
         }
     }
 
-    // 10. Curtain wall level (`e = 2`): outer battlement/palisade face (`impassable`) vs 2-tile rampart (`passable`)
+    // 10. Curtain wall level (`e = 2`)
     if c.elevation == 2 {
-        // Courtyard cottages (`surface == 7`) render grass underneath here; Pass 2 paints the cohesive roof + shadow!
         if c.surface == 7 {
             return sample_field_grass_f32(wx, wy, tx, ty, true);
         }
         if a.stone {
             if impassable {
-                let rgb = sample_stone_parapet(tx, ty, lx, ly, nh, h_self, false);
+                let rgb = sample_stone_parapet(field, cx, cy, tx, ty, lx, ly, nh, h_self, false);
                 return apply_damage(rgb, c.terrain, tx, ty);
             }
             if c.gfx == 224 {
-                return apply_damage(sample_stone_stairs(tx, ty, lx, ly, nh, h_self, true), c.terrain, tx, ty);
+                let climbs_ew = stair_climbs_ew(field, cx, cy);
+                return apply_damage(sample_stone_stairs(tx, ty, lx, ly, climbs_ew), c.terrain, tx, ty);
             }
             let mut rgb = sample_ashlar_stone(tx, ty, false);
+            // Crisp drop-off curb along inner bailey courtyard edge so the 2-tile rampart stands out cleanly!
+            let drop_n = nh(0, -1) == 0 && ly < 8;
+            let drop_s = nh(0, 1) == 0 && ly >= CELL_PX - 10;
+            let drop_w = nh(-1, 0) == 0 && lx < 8;
+            let drop_e = nh(1, 0) == 0 && lx >= CELL_PX - 10;
+            if drop_s || drop_e {
+                rgb[0] *= 0.60; rgb[1] *= 0.60; rgb[2] *= 0.62;
+            } else if drop_n || drop_w {
+                rgb[0] *= 1.14; rgb[1] *= 1.14; rgb[2] *= 1.14;
+            }
             let sh = cast_shadow_at(a, wx, wy, h_self);
             if sh > 0.01 {
-                let k = 1.0 - sh * 0.80;
+                let k = 1.0 - sh * 0.72;
                 rgb[0] *= k; rgb[1] *= k; rgb[2] *= k;
             }
             return apply_damage(rgb, c.terrain, tx, ty);
         } else {
             if impassable {
-                return apply_damage(sample_palisade_logs(tx, ty, lx, ly, wx, wy, nh), c.terrain, tx, ty);
+                return apply_damage(sample_palisade_logs(cx, cy, tx, ty, lx, ly, wx, wy, nh), c.terrain, tx, ty);
             }
-            // Walkable dark timber rampart catwalk oriented along the wall run
             let horiz = nh(0, -1) >= 3 || nh(0, 1) >= 3;
             let mut rgb = sample_wood_planks(tx, ty, horiz, false);
             let sh = cast_shadow_at(a, wx, wy, h_self);
             if sh > 0.01 {
-                let k = 1.0 - sh * 0.72;
+                let k = 1.0 - sh * 0.68;
                 rgb[0] *= k; rgb[1] *= k; rgb[2] *= k;
             }
             return apply_damage(rgb, c.terrain, tx, ty);
@@ -920,28 +1059,23 @@ fn sample_siege_pixel(
     // 11. Stairs / sloped earthen embankments (`e = 1`)
     if c.elevation == 1 {
         if a.stone {
-            let mut rgb = sample_stone_stairs(tx, ty, lx, ly, nh, h_self, false);
-            let sh = cast_shadow_at(a, wx, wy, h_self);
-            if sh > 0.01 {
-                let k = 1.0 - sh * 0.85;
-                rgb[0] *= k; rgb[1] *= k; rgb[2] *= k;
-            }
-            return rgb;
+            let climbs_ew = stair_climbs_ew(field, cx, cy);
+            return sample_stone_stairs(tx, ty, lx, ly, climbs_ew);
+        } else if is_wood_tower_stair(field, cx, cy) {
+            let climbs_ew = stair_climbs_ew(field, cx, cy);
+            return sample_wood_stairs(tx, ty, lx, ly, climbs_ew);
         } else {
-            // Check if adjacent to a wooden tower/keep (`h >= 4`): render wooden step-ladder!
-            let adj_tower = nh(0, -1) >= 4 || nh(0, 1) >= 4 || nh(-1, 0) >= 4 || nh(1, 0) >= 4;
-            if adj_tower {
-                return sample_wood_stairs(tx, ty, lx, ly, nh, h_self);
-            }
-            // Otherwise: packed dirt earthen embankment sloping from timber rampart into bailey grass
+            // Smooth feathered earthen embankment sloping down from wooden rampart into bailey grass
             let ea = art_pack::earth().sample_u8(tx, ty);
             let gr = sample_field_grass_f32(wx, wy, tx, ty, true);
-            let earth_rgb = [f32::from(ea[0]) * 1.08, f32::from(ea[1]) * 0.96, f32::from(ea[2]) * 0.78];
-            let n = fbm2(wx * 2.4, wy * 2.4, 313);
-            let mut rgb = lerp_rgb(earth_rgb, gr, (0.22 + (n - 0.5) * 0.30).clamp(0.0, 0.55));
+            let earth_rgb = [f32::from(ea[0]) * 1.04, f32::from(ea[1]) * 0.92, f32::from(ea[2]) * 0.72];
+            let es = sample_grid_f32(&a.earth_slope_smooth, wx, wy);
+            let n = (fbm2(wx * 2.2, wy * 2.2, 313) - 0.5) * 0.22;
+            let t = smoothstep(0.18, 0.72, es + n);
+            let mut rgb = lerp_rgb(gr, earth_rgb, t * 0.82);
             let sh = cast_shadow_at(a, wx, wy, h_self);
             if sh > 0.01 {
-                let k = 1.0 - sh * 0.88;
+                let k = 1.0 - sh * 0.78;
                 rgb[0] *= k; rgb[1] *= k; rgb[2] *= k;
             }
             return rgb;
@@ -951,13 +1085,12 @@ fn sample_siege_pixel(
     // 12. Gatehouse / Keep Archway passage (`gfx == 226`)
     if c.gfx == 226 {
         let mut st = sample_ashlar_stone(tx, ty, false);
-        // Dark vaulted archway floor with darker tunnel mouth shading
         let k = if ly < 16 || ly >= CELL_PX - 16 { 0.42 } else { 0.62 };
         st[0] *= k; st[1] *= k; st[2] *= k;
         return st;
     }
 
-    // 13. Filled Moat Causeway (packed earthen embankment with fascine timber logs)
+    // 13. Filled Moat Causeway
     if a.is_filled_moat[i] {
         let ea = art_pack::earth().sample_u8(tx, ty);
         let mut rgb = [f32::from(ea[0]) * 1.12, f32::from(ea[1]) * 1.00, f32::from(ea[2]) * 0.80];
@@ -967,59 +1100,63 @@ fn sample_siege_pixel(
         return rgb;
     }
 
-    // 14. Organic Water Moat (with muddy shoreline banks & progressive shovel fill bar!)
-    let w_val = sample_grid_f32(&a.water_smooth, wx, wy);
-    if a.water_raw[i] || w_val > 0.24 {
-        let frac = a.moat_fill_frac[i];
-        if a.water_raw[i] && frac > 0.01 {
-            let fill_h = (frac * CELL_PX as f32) as usize;
-            if ly >= CELL_PX.saturating_sub(fill_h) {
-                let ea = art_pack::earth().sample_u8(tx, ty);
-                return [f32::from(ea[0]) * 1.12, f32::from(ea[1]) * 1.00, f32::from(ea[2]) * 0.80];
-            }
+    // 14. Progressive shovel fill bar on partially filled water cells
+    if a.water_raw[i] && a.moat_fill_frac[i] > 0.01 {
+        let fill_h = (a.moat_fill_frac[i] * CELL_PX as f32) as usize;
+        if ly >= CELL_PX.saturating_sub(fill_h) {
+            let ea = art_pack::earth().sample_u8(tx, ty);
+            return [f32::from(ea[0]) * 1.12, f32::from(ea[1]) * 1.00, f32::from(ea[2]) * 0.80];
         }
-        let warp = (fbm2(wx * 1.6, wy * 1.6, 541) - 0.5) * 0.22;
-        let wf = (w_val + warp).clamp(0.0, 1.0);
-        let grass_rgb = sample_field_grass_f32(wx, wy, tx, ty, c.surface == siege::SURFACE_BAILEY);
+    }
+
+    // 15. Continuous Domain-Warped Organic Water Moat (ZERO cell-boundary square glitches!)
+    let warp_x = (fbm2(wx * 0.95 + 13.7, wy * 0.95 - 9.2, 541) - 0.5) * 0.36;
+    let warp_y = (fbm2(wx * 0.95 - 5.4, wy * 0.95 + 11.3, 577) - 0.5) * 0.36;
+    let wf = sample_grid_f32(&a.water_smooth, wx + warp_x, wy + warp_y);
+
+    let mut rgb = sample_field_grass_f32(wx, wy, tx, ty, c.surface == siege::SURFACE_BAILEY);
+    // Feathered earthen embankment apron spilling gently into adjacent bailey grass on wooden castles
+    if !a.stone && c.surface == siege::SURFACE_BAILEY {
+        let es = sample_grid_f32(&a.earth_slope_smooth, wx + warp_x * 0.4, wy + warp_y * 0.4);
+        if es > 0.16 {
+            let ea = art_pack::earth().sample_u8(tx, ty);
+            let earth_rgb = [f32::from(ea[0]) * 1.02, f32::from(ea[1]) * 0.90, f32::from(ea[2]) * 0.70];
+            rgb = lerp_rgb(rgb, earth_rgb, smoothstep(0.16, 0.58, es) * 0.65);
+        }
+    }
+
+    if wf > 0.20 {
         let ea = art_pack::earth().sample_u8(tx, ty);
         let bank_rgb = [f32::from(ea[0]) * 0.82, f32::from(ea[1]) * 0.74, f32::from(ea[2]) * 0.58];
         let wt = art_pack::water().sample_u8(tx, ty);
         let rip = (f32::from(wt[0]) - 118.0) * 0.28;
-        let shallow = [42.0 + rip, 94.0 + rip, 108.0 + rip];
-        let deep = [18.0 + rip * 0.7, 56.0 + rip * 0.7, 82.0 + rip * 0.7];
+        let shallow = [40.0 + rip, 94.0 + rip, 108.0 + rip];
+        let deep = [18.0 + rip * 0.7, 56.0 + rip * 0.7, 84.0 + rip * 0.7];
 
-        let mut rgb = if wf < 0.28 {
-            grass_rgb
-        } else if wf < 0.44 {
-            let t = smoothstep(0.28, 0.44, wf);
-            lerp_rgb(grass_rgb, bank_rgb, t)
-        } else if wf < 0.58 {
-            let t = smoothstep(0.44, 0.58, wf);
-            lerp_rgb(bank_rgb, shallow, t)
+        rgb = if wf < 0.38 {
+            lerp_rgb(rgb, bank_rgb, smoothstep(0.20, 0.38, wf))
+        } else if wf < 0.54 {
+            lerp_rgb(bank_rgb, shallow, smoothstep(0.38, 0.54, wf))
         } else {
-            let t = smoothstep(0.58, 0.85, wf);
-            lerp_rgb(shallow, deep, t)
+            lerp_rgb(shallow, deep, smoothstep(0.54, 0.82, wf))
         };
-        let sh = cast_shadow_at(a, wx, wy, 0);
-        if sh > 0.01 {
-            let k = 1.0 - sh * 0.70;
-            rgb[0] *= k; rgb[1] *= k; rgb[2] *= k;
-        }
-        return rgb;
     }
 
-    // 15. Bailey Courtyard or Open Meadow Field with real NW->SE cast shadows!
-    let mut rgb = sample_field_grass_f32(wx, wy, tx, ty, c.surface == siege::SURFACE_BAILEY);
     let sh = cast_shadow_at(a, wx, wy, 0);
     if sh > 0.01 {
-        let k = 1.0 - sh;
+        let k = 1.0 - sh * if wf > 0.50 { 0.65 } else { 1.0 };
         rgb[0] *= k; rgb[1] *= k; rgb[2] *= k;
     }
     rgb
 }
 
-/// Top-down beveled crenellated stone parapet/battlement matching `orig_castle_2..4.png`.
+/// Bold, heavy 3D beveled stone outer crenellated parapet wall & pyramidal stair piers
+/// matching `orig_castle_2..4.png`!
+#[allow(clippy::too_many_arguments)]
 fn sample_stone_parapet<F: Fn(i32, i32) -> u8>(
+    field: &Battlefield,
+    cx: usize,
+    cy: usize,
     tx: i32,
     ty: i32,
     lx: usize,
@@ -1028,108 +1165,164 @@ fn sample_stone_parapet<F: Fn(i32, i32) -> u8>(
     h_self: u8,
     is_keep_rim: bool,
 ) -> [f32; 3] {
-    let mut base = sample_ashlar_stone(tx, ty, is_keep_rim);
-    // Exterior drop (facing open grass, bailey, moat, or much lower wall) gets full crenellated battlements!
+    let is_imp_same = |dx: i32, dy: i32| -> bool {
+        let nx = cx as i32 + dx;
+        let ny = cy as i32 + dy;
+        if !(0..DIM as i32).contains(&nx) || !(0..DIM as i32).contains(&ny) {
+            return false;
+        }
+        let nc = field.cells[ny as usize * DIM + nx as usize];
+        nc.elevation == field.cells[cy * DIM + cx].elevation && nc.flags & flag::IMPASSABLE != 0
+    };
+
+    // 1) Isolated inner stair pier (`W` flanked by stairs/bailey, zero cardinal `W` neighbors):
+    //    render as a crisp 3D pyramidal chamfered stone turret cap (just like orig_castle_3.png)!
+    let same_n = is_imp_same(0, -1);
+    let same_s = is_imp_same(0, 1);
+    let same_w = is_imp_same(-1, 0);
+    let same_e = is_imp_same(1, 0);
+    if !same_n && !same_s && !same_w && !same_e {
+        return sample_pyramidal_stone_pier(tx, ty, lx, ly);
+    }
+
+    // 2) Continuous outer stone battlement rampart wall!
     let ext_thresh = h_self.saturating_sub(1);
     let drop_n = nh(0, -1) < ext_thresh;
     let drop_s = nh(0, 1) < ext_thresh;
     let drop_w = nh(-1, 0) < ext_thresh;
     let drop_e = nh(1, 0) < ext_thresh;
 
-    // Inner curb facing the walkable rampart/keep deck (`nh == h_self - 1`) gets a clean solid stone curb edge
+    // Inner step down onto walkable rampart/keep deck (`nh == h_self - 1`)
     let inner_n = !drop_n && nh(0, -1) < h_self;
     let inner_s = !drop_s && nh(0, 1) < h_self;
     let inner_w = !drop_w && nh(-1, 0) < h_self;
     let inner_e = !drop_e && nh(1, 0) < h_self;
 
-    // Raised stone battlement coping & merlons along exterior faces ONLY
-    let bw = 24usize;
-    let in_n = drop_n && ly < bw;
-    let in_s = drop_s && ly >= CELL_PX - bw;
-    let in_w = drop_w && lx < bw;
-    let in_e = drop_e && lx >= CELL_PX - bw;
+    // Thick, substantial raised stone parapet band (`56px` deep out of 96px!) with crisp inner drop face
+    let band = 56usize;
+    let in_n = drop_n && ly < band;
+    let in_s = drop_s && ly >= CELL_PX - band;
+    let in_w = drop_w && lx < band;
+    let in_e = drop_e && lx >= CELL_PX - band;
 
-    let merlon_x = (lx % 48) < 30;
-    let merlon_y = (ly % 48) < 30;
+    // Wide solid stone merlons (34px) separated by crisp dark recessed embrasure notches (14px)
+    let merlon_x = (lx % 48) < 34;
+    let merlon_y = (ly % 48) < 34;
     let corner_cap = (in_n || in_s) && (in_w || in_e);
-    let raised_coping = corner_cap
-        || (in_n && merlon_x)
-        || (in_s && merlon_x)
-        || (in_w && merlon_y)
-        || (in_e && merlon_y);
+    let in_merlon = corner_cap
+        || (in_n && (merlon_x || ly >= 26))
+        || (in_s && (merlon_x || ly < CELL_PX - 26))
+        || (in_w && (merlon_y || lx >= 26))
+        || (in_e && (merlon_y || lx < CELL_PX - 26));
 
-    if raised_coping {
-        let mut cap = [base[0] * 1.24 + 14.0, base[1] * 1.24 + 14.0, base[2] * 1.24 + 16.0];
-        let edge_nw = (in_n && ly < 6) || (in_w && lx < 6) || (in_s && ly == CELL_PX - bw) || (in_e && lx == CELL_PX - bw);
-        let edge_se = (in_s && ly >= CELL_PX - 7) || (in_e && lx >= CELL_PX - 7) || (in_n && ly >= bw - 6) || (in_w && lx >= bw - 6);
-        if edge_nw {
+    // Embrasure notch along very outer 26px of straight battlement wall
+    let in_embrasure = (in_n && !merlon_x && ly < 26 && !corner_cap)
+        || (in_s && !merlon_x && ly >= CELL_PX - 26 && !corner_cap)
+        || (in_w && !merlon_y && lx < 26 && !corner_cap)
+        || (in_e && !merlon_y && lx >= CELL_PX - 26 && !corner_cap);
+
+    if in_embrasure {
+        let mut emb = sample_ashlar_stone(tx, ty, false);
+        emb[0] *= 0.56; emb[1] *= 0.56; emb[2] *= 0.58;
+        return emb;
+    }
+
+    if in_merlon {
+        let mut cap = sample_dressed_parapet_stone(tx, ty);
+        // Crisp 3D chamfered bevel edges on the outer parapet wall!
+        let outer_hi = (drop_n && ly < 10) || (drop_w && lx < 10);
+        let outer_lo = (drop_s && ly >= CELL_PX - 11) || (drop_e && lx >= CELL_PX - 11);
+        let inner_drop = (in_n && ly >= band - 11)
+            || (in_w && lx >= band - 11)
+            || (in_s && ly < CELL_PX - band + 11)
+            || (in_e && lx < CELL_PX - band + 11);
+        let merlon_side_hi = ((in_n || in_s) && !corner_cap && (lx % 48) < 5)
+            || ((in_w || in_e) && !corner_cap && (ly % 48) < 5);
+        let merlon_side_lo = ((in_n || in_s) && !corner_cap && (lx % 48) >= 30 && (lx % 48) < 34)
+            || ((in_w || in_e) && !corner_cap && (ly % 48) >= 30 && (ly % 48) < 34);
+
+        if outer_hi || merlon_side_hi {
             cap[0] *= 1.18; cap[1] *= 1.18; cap[2] *= 1.18;
-        } else if edge_se {
-            cap[0] *= 0.56; cap[1] *= 0.56; cap[2] *= 0.56;
+        } else if outer_lo || inner_drop {
+            cap[0] *= 0.52; cap[1] *= 0.52; cap[2] *= 0.54;
+        } else if merlon_side_lo {
+            cap[0] *= 0.72; cap[1] *= 0.72; cap[2] *= 0.74;
+        } else {
+            // Recessed stone joint lines along the parapet wall top
+            if (lx % 48 == 0) || (ly % 48 == 0) {
+                cap[0] *= 0.78; cap[1] *= 0.78; cap[2] *= 0.80;
+            }
         }
         return cap;
     }
 
-    // Subtle stone coping bevel along the inner parapet rim facing the walkable deck
-    if (inner_n && ly < 8) || (inner_w && lx < 8) {
-        base[0] *= 1.10; base[1] *= 1.10; base[2] *= 1.10;
-        return base;
-    }
-    if (inner_s && ly >= CELL_PX - 10) || (inner_e && lx >= CELL_PX - 10) {
-        base[0] *= 0.66; base[1] *= 0.66; base[2] *= 0.68;
-        return base;
-    }
-
-    let outer_edge = (drop_n && ly < 10) || (drop_w && lx < 10);
-    let shadow_edge = (drop_s && ly >= CELL_PX - 12) || (drop_e && lx >= CELL_PX - 12);
-    if outer_edge {
-        base[0] *= 1.12; base[1] *= 1.12; base[2] *= 1.12;
-    } else if shadow_edge {
-        base[0] *= 0.54; base[1] *= 0.54; base[2] *= 0.54;
+    // Remainder of parapet tile (between raised battlement wall and walkable rampart/keep):
+    // clean recessed stone shelf with bold shadowed curb where it steps down to `w`/`H`
+    let mut base = sample_ashlar_stone(tx, ty, is_keep_rim);
+    if (inner_s && ly >= CELL_PX - 12) || (inner_e && lx >= CELL_PX - 12) {
+        base[0] *= 0.54; base[1] *= 0.54; base[2] *= 0.56;
+    } else if (inner_n && ly < 10) || (inner_w && lx < 10) {
+        base[0] *= 1.14; base[1] *= 1.14; base[2] *= 1.14;
     } else {
-        base[0] *= 0.86; base[1] *= 0.86; base[2] *= 0.88;
+        base[0] *= 0.84; base[1] *= 0.84; base[2] *= 0.86;
     }
     base
 }
 
-/// Top-down stone staircase auto-oriented toward the higher adjacent wall/keep.
-fn sample_stone_stairs<F: Fn(i32, i32) -> u8>(
-    tx: i32,
-    ty: i32,
-    lx: usize,
-    ly: usize,
-    nh: F,
-    h_self: u8,
-    high: bool,
-) -> [f32; 3] {
-    let climb_ns = nh(0, -1) > h_self || nh(0, 1) > h_self;
-    let climb_ew = nh(-1, 0) > h_self || nh(1, 0) > h_self;
-    let vertical_steps = climb_ew && !climb_ns;
-
-    let (along, across) = if vertical_steps { (lx, ly) } else { (ly, lx) };
-    // Raised stone side stringers on edges
-    if across < 10 || across >= CELL_PX - 10 {
-        let s = sample_ashlar_stone(tx, ty, high);
-        let k = if across < 10 { 1.18 } else { 0.66 };
-        return [s[0] * k, s[1] * k, s[2] * k];
+/// 3D chamfered pyramidal stone turret pier cap (flanking stone staircases `WsW`, like `orig_castle_3.png`).
+fn sample_pyramidal_stone_pier(tx: i32, ty: i32, lx: usize, ly: usize) -> [f32; 3] {
+    let mut st = sample_dressed_parapet_stone(tx, ty);
+    let dx = lx as f32 - (CELL_PX as f32 * 0.5);
+    let dy = ly as f32 - (CELL_PX as f32 * 0.5);
+    let edge = dx.abs().max(dy.abs());
+    if edge >= 41.0 {
+        st[0] *= 0.42; st[1] *= 0.42; st[2] *= 0.44;
+        return st;
     }
-
-    // 6 crisp stone stair treads per 96px cell (16px each)
-    let step_pos = along % 16;
-    let mut s = sample_ashlar_stone(tx, ty, true);
-    let k = if step_pos < 3 {
-        0.46 // sharp riser shadow line
-    } else if step_pos < 7 {
-        1.22 // bright sunlit nosing edge
+    if edge <= 14.0 {
+        // Flat sunlit apex capstone
+        st[0] *= 1.16; st[1] *= 1.16; st[2] *= 1.16;
+        return st;
+    }
+    // 4 crisp diagonal bevel facets (N bright, W mid-bright, E shaded, S dark)
+    let k = if dy.abs() > dx.abs() {
+        if dy < 0.0 { 1.22 } else { 0.56 }
+    } else if dx < 0.0 {
+        1.06
     } else {
-        0.96 // stone tread
+        0.68
     };
-    s[0] *= k; s[1] *= k; s[2] *= k;
-    s
+    st[0] *= k; st[1] *= k; st[2] *= k;
+    st
 }
 
-/// Top-down sharpened upright wooden palisade log wall matching `orig_castle_0.png` & `orig_castle_1.png`.
+/// Crisp, bright top-down dressed limestone staircase matching `orig_castle_2..4.png`.
+fn sample_stone_stairs(tx: i32, ty: i32, lx: usize, ly: usize, vertical_steps: bool) -> [f32; 3] {
+    let (along, across) = if vertical_steps { (lx, ly) } else { (ly, lx) };
+    // Raised beveled stone side stringers
+    if across < 10 || across >= CELL_PX - 10 {
+        let st = sample_dressed_parapet_stone(tx, ty);
+        let k = if across < 10 { 1.10 } else { 0.64 };
+        return [st[0] * k, st[1] * k, st[2] * k];
+    }
+    // 6 clean pale-grey dressed limestone steps per 96px cell (16px each)
+    let step_pos = along % 16;
+    let st = sample_dressed_parapet_stone(tx, ty);
+    let k = if step_pos < 3 {
+        0.58 // crisp step riser shadow
+    } else if step_pos < 8 {
+        1.14 // bright sunlit stone tread nosing
+    } else {
+        0.92 // smooth light stone tread
+    };
+    [st[0] * k, st[1] * k, st[2] * k]
+}
+
+/// Axe-hewn 6-facet sharpened upright wooden palisade log tips seen straight from above!
+#[allow(clippy::too_many_arguments)]
 fn sample_palisade_logs<F: Fn(i32, i32) -> u8>(
+    cx: usize,
+    cy: usize,
     tx: i32,
     ty: i32,
     lx: usize,
@@ -1139,20 +1332,18 @@ fn sample_palisade_logs<F: Fn(i32, i32) -> u8>(
     nh: F,
 ) -> [f32; 3] {
     let grass_bg = sample_field_grass_f32(wx, wy, tx, ty, false);
-    // Determine whether palisade log line runs horizontally (N/S outer edge) or vertically (E/W outer edge)
     let wall_e = nh(1, 0) >= 2;
     let wall_w = nh(-1, 0) >= 2;
     let wall_n = nh(0, -1) >= 2;
     let wall_s = nh(0, 1) >= 2;
 
-    // Place 2 thick circular sharpened palisade log tips per tile along its run
-    let (centers, r_log): (&[(f32, f32)], f32) = if (wall_e || wall_w) && !(wall_n && wall_s) {
-        (&[(24.0, 48.0), (72.0, 48.0)], 25.0)
+    // 2 interlocking sturdy log stakes per straight tile, or 3 around curved corners
+    let posts: &[(f32, f32, i32)] = if (wall_e || wall_w) && !(wall_n && wall_s) {
+        &[(24.0, 48.0, 0), (72.0, 48.0, 1)]
     } else if (wall_n || wall_s) && !(wall_e && wall_w) {
-        (&[(48.0, 24.0), (48.0, 72.0)], 25.0)
+        &[(48.0, 24.0, 0), (48.0, 72.0, 1)]
     } else {
-        // Corner / diagonal palisade bend
-        (&[(30.0, 30.0), (66.0, 66.0), (30.0, 66.0)], 24.0)
+        &[(28.0, 28.0, 0), (68.0, 68.0, 1), (28.0, 68.0, 2)]
     };
 
     let fx = lx as f32;
@@ -1160,44 +1351,77 @@ fn sample_palisade_logs<F: Fn(i32, i32) -> u8>(
     let mut best_d = 999.0f32;
     let mut best_dx = 0.0f32;
     let mut best_dy = 0.0f32;
-    for &(cx, cy) in centers {
-        let dx = fx - cx;
-        let dy = fy - cy;
+    let mut best_r = 25.0f32;
+    let mut best_id = 0i32;
+
+    for &(px, py, pid) in posts {
+        let jx = (hash_f32(cx as i32 * 3 + pid, cy as i32, 211) - 0.5) * 4.5;
+        let jy = (hash_f32(cx as i32, cy as i32 * 3 + pid, 223) - 0.5) * 4.5;
+        let r_post = 24.5 + (hash_f32(cx as i32 + pid * 7, cy as i32, 229) - 0.5) * 3.0;
+        let dx = fx - (px + jx);
+        let dy = fy - (py + jy);
         let d = (dx * dx + dy * dy).sqrt();
         if d < best_d {
             best_d = d;
             best_dx = dx;
             best_dy = dy;
+            best_r = r_post;
+            best_id = pid;
         }
     }
 
-    if best_d <= r_log {
-        let nr = best_d / r_log;
-        // Directional NW->SE cone lighting on sharpened stake tip!
-        let dir = (-best_dx - best_dy) / (best_d.max(1.0) * 1.414);
-        let facet = 0.84 + 0.34 * dir;
-        if nr > 0.80 {
-            // Dark rough bark collar ring
-            let bark = [66.0 * facet, 42.0 * facet, 24.0 * facet];
-            return bark;
+    if best_d <= best_r {
+        // Slightly irregular bark circumference (hand-felled log, not a machined cylinder!)
+        let theta = best_dy.atan2(best_dx);
+        let rot = hash_f32(cx as i32 * 5 + best_id, cy as i32 * 7, 251) * std::f32::consts::TAU;
+        let wobble = 1.0 + 0.06 * ((theta * 5.0 + rot).sin());
+        let nr = best_d / (best_r * wobble);
+
+        if nr <= 1.0 {
+            let oak = art_pack::ui_oak().sample_u8(tx + best_id * 17, ty);
+            let oak_var = (f32::from(oak[0]) * 0.5 + f32::from(oak[1]) * 0.35 + f32::from(oak[2]) * 0.15) / 110.0;
+            let tone = 0.90 + 0.20 * hash_f32(cx as i32 + best_id, cy as i32, 271);
+
+            if nr > 0.78 {
+                // Thick rough dark-brown bark collar with vertical bark ridges
+                let bark_dir = (-best_dx - best_dy) / (best_d.max(1.0) * 1.414);
+                let ridge = 0.80 + 0.28 * ((theta * 14.0 + rot).sin());
+                let k = (0.76 + 0.34 * bark_dir) * ridge * (0.80 + 0.22 * oak_var);
+                return [62.0 * k, 38.0 * k, 22.0 * k];
+            }
+
+            // 6 FLAT AXE-HEWN CHISEL FACETS meeting at the sharpened wooden tip!
+            let wedge_angle = std::f32::consts::PI / 3.0; // 60 deg per axe cut
+            let shifted = (theta + rot).rem_euclid(std::f32::consts::TAU);
+            let facet_f = shifted / wedge_angle;
+            let facet_idx = facet_f.floor();
+            let facet_edge = (facet_f.fract() - 0.5).abs();
+            // Flat facet surface normal direction dotted with NW sunlight (-0.707, -0.707)
+            let mid_ang = (facet_idx + 0.5) * wedge_angle - rot;
+            let ndotl = (-mid_ang.cos() - mid_ang.sin()) * 0.7071;
+            // Hard crisp plane contrast between sunlit NW cuts and shaded SE cuts!
+            let facet_light = 0.80 + 0.46 * ndotl;
+            // Subtle radial wood-grain fibers & faint dark axe-ridge seam between adjacent planes
+            let fiber = 0.94 + 0.12 * ((nr * 14.0).sin());
+            let crease = if facet_edge > 0.44 { 0.80 } else { 1.0 };
+            let tip_peak = if nr < 0.14 { 1.14 } else { 1.0 };
+            let k = facet_light * fiber * crease * tip_peak * tone * (0.82 + 0.22 * oak_var);
+            return [
+                (176.0 * k).min(236.0),
+                (144.0 * k).min(204.0),
+                (96.0 * k).min(152.0),
+            ];
         }
-        // Pale freshly-hewed tan heartwood cone tapering to bright point at center
-        let tip = 1.0 + (1.0 - nr) * 0.28;
-        return [
-            (168.0 * facet * tip).min(238.0),
-            (142.0 * facet * tip).min(214.0),
-            (100.0 * facet * tip).min(168.0),
-        ];
     }
 
-    // Dark timber backing beam & shadow behind the palisade logs
-    if best_d <= r_log + 11.0 {
-        return [58.0, 34.0, 18.0];
+    // Dark timber tie-beam & crisp SE drop shadow tucked behind the sharpened logs
+    if best_d <= best_r + 12.0 {
+        return [54.0, 32.0, 18.0];
     }
-    [grass_bg[0] * 0.62, grass_bg[1] * 0.62, grass_bg[2] * 0.62]
+    [grass_bg[0] * 0.58, grass_bg[1] * 0.58, grass_bg[2] * 0.58]
 }
 
-/// Top-down wooden watchtower / keep perimeter rail & corner posts (`R` on wooden castles).
+/// Top-down wooden watchtower / keep perimeter log rail & corner posts (`R` on wooden castles).
 fn sample_wood_tower_rim<F: Fn(i32, i32) -> u8>(
     tx: i32,
     ty: i32,
@@ -1212,6 +1436,30 @@ fn sample_wood_tower_rim<F: Fn(i32, i32) -> u8>(
     let drop_w = nh(-1, 0) < h_self;
     let drop_e = nh(1, 0) < h_self;
 
+    // Prominent axe-hewn 6-facet corner log post where two outer faces meet
+    if (drop_n || drop_s) && (drop_w || drop_e) {
+        let px = if drop_w { 18.0 } else { (CELL_PX - 18) as f32 };
+        let py = if drop_n { 18.0 } else { (CELL_PX - 18) as f32 };
+        let dx = lx as f32 - px;
+        let dy = ly as f32 - py;
+        let d = (dx * dx + dy * dy).sqrt();
+        if d <= 16.5 {
+            let nr = d / 16.5;
+            let theta = dy.atan2(dx).rem_euclid(std::f32::consts::TAU);
+            if nr > 0.78 {
+                let dir = (-dx - dy) / (d.max(1.0) * 1.414);
+                let k = 0.78 + 0.32 * dir;
+                return [58.0 * k, 36.0 * k, 20.0 * k];
+            }
+            let wedge = std::f32::consts::PI / 3.0;
+            let f_idx = (theta / wedge).floor();
+            let mid = (f_idx + 0.5) * wedge;
+            let ndotl = (-mid.cos() - mid.sin()) * 0.7071;
+            let k = (0.80 + 0.44 * ndotl) * if nr < 0.16 { 1.14 } else { 1.0 };
+            return [(178.0 * k).min(234.0), (146.0 * k).min(202.0), (96.0 * k).min(150.0)];
+        }
+    }
+
     let rail = (drop_n && ly < 22)
         || (drop_s && ly >= CELL_PX - 22)
         || (drop_w && lx < 22)
@@ -1220,7 +1468,7 @@ fn sample_wood_tower_rim<F: Fn(i32, i32) -> u8>(
         let mut beam = sample_wood_planks(tx, ty, drop_n || drop_s, false);
         let hi = (drop_n && ly < 6) || (drop_w && lx < 6);
         let lo = (drop_s && ly >= CELL_PX - 6) || (drop_e && lx >= CELL_PX - 6);
-        let k = if hi { 1.35 } else if lo { 0.62 } else { 1.05 };
+        let k = if hi { 1.35 } else if lo { 0.60 } else { 1.05 };
         beam[0] *= k; beam[1] *= k; beam[2] *= k;
         return beam;
     }
@@ -1229,22 +1477,17 @@ fn sample_wood_tower_rim<F: Fn(i32, i32) -> u8>(
 }
 
 /// Top-down wooden step-ladder ascending into a wooden gate tower or Keep.
-fn sample_wood_stairs<F: Fn(i32, i32) -> u8>(
-    tx: i32,
-    ty: i32,
-    lx: usize,
-    ly: usize,
-    nh: F,
-    h_self: u8,
-) -> [f32; 3] {
-    let climb_ew = (nh(-1, 0) > h_self || nh(1, 0) > h_self) && !(nh(0, -1) > h_self || nh(0, 1) > h_self);
-    let (along, across) = if climb_ew { (lx, ly) } else { (ly, lx) };
+fn sample_wood_stairs(tx: i32, ty: i32, lx: usize, ly: usize, vertical_steps: bool) -> [f32; 3] {
+    let (along, across) = if vertical_steps { (lx, ly) } else { (ly, lx) };
     if across < 14 || across >= CELL_PX - 14 {
-        return sample_wood_planks(tx, ty, !climb_ew, false);
+        let mut rail = sample_wood_planks(tx, ty, !vertical_steps, false);
+        let k = if across < 14 { 1.18 } else { 0.70 };
+        rail[0] *= k; rail[1] *= k; rail[2] *= k;
+        return rail;
     }
     let step = along % 16;
-    let mut w = sample_wood_planks(tx, ty, !climb_ew, true);
-    let k = if step < 3 { 0.45 } else if step < 7 { 1.18 } else { 0.94 };
+    let mut w = sample_wood_planks(tx, ty, !vertical_steps, true);
+    let k = if step < 3 { 0.50 } else if step < 7 { 1.16 } else { 0.94 };
     w[0] *= k; w[1] *= k; w[2] *= k;
     w
 }
@@ -1283,7 +1526,7 @@ fn render_siege_rect(
     let base_tx = (cam.x * CELL_PX) as i32;
     let base_ty = (cam.y * CELL_PX) as i32;
 
-    // --- PASS 1: Continuous Top-Down Terrain, Moats, Masonry, Palisades, Stairs & Cast Shadows ---
+    // --- PASS 1: Continuous Top-Down Terrain, Organic Moats, Masonry, Palisades, Stairs & Cast Shadows ---
     let data = pix.data_mut();
     for py in y0..y1 {
         let cy = (cam.y + py / CELL_PX).min(DIM - 1);
@@ -1306,7 +1549,6 @@ fn render_siege_rect(
     }
 
     // --- PASS 2: Cohesive Multi-Cell Top-Down Architectural Overlays ---
-    // (Round/pitched thatched cottages, conical round-bastion dome roofs, Keep heraldic flag)
     let clip_rect = (x0 as f32, y0 as f32, x1 as f32, y1 as f32);
     for cot in &a.cottages {
         draw_cottage_overlay(pix, cot, a.stone, cam, clip_rect);
@@ -1314,7 +1556,6 @@ fn render_siege_rect(
     for dome in &a.tower_domes {
         draw_tower_dome_overlay(pix, dome, cam, clip_rect);
     }
-    // Draw fluttering Keep pennant flag on every `FLAG_KEEP` cell in view
     let cy0 = cam.y.saturating_sub(1);
     let cy1 = (cam.y + VIEW_ROWS + 1).min(DIM - 1);
     let cx0 = cam.x.saturating_sub(1);
@@ -1358,7 +1599,6 @@ fn draw_cottage_overlay(
     let ry1 = (sy1 + 38.0).min(clip.3).min(VIEW_PH as f32) as usize;
 
     if !stone {
-        // Round conical golden thatched hut (like orig_castle_0.png & orig_castle_1.png!)
         let rad = rw.min(rh) * 0.92;
         for py in ry0..ry1 {
             let row = py * VIEW_PW;
@@ -1369,8 +1609,7 @@ fn draw_cottage_overlay(
                 let idx = (row + px) * 4;
                 if d <= rad {
                     let nr = d / rad;
-                    let ang = dy.atan2(dx);
-                    // Radial straw ribs & NW sunlight -> SE warm shade
+                    let ang = dy.atan2(dx).rem_euclid(std::f32::consts::TAU);
                     let straw = ((ang * 26.0).sin() * 0.5 + 0.5) * 0.16;
                     let light = 0.84 + 0.34 * ((-dx - dy) / (d.max(1.0) * 1.414));
                     let wh = wheat.sample_u8(px as i32 + (cam.x * CELL_PX) as i32, py as i32 + (cam.y * CELL_PX) as i32);
@@ -1378,7 +1617,6 @@ fn draw_cottage_overlay(
                     let mut g = (f32::from(wh[1]) * 0.55 + 94.0) * (light + straw);
                     let mut b = (f32::from(wh[2]) * 0.45 + 32.0) * (light + straw);
                     if nr < 0.08 {
-                        // Central wooden cap finial
                         r = 128.0; g = 86.0; b = 42.0;
                     } else if nr > 0.92 {
                         r *= 0.62; g *= 0.62; b *= 0.62;
@@ -1387,7 +1625,6 @@ fn draw_cottage_overlay(
                     data[idx + 1] = g.clamp(0.0, 255.0) as u8;
                     data[idx + 2] = b.clamp(0.0, 255.0) as u8;
                 } else {
-                    // Crisp circular SE ground shadow
                     let sdx = px as f32 - (cx + 22.0);
                     let sdy = py as f32 - (cy + 22.0);
                     if sdx * sdx + sdy * sdy <= rad * rad {
@@ -1399,7 +1636,6 @@ fn draw_cottage_overlay(
             }
         }
     } else {
-        // Pitched / hipped golden thatched medieval hall roof (like orig_castle_3.png & orig_castle_4.png!)
         let pad_in = 8.0f32;
         let x0 = sx0 + pad_in;
         let y0 = sy0 + pad_in;
@@ -1418,7 +1654,6 @@ fn draw_cottage_overlay(
                     let dr = x1 - fx;
                     let dt = fy - y0;
                     let db = y1 - fy;
-                    // Four hipped roof facets: N (brightest), W (bright), E (mid-dark), S (shaded)
                     let min_x = dl.min(dr);
                     let min_y = dt.min(db);
                     let (slope_light, rib) = if min_y < min_x {
@@ -1428,7 +1663,9 @@ fn draw_cottage_overlay(
                         let r = (((fy as i32) % 9) == 0) as u8 as f32 * -0.10;
                         if dl < dr { (1.06, r) } else { (0.76, r) }
                     };
-                    let ridge = (min_x - min_y).abs() < 4.0 || (w > h && (dt - db).abs() < 4.0 && min_x >= min_y) || (h >= w && (dl - dr).abs() < 4.0 && min_y >= min_x);
+                    let ridge = (min_x - min_y).abs() < 4.0
+                        || (w > h && (dt - db).abs() < 4.0 && min_x >= min_y)
+                        || (h >= w && (dl - dr).abs() < 4.0 && min_y >= min_x);
                     let eaves = dl < 5.0 || dr < 5.0 || dt < 5.0 || db < 5.0;
                     let wh = wheat.sample_u8(px as i32 + (cam.x * CELL_PX) as i32, py as i32 + (cam.y * CELL_PX) as i32);
                     let k = (slope_light + rib) * if eaves { 0.56 } else if ridge { 1.15 } else { 1.0 };
@@ -1439,7 +1676,6 @@ fn draw_cottage_overlay(
                     data[idx + 1] = g.clamp(0.0, 255.0) as u8;
                     data[idx + 2] = b.clamp(0.0, 255.0) as u8;
                 } else if fx >= x0 + 18.0 && fx <= x1 + 22.0 && fy >= y0 + 18.0 && fy <= y1 + 22.0 {
-                    // Crisp SE drop shadow cast onto bailey lawn
                     data[idx] = (data[idx] as u16 * 54 / 100) as u8;
                     data[idx + 1] = (data[idx + 1] as u16 * 54 / 100) as u8;
                     data[idx + 2] = (data[idx + 2] as u16 * 54 / 100) as u8;
@@ -1449,7 +1685,7 @@ fn draw_cottage_overlay(
     }
 }
 
-/// Conical radial-rafter tower roof centered inside Royal Castle & Stone Castle round corner bastions!
+/// Uniform 360-degree 12-rafter conical tower roof centered inside round corner & barbican bastions!
 fn draw_tower_dome_overlay(
     pix: &mut Pixmap,
     dome: &TowerDome,
@@ -1459,7 +1695,7 @@ fn draw_tower_dome_overlay(
     let cx = (dome.cx - cam.x as f32) * CELL_PX as f32;
     let cy = (dome.cy - cam.y as f32) * CELL_PX as f32;
     let rad = dome.radius_cells * CELL_PX as f32;
-    if cx + rad + 26.0 < clip.0 || cx - rad > clip.2 || cy + rad + 26.0 < clip.1 || cy - rad > clip.3 {
+    if cx + rad + 28.0 < clip.0 || cx - rad > clip.2 || cy + rad + 28.0 < clip.1 || cy - rad > clip.3 {
         return;
     }
 
@@ -1479,39 +1715,38 @@ fn draw_tower_dome_overlay(
             let idx = (row + px) * 4;
             if d <= rad {
                 let nr = d / rad;
-                let ang = dy.atan2(dx);
-                // 12 radial timber roof rafters + concentric shingle rings (like orig_castle_4.png!)
-                let spoke = ((ang * 6.0 / std::f32::consts::PI).fract() - 0.5).abs() < 0.09;
-                let ring = ((nr * 8.0).fract()) < 0.13;
+                // Strictly positive [0, TAU) angle so ALL 12 radial rafters wrap uniformly 360 degrees!
+                let ang = dy.atan2(dx).rem_euclid(std::f32::consts::TAU);
+                let wedge = (ang * (12.0 / std::f32::consts::TAU)).rem_euclid(1.0);
+                // Uniform dark timber rafters at every 30 degrees + concentric shingle courses
+                let spoke = wedge < 0.075 || wedge > 0.925;
+                let ring = (nr * 7.0).rem_euclid(1.0) < 0.14;
                 let dir = (-dx - dy) / (d.max(1.0) * 1.414);
-                let light = 0.80 + 0.42 * dir;
+                let light = 0.82 + 0.40 * dir;
                 let tex = oak.sample_u8(px as i32 + (cam.x * CELL_PX) as i32, py as i32 + (cam.y * CELL_PX) as i32);
-                let mut r = (f32::from(tex[0]) * 0.55 + 88.0) * light;
-                let mut g = (f32::from(tex[1]) * 0.52 + 56.0) * light;
-                let mut b = (f32::from(tex[2]) * 0.48 + 38.0) * light;
+                let mut r = (f32::from(tex[0]) * 0.50 + 94.0) * light;
+                let mut g = (f32::from(tex[1]) * 0.48 + 60.0) * light;
+                let mut b = (f32::from(tex[2]) * 0.44 + 40.0) * light;
                 if spoke {
-                    r *= 0.62; g *= 0.58; b *= 0.56;
+                    r *= 0.58; g *= 0.56; b *= 0.54;
                 } else if ring {
                     r *= 0.78; g *= 0.76; b *= 0.74;
                 }
-                if nr > 0.91 {
-                    // Dark iron/timber eaves collar
-                    r *= 0.48; g *= 0.48; b *= 0.50;
+                if nr > 0.90 {
+                    r *= 0.46; g *= 0.46; b *= 0.48;
                 } else if nr < 0.11 {
-                    // Sunlit iron-and-copper apex finial cap
-                    r = 198.0 * light; g = 178.0 * light; b = 136.0 * light;
+                    r = 204.0 * light; g = 182.0 * light; b = 138.0 * light;
                 }
                 data[idx] = r.clamp(0.0, 255.0) as u8;
                 data[idx + 1] = g.clamp(0.0, 255.0) as u8;
                 data[idx + 2] = b.clamp(0.0, 255.0) as u8;
             } else {
-                // Soft SE cast shadow of conical roof onto surrounding bastion stone deck
                 let sdx = px as f32 - (cx + 16.0);
                 let sdy = py as f32 - (cy + 16.0);
                 if sdx * sdx + sdy * sdy <= rad * rad {
-                    data[idx] = (data[idx] as u16 * 62 / 100) as u8;
-                    data[idx + 1] = (data[idx + 1] as u16 * 62 / 100) as u8;
-                    data[idx + 2] = (data[idx + 2] as u16 * 62 / 100) as u8;
+                    data[idx] = (data[idx] as u16 * 60 / 100) as u8;
+                    data[idx + 1] = (data[idx + 1] as u16 * 60 / 100) as u8;
+                    data[idx + 2] = (data[idx + 2] as u16 * 60 / 100) as u8;
                 }
             }
         }
@@ -1536,13 +1771,11 @@ fn draw_keep_flag_overlay(
     let mut paint = Paint { anti_alias: true, ..Default::default() };
     let team = team_rgb(defender_team);
 
-    // Shadow of pole & waving pennant onto the Keep deck
     if let Some(p) = PathBuilder::from_circle(cx + 8.0, cy + 8.0, 18.0) {
         paint.set_color(Color::from_rgba8(16, 16, 18, 105));
         pix.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
     }
 
-    // Carved circular stone base plinth with gold trim ring
     if let Some(p) = PathBuilder::from_circle(cx, cy, 17.0) {
         paint.set_color(Color::from_rgba8(182, 178, 170, 255));
         pix.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
@@ -1551,7 +1784,6 @@ fn draw_keep_flag_overlay(
         pix.stroke_path(&p, &paint, &st, Transform::identity(), None);
     }
 
-    // Swallowtail heraldic banner streaming toward SE/E
     let mut pb = PathBuilder::new();
     pb.move_to(cx, cy - 36.0);
     pb.cubic_to(cx + 16.0, cy - 42.0, cx + 28.0, cy - 30.0, cx + 44.0, cy - 35.0);
@@ -1567,7 +1799,6 @@ fn draw_keep_flag_overlay(
         pix.stroke_path(&flag_path, &paint, &st, Transform::identity(), None);
     }
 
-    // Upright iron-and-gold flagpole with finial sphere
     if let Some(r) = Rect::from_xywh(cx - 2.5, cy - 40.0, 5.0, 42.0) {
         paint.set_color(Color::from_rgba8(74, 54, 34, 255));
         pix.fill_rect(r, &paint, Transform::identity(), None);
@@ -1721,5 +1952,33 @@ mod tests {
             scroll_diff < 128,
             "shift-panning scroll cache diverged by {scroll_diff} pixels from a fresh render"
         );
+
+        // Optional closeup verification dumper for visual inspection of round corner domes, moats, stairs & palisades
+        if let Ok(dir) = std::env::var("L2_DUMP_SIEGE_CLOSEUPS") {
+            let bytes = crate::original::data_sheets::asset("stnfield.pl8").unwrap();
+            let sheets = l2_sim::CastleSheets::parse(&bytes).unwrap();
+            let cases: &[(u8, usize, usize, &str)] = &[
+                (0, 30, 38, "closeup_0_palisade_gate_and_hut"),
+                (1, 31, 18, "closeup_1_motte_keep_and_inner_gate"),
+                (2, 31, 38, "closeup_2_keep_stairs_and_barbican"),
+                (3, 19, 17, "closeup_3_stone_nw_dome_moat_stairs"),
+                (4, 11, 12, "closeup_4_royal_nw_dome_moat_rampart"),
+                (4, 30, 44, "closeup_4_royal_barbican_domes_drawbridge"),
+            ];
+            std::fs::create_dir_all(&dir).unwrap();
+            for &(lvl, cam_x, cam_y, name) in cases {
+                let sheet = sheets.get(lvl).unwrap();
+                let fld = l2_sim::castle::build(lvl, sheet);
+                let mut st = SiegeState::default();
+                st.is_siege = true;
+                st.castle_level = lvl;
+                let gnd = if lvl >= 2 { Ground::Stone } else { Ground::Wood };
+                CACHE.with(|slot| *slot.borrow_mut() = None);
+                let rgb = render_to_buf(&fld, &st, Camera::clamped(cam_x as i32, cam_y as i32), gnd, Colour::Red, 10);
+                let mut out = format!("P6\n{VIEW_PW} {VIEW_PH}\n255\n").into_bytes();
+                out.extend_from_slice(&rgb);
+                std::fs::write(std::path::PathBuf::from(&dir).join(format!("{name}.ppm")), out).unwrap();
+            }
+        }
     }
 }

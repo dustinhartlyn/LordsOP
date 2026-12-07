@@ -450,16 +450,29 @@ fn render_siege_preview(
                     [f32::from(ea[0]) * 1.04, f32::from(ea[1]) * 0.94, f32::from(ea[2]) * 0.74]
                 }
             } else if c.surface == siege::SURFACE_WATER || c.terrain == id::WATER {
-                let wt = water.sample_u8(tx, ty);
-                let edge = (cx > 0 && field.at(cx - 1, cy).surface != siege::SURFACE_WATER)
-                    || (cx + 1 < DIM && field.at(cx + 1, cy).surface != siege::SURFACE_WATER)
-                    || (cy > 0 && field.at(cx, cy - 1).surface != siege::SURFACE_WATER)
-                    || (cy + 1 < DIM && field.at(cx, cy + 1).surface != siege::SURFACE_WATER);
-                let rip = (f32::from(wt[0]) - 120.0) * 0.22;
-                if edge {
-                    [44.0 + rip, 96.0 + rip, 110.0 + rip]
+                // Filter out stray isolated 1-tile moat scatter dots so moat channels stay smooth
+                let mut card_w = 0u8;
+                if cx > 0 && (field.at(cx - 1, cy).surface == siege::SURFACE_WATER || field.at(cx - 1, cy).terrain == id::WATER) { card_w += 1; }
+                if cx + 1 < DIM && (field.at(cx + 1, cy).surface == siege::SURFACE_WATER || field.at(cx + 1, cy).terrain == id::WATER) { card_w += 1; }
+                if cy > 0 && (field.at(cx, cy - 1).surface == siege::SURFACE_WATER || field.at(cx, cy - 1).terrain == id::WATER) { card_w += 1; }
+                if cy + 1 < DIM && (field.at(cx, cy + 1).surface == siege::SURFACE_WATER || field.at(cx, cy + 1).terrain == id::WATER) { card_w += 1; }
+                if card_w == 0 {
+                    let g0 = grass.sample_u8(tx, ty);
+                    let grad = 0.92 + 0.14 * (1.0 - (px as f32 / pw as f32 * 0.5 + py as f32 / ph as f32 * 0.5));
+                    [
+                        f32::from(g0[0]) * 0.96 * grad,
+                        f32::from(g0[1]) * 1.00 * grad,
+                        f32::from(g0[2]) * 0.94 * grad,
+                    ]
                 } else {
-                    [20.0 + rip, 62.0 + rip, 90.0 + rip]
+                    let wt = water.sample_u8(tx, ty);
+                    let edge = card_w < 4;
+                    let rip = (f32::from(wt[0]) - 120.0) * 0.22;
+                    if edge {
+                        [44.0 + rip, 96.0 + rip, 110.0 + rip]
+                    } else {
+                        [20.0 + rip, 62.0 + rip, 90.0 + rip]
+                    }
                 }
             } else if c.gfx == 226 {
                 [84.0, 86.0, 90.0] // Shadowed barbican archway
