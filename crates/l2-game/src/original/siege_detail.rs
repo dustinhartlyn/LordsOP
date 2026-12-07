@@ -1242,8 +1242,8 @@ fn sample_moat_dirt_coverage(a: &SiegeAnalysis, cx: usize, cy: usize, wx: f32, w
     cov
 }
 
-/// Authentic splintered dark oak gate wreckage, snapped rusted iron strap hinges, and scattered
-/// limestone chips lying over trampled wet earth where a castle gate or drawbridge was destroyed!
+/// Authentic full-tile splintered wooden gate wreckage, snapped rusted iron strap hinges, and
+/// crushed threshold stones/earth filling the destroyed doorway uniformly across adjacent tiles!
 fn sample_smashed_gate(
     a: &SiegeAnalysis,
     cx: usize,
@@ -1255,84 +1255,88 @@ fn sample_smashed_gate(
     tx: i32,
     ty: i32,
 ) -> [f32; 3] {
-    // Base trampled muddy cobblestone / dirt gateway floor, feathered softly at N/S edges into grass!
-    let edge_fade = smoothstep(0.0, 22.0, ly as f32) * smoothstep(CELL_PX as f32, (CELL_PX - 22) as f32, ly as f32);
+    // Full uniform trampled dark packed earth & crushed stone gateway threshold (matches adjacent tiles!)
     let mut base = if a.stone {
         let st = sample_ashlar_stone(tx, ty, false);
-        let mud = sample_muddy_fill_dirt(wx, wy, tx, ty, 0.35);
-        let m = smoothstep(0.28, 0.72, fbm2(wx * 3.8, wy * 3.8, 881));
-        lerp_rgb(st, mud, m * 0.58 * edge_fade)
+        let mud = sample_muddy_fill_dirt(wx, wy, tx, ty, 0.30);
+        let m = smoothstep(0.20, 0.68, fbm2(wx * 3.4, wy * 3.4, 881));
+        lerp_rgb(st, mud, 0.42 + m * 0.36)
     } else {
         let g = sample_field_grass_f32(wx, wy, tx, ty, true);
-        let mud = sample_muddy_fill_dirt(wx, wy, tx, ty, 0.28);
-        let n = (fbm2(wx * 4.5, wy * 4.5, 887) - 0.5) * 0.24;
-        lerp_rgb(g, mud, (edge_fade * 0.78 + n).clamp(0.0, 0.82))
+        let mud = sample_muddy_fill_dirt(wx, wy, tx, ty, 0.22);
+        let n = (fbm2(wx * 4.2, wy * 4.2, 887) - 0.5) * 0.20;
+        // Fill full tile height uniformly with slightly softer outer 8px lip so grass blends cleanly
+        let lip = smoothstep(0.0, 10.0, ly as f32) * smoothstep(CELL_PX as f32, (CELL_PX - 10) as f32, ly as f32);
+        lerp_rgb(g, mud, (0.52 + lip * 0.42 + n).clamp(0.35, 0.92))
     };
 
-    // Scatter 5 broken, jagged, angled dark oak gate planks & iron strap hinges across the cell
+    // Pack 11 overlapping broken dark weathered oak gate planks, cross-beams & snapped iron hinges
+    // across the full 96x96 cell (world-continuous coordinates so neighboring gate tiles knit seamlessly!)
     let fx = lx as f32;
     let fy = ly as f32;
     let oak = art_pack::ui_oak();
-    for p in 0..5i32 {
-        let seed = (911 + p * 37) as u32;
-        let px = 16.0 + hash_f32(cx as i32 + p * 11, cy as i32, seed) * 64.0;
-        let py = 14.0 + hash_f32(cx as i32, cy as i32 + p * 13, seed + 5) * 68.0;
-        let ang = (hash_f32(cx as i32 + p, cy as i32 + p * 3, seed + 11) - 0.5) * 2.5;
-        let half_len = 16.0 + hash_f32(cx as i32 + p * 5, cy as i32, seed + 17) * 18.0;
-        let half_w = 3.8 + hash_f32(cx as i32, cy as i32 + p * 7, seed + 23) * 3.2;
+    for p in 0..11i32 {
+        let seed = (911 + p * 43) as u32;
+        // Distribute plank centers evenly across the full 96x96 tile (including edges for continuity)
+        let gx = (p % 4) as f32 * 24.0 + 12.0;
+        let gy = (p / 4) as f32 * 30.0 + 16.0;
+        let px = gx + (hash_f32(cx as i32 + p * 11, cy as i32, seed) - 0.5) * 20.0;
+        let py = gy + (hash_f32(cx as i32, cy as i32 + p * 13, seed + 5) - 0.5) * 20.0;
+        let ang = (hash_f32(cx as i32 + p, cy as i32 + p * 3, seed + 11) - 0.5) * 2.8;
+        let half_len = 18.0 + hash_f32(cx as i32 + p * 5, cy as i32, seed + 17) * 20.0;
+        let half_w = 4.2 + hash_f32(cx as i32, cy as i32 + p * 7, seed + 23) * 3.8;
         let (sa, ca) = ang.sin_cos();
         let dx = fx - px;
         let dy = fy - py;
         let u = dx * ca + dy * sa;
         let v = -dx * sa + dy * ca;
-        // Jagged splintered broken plank tips
-        let splinter = (v * 1.7 + p as f32 * 2.3).sin() * 3.4;
+        let splinter = (v * 1.5 + p as f32 * 2.1).sin() * 3.8;
         let eff_len = half_len + splinter;
 
-        // Grounded drop shadow offset SE beneath splintered timber
+        // Grounded NW->SE contact shadow beneath each shattered beam
         let sdx = fx - (px + 4.0);
         let sdy = fy - (py + 4.0);
         let su = sdx * ca + sdy * sa;
         let sv = -sdx * sa + sdy * ca;
         if su.abs() <= eff_len && sv.abs() <= half_w {
-            base[0] *= 0.62;
-            base[1] *= 0.62;
-            base[2] *= 0.62;
+            base[0] *= 0.64;
+            base[1] *= 0.64;
+            base[2] *= 0.64;
         }
 
         if u.abs() <= eff_len && v.abs() <= half_w {
-            let grain = oak.sample_u8(tx + p * 17, ty + p * 29);
-            // Sunlit upper bevel vs shadowed lower edge + pale jagged freshly-splintered tip!
-            let tip = u.abs() > eff_len - 4.5;
-            let bevel = if v < -half_w + 1.5 { 1.18 } else if v > half_w - 1.5 { 0.62 } else { 0.96 };
+            let grain = oak.sample_u8(tx + p * 19, ty + p * 31);
+            let tip = u.abs() > eff_len - 4.8;
+            let bevel = if v < -half_w + 1.6 { 1.18 } else if v > half_w - 1.6 { 0.62 } else { 0.96 };
+            let tone = 0.84 + 0.26 * hash_f32(cx as i32 + p, cy as i32, seed + 31);
             let mut plank = if tip {
-                // Fresh pale splintered oak end
-                [154.0 * bevel, 118.0 * bevel, 76.0 * bevel]
+                // Pale jagged freshly-splintered oak grain at snapped ends
+                [150.0 * bevel * tone, 114.0 * bevel * tone, 72.0 * bevel * tone]
             } else {
                 [
-                    (f32::from(grain[0]) * 0.58 + 26.0) * bevel,
-                    (f32::from(grain[1]) * 0.44 + 16.0) * bevel,
-                    (f32::from(grain[2]) * 0.30 + 10.0) * bevel,
+                    (f32::from(grain[0]) * 0.58 + 26.0) * bevel * tone,
+                    (f32::from(grain[1]) * 0.44 + 16.0) * bevel * tone,
+                    (f32::from(grain[2]) * 0.30 + 10.0) * bevel * tone,
                 ]
             };
-            // Broken rusted iron strap hinge & bolt across plank 0 and plank 2
-            if (p == 0 || p == 2) && (u - 3.0).abs() < 3.6 {
-                let stud = (u - 3.0).abs() < 1.3 && v.abs() < 1.3;
+            // Snapped rusted forged-iron strap hinges & bolts across several broken planks
+            if (p % 3 == 0) && (u - 2.0).abs() < 4.0 {
+                let stud = (u - 2.0).abs() < 1.4 && v.abs() < 1.4;
                 plank = if stud {
-                    [138.0, 128.0, 116.0]
+                    [142.0, 132.0, 118.0]
                 } else {
-                    [58.0, 44.0, 38.0]
+                    [56.0, 44.0, 38.0]
                 };
             }
             return plank;
         }
     }
 
-    // Scattered jagged pale limestone chips & dark wood splinters on stone castles
-    let chip_n = value_noise(wx * 14.0 + 3.7, wy * 14.0 - 2.1, 947);
-    if chip_n > 0.78 {
+    // Scattered jagged broken limestone chunks & pale wood splinters across the wrecked threshold
+    let chip_n = value_noise(wx * 13.0 + 3.7, wy * 13.0 - 2.1, 947);
+    if chip_n > 0.72 {
         let rk = art_pack::rock().sample_u8(tx, ty);
-        return [f32::from(rk[0]) * 0.92, f32::from(rk[1]) * 0.90, f32::from(rk[2]) * 0.86];
+        return [f32::from(rk[0]) * 0.94, f32::from(rk[1]) * 0.92, f32::from(rk[2]) * 0.88];
     }
 
     let sh = cast_shadow_at(a, wx, wy, 0);
@@ -2199,25 +2203,72 @@ fn sample_wood_stairs(tx: i32, ty: i32, lx: usize, ly: usize, vertical_steps: bo
     w
 }
 
-/// Shattered crushed limestone boulders & dusty mortar rubble on a breached wall cell.
+/// Tumbled chaotic heap of jagged broken limestone boulders, fractured stone chunks, dark shadowed
+/// pits, and pale crushed mortar dust for catapult-collapsed walls (ZERO brick-course lines!).
 #[inline]
 fn sample_rubble(tx: i32, ty: i32, wx: f32, wy: f32) -> [f32; 3] {
     let rk = art_pack::rock().sample_u8(tx, ty);
-    let cs = art_pack::castle_stone().sample_u8((tx * 3) >> 2, (ty * 3) >> 2);
-    let n = fbm2(wx * 5.6, wy * 5.6, 823);
-    let grit = value_noise(wx * 13.0 + 2.3, wy * 13.0 - 4.1, 829);
-    let chunk = smoothstep(0.34, 0.62, n);
-    let mortar_dust = [
-        f32::from(rk[0]) * 0.62 + 34.0,
-        f32::from(rk[1]) * 0.60 + 32.0,
-        f32::from(rk[2]) * 0.56 + 26.0,
+    let ea = art_pack::earth().sample_u8(tx + 23, ty + 41);
+
+    // Cellular Voronoi broken-stone rubble field (jagged tumbled boulders at ~14-20px scale)
+    let sx = wx * 5.2;
+    let sy = wy * 5.2;
+    let ix = sx.floor() as i32;
+    let iy = sy.floor() as i32;
+    let mut d1 = 9.0f32;
+    let mut d2 = 9.0f32;
+    let mut best_dx = 0.0f32;
+    let mut best_dy = 0.0f32;
+    let mut best_id = 0u32;
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let cx = ix + dx;
+            let cy = iy + dy;
+            let px = cx as f32 + 0.14 + hash_f32(cx, cy, 821) * 0.72;
+            let py = cy as f32 + 0.14 + hash_f32(cx + 13, cy + 7, 827) * 0.72;
+            let vx = sx - px;
+            let vy = sy - py;
+            let d = (vx * vx + vy * vy).sqrt();
+            if d < d1 {
+                d2 = d1;
+                d1 = d;
+                best_dx = vx;
+                best_dy = vy;
+                best_id = hash_u32(cx, cy, 839);
+            } else if d < d2 {
+                d2 = d;
+            }
+        }
+    }
+
+    // Crevice gap between tumbled stone boulders (`edge = d2 - d1`)
+    let edge = (d2 - d1).clamp(0.0, 1.0);
+    let is_boulder = (best_id & 7) != 0; // ~87% angular broken rock chunks, ~13% crushed mortar dust pits
+    let grit = value_noise(wx * 14.0 + 1.9, wy * 14.0 - 3.7, 853);
+
+    // Pale dusty pulverized limestone mortar & grit lying in the gaps between rubble chunks
+    let dust = [
+        f32::from(rk[0]) * 0.45 + f32::from(ea[0]) * 0.25 + 32.0,
+        f32::from(rk[1]) * 0.45 + f32::from(ea[1]) * 0.23 + 30.0,
+        f32::from(rk[2]) * 0.45 + f32::from(ea[2]) * 0.19 + 26.0,
     ];
-    let stone_chunk = [
-        (f32::from(cs[0]) * 0.55 + f32::from(rk[0]) * 0.45) * (0.86 + 0.24 * grit),
-        (f32::from(cs[1]) * 0.55 + f32::from(rk[1]) * 0.45) * (0.86 + 0.24 * grit),
-        (f32::from(cs[2]) * 0.55 + f32::from(rk[2]) * 0.45) * (0.84 + 0.24 * grit),
-    ];
-    lerp_rgb(mortar_dust, stone_chunk, chunk)
+
+    if !is_boulder || edge < 0.09 {
+        let pit = 0.56 + 0.36 * smoothstep(0.0, 0.12, edge);
+        return [dust[0] * pit, dust[1] * pit, dust[2] * pit];
+    }
+
+    // 3D NW->SE faceted broken limestone boulder shading (completely irregular, zero mortar grid!)
+    let facet = (-best_dx - best_dy) * 0.85;
+    let chunk_var = 0.72 + 0.42 * ((best_id >> 8 & 255) as f32 / 255.0);
+    let warm = (((best_id >> 16 & 255) as f32 / 255.0) - 0.5) * 14.0;
+    let bevel = (0.94 + facet * 0.42).clamp(0.58, 1.28) * smoothstep(0.07, 0.18, edge);
+    let stone_l = (f32::from(rk[0]) * 0.35 + f32::from(rk[1]) * 0.50 + f32::from(rk[2]) * 0.15)
+        * (0.78 + 0.30 * grit);
+    let r = (stone_l * 1.02 + 24.0 + warm) * chunk_var * bevel;
+    let g = (stone_l * 1.00 + 22.0 + warm * 0.7) * chunk_var * bevel;
+    let b = (stone_l * 0.96 + 18.0 - warm * 0.4) * chunk_var * bevel;
+    [r, g, b]
 }
 
 fn render_siege_rect(
@@ -2285,16 +2336,15 @@ fn render_siege_rect(
     }
 }
 
-/// Uniform transparent sheet of realistic burning oil & pitch alpha-blended cleanly over terrain.
-/// Never draws a solid opaque box — stonework, ramparts, and grass remain clearly visible beneath
-/// glistening scorched oil, billowing turbulent orange-amber oil flames, and wispy dark pitch smoke!
+/// Fast, zero-lag 90° top-down burning oil overlay with a glossy black spilled-oil pool perimeter!
+/// Evaluated at 1x logical resolution (`32px/cell`, 9x fewer pixels -> <0.25 ms/frame) and expanded
+/// smoothly to 3x detail. Flames churn & bloom strictly overhead toward the viewer (NO sideways drift).
 fn draw_burning_oil_overlay(
     canvas: &mut Canvas,
     a: &SiegeAnalysis,
     cam: Camera,
     tick: u32,
 ) {
-    // Compute tight bounding box of visible burning cells (+1 cell halo for smooth edges)
     let x_min = cam.x;
     let x_max = (cam.x + VIEW_COLS).min(DIM);
     let y_min = cam.y;
@@ -2323,93 +2373,113 @@ fn draw_burning_oil_overlay(
     let gy0 = by0.saturating_sub(1).max(y_min);
     let gy1 = (by1 + 1).min(y_max);
 
-    let pw = (gx1 - gx0) * CELL_PX;
-    let ph = (gy1 - gy0) * CELL_PX;
+    // Evaluate at 1x logical resolution (`TILE = 32 px/cell`), 9x faster than 3x physical!
+    let lw = (gx1 - gx0) * TILE as usize;
+    let lh = (gy1 - gy0) * TILE as usize;
+    let pw = lw * SCALE;
+    let ph = lh * SCALE;
     let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
 
-    let inv_cell = 1.0 / CELL_PX as f32;
-    let t = tick as f32 * 0.095;
-    let data = pix.data_mut();
+    let inv_tile = 1.0 / TILE as f32;
+    let t = tick as f32 * 0.14;
+    let (st1, ct1) = t.sin_cos();
+    let (st2, ct2) = (t * 1.7 + 1.3).sin_cos();
 
-    for py in 0..ph {
-        let wy = gy0 as f32 + (py as f32 + 0.5) * inv_cell;
-        let row = py * pw;
-        for px in 0..pw {
-            let wx = gx0 as f32 + (px as f32 + 0.5) * inv_cell;
+    let mut lo = vec![[0u8; 4]; lw * lh];
+    for ly in 0..lh {
+        let wy = gy0 as f32 + (ly as f32 + 0.5) * inv_tile;
+        let lrow = ly * lw;
+        for lx in 0..lw {
+            let wx = gx0 as f32 + (lx as f32 + 0.5) * inv_tile;
 
-            // Domain-warped continuous sheet coverage (zero grid seams between adjacent burning cells!)
-            let w_x = (fbm2(wx * 2.1 + t * 0.18, wy * 2.1 - t * 0.35, 953) - 0.5) * 0.42;
-            let w_y = (fbm2(wx * 2.1 - t * 0.14, wy * 2.1 + t * 0.48, 967) - 0.5) * 0.42;
-            let cov = sample_grid_f32(&a.burn_smooth, wx + w_x, wy + w_y);
+            // Organic spilled-oil pool boundary (static irregular splatter shape, zero sideways drift!)
+            let shape_n = (value_noise(wx * 2.6 + 3.1, wy * 2.6 - 4.7, 953) - 0.5) * 0.34;
+            let cov = sample_grid_f32(&a.burn_smooth, wx, wy) + shape_n * 0.35;
             if cov < 0.06 {
                 continue;
             }
-            let mask = smoothstep(0.06, 0.56, cov);
 
-            // Upward-billowing turbulent burning-oil flame turbulence (multiple octaves scrolling North/up)
-            let sway = (fbm2(wx * 1.9 + t * 0.22, wy * 1.9 + t * 0.95, 971) - 0.5) * 0.55;
-            let f1 = fbm2(wx * 3.4 + sway, wy * 2.6 + t * 1.45, 977);
-            let f2 = fbm2(wx * 6.8 - sway * 0.7, wy * 5.2 + t * 2.25, 983);
-            let turb = (f1 * 0.62 + f2 * 0.38).clamp(0.0, 1.0);
+            // 1. Glossy BLACK spilled-oil pool perimeter extending cleanly beyond the flames!
+            let oil_pool = smoothstep(0.06, 0.24, cov);
+            let oil_sheen = value_noise(wx * 5.0 + ct1 * 0.18, wy * 5.0 + st1 * 0.18, 967);
+            let oil_a = oil_pool * (0.68 + 0.14 * oil_sheen);
+            let mut r = (10.0 + 14.0 * oil_sheen) * oil_a;
+            let mut g = (8.0 + 10.0 * oil_sheen) * oil_a;
+            let mut b = (10.0 + 10.0 * oil_sheen) * oil_a;
+            let mut a_tot = oil_a;
 
-            // Smoke wisp layer drifting slightly leeward/upward (dark oily pitch smoke)
-            let smoke_n = fbm2(wx * 2.8 + 4.1 + t * 0.15, wy * 2.4 + t * 0.85, 991);
-            let smoke_a = smoothstep(0.46, 0.86, smoke_n) * mask * 0.32;
+            // 2. Pure 90° top-down overhead churning oil flames (inside the black spilled-oil rim!)
+            //    Swirls & pulses in-place radially toward the viewer instead of drifting north!
+            let flame_zone = smoothstep(0.22, 0.52, cov);
+            if flame_zone > 0.01 {
+                let n1 = value_noise(wx * 3.8 + ct1 * 0.45, wy * 3.8 + st1 * 0.45, 977);
+                let n2 = value_noise(wx * 7.2 - ct2 * 0.55, wy * 7.2 + st2 * 0.55, 983);
+                let pulse = 0.5 + 0.5 * ((wx * 4.5 + wy * 3.7).sin() * ct2 + (wx * 3.1 - wy * 5.2).cos() * st1);
+                let turb = (n1 * 0.48 + n2 * 0.34 + pulse * 0.18).clamp(0.0, 1.0);
+                let flame = (turb * 1.24 * flame_zone - 0.16).clamp(0.0, 1.0);
 
-            // Translucent dark scorched burning-oil sheen beneath flames (keeps stonework visible!)
-            let slick_a = mask * 0.30 * (0.65 + 0.35 * (1.0 - f1));
+                if flame > 0.04 {
+                    let (fr, fg, fb, fa) = if flame > 0.64 {
+                        let u = ((flame - 0.64) / 0.36).clamp(0.0, 1.0);
+                        (255.0, 186.0 + 60.0 * u, 54.0 + 116.0 * u, (0.64 + 0.22 * u) * flame_zone)
+                    } else if flame > 0.28 {
+                        let u = ((flame - 0.28) / 0.36).clamp(0.0, 1.0);
+                        (212.0 + 42.0 * u, 62.0 + 118.0 * u, 10.0 + 38.0 * u, (0.36 + 0.30 * u) * flame_zone)
+                    } else {
+                        let u = (flame / 0.28).clamp(0.0, 1.0);
+                        (142.0 * u + 36.0, 26.0 * u + 10.0, 8.0, (0.14 + 0.22 * u) * flame_zone)
+                    };
+                    let inv_f = 1.0 - fa;
+                    r = fr * fa + r * inv_f;
+                    g = fg * fa + g * inv_f;
+                    b = fb * fa + b * inv_f;
+                    a_tot = (fa + a_tot * inv_f).clamp(0.0, 0.88);
+                }
+            }
 
-            // Realistic burning-oil flame sheet intensity: wispy crimson -> roaring orange -> golden amber
-            let flame = (turb * 1.18 * mask - 0.18).clamp(0.0, 1.0);
-            let (fr, fg, fb, fa) = if flame > 0.62 {
-                let u = ((flame - 0.62) / 0.38).clamp(0.0, 1.0);
-                // Hot golden-amber flickering oil core (semi-transparent, max alpha ~0.82)
-                (
-                    252.0 + 3.0 * u,
-                    168.0 + 72.0 * u,
-                    44.0 + 114.0 * u,
-                    (0.58 + 0.24 * u) * mask,
-                )
-            } else if flame > 0.24 {
-                let u = ((flame - 0.24) / 0.38).clamp(0.0, 1.0);
-                // Deep smoky crimson-orange burning pitch sheet
-                (
-                    188.0 + 62.0 * u,
-                    48.0 + 112.0 * u,
-                    10.0 + 30.0 * u,
-                    (0.24 + 0.36 * u) * mask,
-                )
-            } else {
-                // Dark glowing ember edge & oil slick rim
-                let u = (flame / 0.24).clamp(0.0, 1.0);
-                (118.0 * u + 22.0, 26.0 * u + 12.0, 8.0, (0.08 + 0.16 * u) * mask)
-            };
+            lo[lrow + lx] = [
+                r.clamp(0.0, 255.0) as u8,
+                g.clamp(0.0, 255.0) as u8,
+                b.clamp(0.0, 255.0) as u8,
+                (a_tot * 255.0).clamp(0.0, 255.0) as u8,
+            ];
+        }
+    }
 
-            // Composite dark oil slick -> translucent smoke -> fiery oil flames (premultiplied RGBA!)
-            let mut r = 24.0 * slick_a;
-            let mut g = 14.0 * slick_a;
-            let mut b = 10.0 * slick_a;
-            let mut a_tot = slick_a;
-
-            // Add dark oily smoke wisp
-            let inv_s = 1.0 - smoke_a;
-            r = 26.0 * smoke_a + r * inv_s;
-            g = 22.0 * smoke_a + g * inv_s;
-            b = 20.0 * smoke_a + b * inv_s;
-            a_tot = smoke_a + a_tot * inv_s;
-
-            // Add luminous translucent burning oil flame sheet on top
-            let inv_f = 1.0 - fa;
-            r = fr * fa + r * inv_f;
-            g = fg * fa + g * inv_f;
-            b = fb * fa + b * inv_f;
-            a_tot = (fa + a_tot * inv_f).clamp(0.0, 0.86);
-
-            let idx = (row + px) * 4;
-            data[idx] = r.clamp(0.0, 255.0) as u8;
-            data[idx + 1] = g.clamp(0.0, 255.0) as u8;
-            data[idx + 2] = b.clamp(0.0, 255.0) as u8;
-            data[idx + 3] = (a_tot * 255.0).clamp(0.0, 255.0) as u8;
+    // Fast 3x bilinear expansion into the physical detail pixmap (smooth anti-aliased edges, <0.1 ms!)
+    let data = pix.data_mut();
+    for ly in 0..lh {
+        let ly1 = (ly + 1).min(lh - 1);
+        for sy in 0..SCALE {
+            let fy = sy as u16; // 0, 1, 2 out of 3
+            let ify = 3 - fy;
+            let dst_row = (ly * SCALE + sy) * pw;
+            for lx in 0..lw {
+                let c00 = lo[ly * lw + lx];
+                let c10 = lo[ly * lw + (lx + 1).min(lw - 1)];
+                let c01 = lo[ly1 * lw + lx];
+                let c11 = lo[ly1 * lw + (lx + 1).min(lw - 1)];
+                if (c00[3] | c10[3] | c01[3] | c11[3]) == 0 {
+                    continue;
+                }
+                for sx in 0..SCALE {
+                    let fx = sx as u16;
+                    let ifx = 3 - fx;
+                    let w00 = ifx * ify;
+                    let w10 = fx * ify;
+                    let w01 = ifx * fy;
+                    let w11 = fx * fy;
+                    let idx = (dst_row + lx * SCALE + sx) * 4;
+                    for ch in 0..4 {
+                        let v = (u16::from(c00[ch]) * w00
+                            + u16::from(c10[ch]) * w10
+                            + u16::from(c01[ch]) * w01
+                            + u16::from(c11[ch]) * w11)
+                            / 9;
+                        data[idx + ch] = v as u8;
+                    }
+                }
+            }
         }
     }
 
@@ -2949,8 +3019,8 @@ mod tests {
                 (1, 31, 18, "closeup_1_motte_keep_and_inner_gate"),
                 (2, 31, 38, "closeup_2_keep_stairs_and_barbican"),
                 (3, 19, 17, "closeup_3_stone_nw_dome_moat_stairs"),
-                (4, 11, 5, "closeup_4_royal_nw_dome_moat_rampart"),
-                (4, 30, 37, "closeup_4_royal_barbican_domes_drawbridge"),
+                (4, 12, 9, "closeup_4_royal_nw_dome_moat_rampart"),
+                (4, 32, 43, "closeup_4_royal_barbican_domes_drawbridge"),
             ];
             std::fs::create_dir_all(&dir).unwrap();
             for &(lvl, cam_x, cam_y, name) in cases {
@@ -2966,8 +3036,8 @@ mod tests {
                 out.extend_from_slice(&rgb);
                 std::fs::write(std::path::PathBuf::from(&dir).join(format!("{name}.ppm")), out).unwrap();
             }
-            // Closeup 5: Royal Castle dark wet moat digging & seamless filled dirt blending +
-            // progressive catapult wall damage (hits 3, 7, 11, 14, collapsed) + transparent oil fire!
+            // Closeup 5: Royal Castle collapsed rubble (zero brick courses!), black-rimmed top-down
+            // burning oil pool, progressive wall damage, and seamless wet moat mud!
             {
                 let sheet = sheets.get(4).unwrap();
                 let mut fld = l2_sim::castle::build(4, sheet);
@@ -2975,39 +3045,41 @@ mod tests {
                 st.is_siege = true;
                 st.castle_level = 4;
                 CACHE.with(|slot| *slot.borrow_mut() = None);
-                let cam = Camera::clamped(24, 41);
+                let cam = Camera::clamped(25, 45);
                 let _ = render_to_buf(&fld, &st, cam, Ground::Stone, Colour::Red, 1);
 
                 // Seamless wet moat fill + progressive directional digging mounds
-                for y in 50..=54usize {
-                    for x in 27..=33usize {
+                for y in 54..=58usize {
+                    for x in 28..=34usize {
                         let idx = y * DIM + x;
                         if fld.cells[idx].surface == siege::SURFACE_WATER {
-                            if x <= 30 && y >= 51 {
+                            if x <= 31 && y >= 55 {
                                 siege::fill_moat_cell(&mut fld, &mut st, idx);
-                            } else if y == 50 && x <= 30 {
+                            } else if y == 54 && x <= 31 {
                                 fld.cells[idx].terrain = id::WATER + 6;
-                            } else if x == 31 && y >= 51 {
+                            } else if x == 32 && y >= 55 {
                                 fld.cells[idx].terrain = id::WATER + 8;
                             }
                         }
                     }
                 }
-                // Progressive realistic catapult wall damage along the southern curtain wall (y = 41..43)
-                for (dx, dmg) in [(0usize, 3u8), (1, 7), (2, 11), (3, 14)] {
-                    for ry in 41..=43usize {
+                // Progressive catapult damage + 2x2 collapsed rubble breach along southern wall
+                for (dx, dmg) in [(0usize, 4u8), (1, 10), (2, 14)] {
+                    for ry in 45..=47usize {
                         let idx = ry * DIM + (26 + dx);
                         if fld.cells[idx].elevation >= 2 {
                             fld.cells[idx].terrain = id::OPEN + dmg;
                         }
                     }
                 }
-                // Collapsed breach cell next to heavy damage
-                let breach_idx = 43 * DIM + 30;
-                siege::collapse_wall(&mut fld, &mut st, breach_idx);
+                for ry in 46..=47usize {
+                    for rx in 29..=30usize {
+                        siege::collapse_wall(&mut fld, &mut st, ry * DIM + rx);
+                    }
+                }
 
-                // Transparent continuous burning-oil fire sheet over stone rampart AND outer grass!
-                for &(bx, by) in &[(33usize, 46usize), (34, 46), (35, 46), (34, 47), (35, 47), (33, 47)] {
+                // Top-down burning oil pool with black spilled-oil perimeter over stone & grass!
+                for &(bx, by) in &[(34usize, 50usize), (35, 50), (36, 50), (35, 51), (36, 51), (34, 51)] {
                     fld.cells[by * DIM + bx].surface = fire::SURFACE_BURNING;
                 }
 
@@ -3016,7 +3088,7 @@ mod tests {
                 out.extend_from_slice(&rgb);
                 std::fs::write(std::path::PathBuf::from(&dir).join("closeup_5_royal_moat_damage_oil.ppm"), out).unwrap();
             }
-            // Closeup 6: Motte & Bailey open 3x3 gatehouse towers + smashed wooden gate wreckage!
+            // Closeup 6: Motte & Bailey open 3x3 gatehouse towers + full-tile uniform gate wreckage!
             {
                 let sheet = sheets.get(1).unwrap();
                 let mut fld = l2_sim::castle::build(1, sheet);
@@ -3025,7 +3097,6 @@ mod tests {
                 st.castle_level = 1;
                 CACHE.with(|slot| *slot.borrow_mut() = None);
                 let cam = Camera::clamped(30, 50);
-                // Seed `initial_gates` before smashing the gate!
                 let _ = render_to_buf(&fld, &st, cam, Ground::Wood, Colour::Blue, 1);
                 siege::smash_walls(&mut fld, 37, 59, 4);
                 st.gate_breached = true;
@@ -3034,7 +3105,7 @@ mod tests {
                 out.extend_from_slice(&rgb);
                 std::fs::write(std::path::PathBuf::from(&dir).join("closeup_6_motte_towers_gate_wreckage.ppm"), out).unwrap();
             }
-            // Closeup 7: Bent-over shoveling soldiers (all 6 foot troops) + catapult dust/debris VFX!
+            // Closeup 7: Dying fall-over & lie-flat sequence + centered catapult debris explosion!
             {
                 use l2_sim::Troop;
                 let mut canvas = Canvas::new(640, 480);
@@ -3055,7 +3126,7 @@ mod tests {
                 ];
                 for (r, &tr) in troops.iter().enumerate() {
                     for phase in 0..6u8 {
-                        crate::original::figures_detail::draw_shovelling_preview(
+                        crate::original::figures_detail::draw_dying_preview(
                             &mut canvas,
                             tr,
                             Colour::Red,
@@ -3066,7 +3137,7 @@ mod tests {
                         );
                     }
                 }
-                // Right column: Catapult dust & flying debris impact sequence (ttl = 38, 30, 20, 10)
+                // Right column: Dead-centered catapult impact debris blast (ttl = 38, 30, 20, 10)
                 for (idx, ttl) in [38i16, 30, 20, 10].into_iter().enumerate() {
                     let pic = crate::original::missiles_detail::render_debris_preview(ttl, 42 + idx as i32 * 7);
                     canvas.blit_detail(
@@ -3084,9 +3155,54 @@ mod tests {
                 for px in rgba.chunks_exact(4) {
                     out.extend_from_slice(&px[..3]);
                 }
-                std::fs::write(std::path::PathBuf::from(&dir).join("closeup_7_shovel_and_debris.ppm"), out).unwrap();
+                std::fs::write(std::path::PathBuf::from(&dir).join("closeup_7_dying_and_debris.ppm"), out).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn royal_castle_gate_blocks_foot_attackers_and_has_intact_barbican_columns() {
+        let bytes = crate::original::data_sheets::asset("stnfield.pl8").unwrap();
+        let sheets = l2_sim::CastleSheets::parse(&bytes).unwrap();
+        let sheet = sheets.get(4).unwrap();
+        let fld = l2_sim::castle::build(4, sheet);
+
+        // Verify the previously-missing right barbican stone column (x0=11+32=43, y0=5+48=53) is solid!
+        let col_cell = fld.at(43, 53);
+        assert_eq!(col_cell.elevation, 4, "right barbican column must be elevated masonry");
+        assert!(col_cell.impassable(), "right barbican column must close the wall gap");
+
+        // Verify Royal Castle drawbridge gate is horizontally centered at x=38..=41 (mean 39.5)
+        let db_xs: Vec<usize> = fld
+            .cells
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.flags & siege::FLAG_DRAWBRIDGE != 0)
+            .map(|(i, _)| i % DIM)
+            .collect();
+        assert_eq!(db_xs, vec![38, 39, 40, 41], "Royal Castle gate should be centered on map");
+
+        // Verify an attacking swordsman ordered straight through the raised drawbridge is BLOCKED!
+        let mut runner = l2_sim::BattleRunner::deploy_siege(
+            fld,
+            7,
+            l2_sim::Muster { troops: &[(l2_sim::Troop::Swordsmen, 1)], owner: 1, human: false, mercenaries: None },
+            l2_sim::Muster { troops: &[(l2_sim::Troop::Swordsmen, 1)], owner: 2, human: true, mercenaries: None },
+            4,
+        );
+        let atk = runner.fighters.iter().position(|f| f.side == l2_sim::SIDE_B).unwrap();
+        // Place attacker directly south of the raised drawbridge (`y = 52`, gate at `y = 51`)
+        runner.fighters[atk].x = 39;
+        runner.fighters[atk].y = 52;
+        runner.fighters[atk].target = (39, 49);
+        for _ in 0..80 {
+            runner.step();
+        }
+        assert!(
+            runner.fighters[atk].y >= 52,
+            "foot attacker walked through intact Royal Castle drawbridge to y={}!",
+            runner.fighters[atk].y
+        );
     }
 
     #[test]

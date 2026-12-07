@@ -121,7 +121,19 @@ pub(crate) fn draw_troop(
             (3, s, ((pose.index as u32 + tick / 48) & 1) as u8)
         }
         Motion::Shovelling => (4, ((pose.phase % 36) / 6) as u8, 0),
-        Motion::Dying => (5, (pose.corpse / 5).min(5) as u8, (pose.index as u8) & 1),
+        Motion::Dying => {
+            // Fall over over the first ~14 ticks, lie flat on the ground for ~50 ticks,
+            // then fade cleanly away over the final ~16 ticks before the corpse clears!
+            let s = match pose.corpse {
+                0..=3 => 0,
+                4..=8 => 1,
+                9..=14 => 2,
+                15..=64 => 3,
+                65..=73 => 4,
+                _ => 5,
+            };
+            (5, s, (pose.index as u8) & 1)
+        }
     };
 
     let fallback_facing = match fighter.anim {
@@ -186,6 +198,27 @@ pub(crate) fn draw_shovelling_preview(
         aim16: facing_to_aim16(facing),
         motion: 4,
         step: step % 6,
+        combo: 0,
+    };
+    draw_cached_clipped(canvas, key, cx - 32, cy - 46, clip);
+}
+
+#[cfg(test)]
+pub(crate) fn draw_dying_preview(
+    canvas: &mut Canvas,
+    troop: Troop,
+    team: Colour,
+    facing: u8,
+    step: u8,
+    (cx, cy): (i32, i32),
+    clip: Clip,
+) {
+    let key = Key {
+        troop,
+        team,
+        aim16: facing_to_aim16(facing),
+        motion: 5,
+        step: step.min(5),
         combo: 0,
     };
     draw_cached_clipped(canvas, key, cx - 32, cy - 46, clip);
@@ -607,23 +640,28 @@ fn compute_rig_pose(troop: Troop, k: Key, pitch_deg: f32) -> RigPose {
             r.back_leg_deg = [-14.0, -20.0, -22.0, -16.0, -12.0, -12.0][i];
         }
         5 => {
-            // Dying collapse
-            let t = (k.step as f32 / 4.0).min(1.0);
+            // Dying collapse: stagger -> fall over -> hit ground -> lie flat on the ground!
+            let t = match k.step {
+                0 => 0.28,
+                1 => 0.64,
+                2 => 0.92,
+                _ => 1.0,
+            };
             let dir = if k.combo == 0 { 1.0 } else { -1.0 };
-            r.body_deg = dir * t * 84.0;
-            r.body_dx = dir * t * 4.5;
-            r.body_dy = t * 11.5;
-            r.front_leg_deg = dir * t * 62.0;
-            r.back_leg_deg = dir * t * 34.0;
-            r.front_leg_dy = t * 8.0;
-            r.back_leg_dy = t * 8.5;
-            r.weapon_deg = rest_w_deg + dir * t * 96.0;
-            r.weapon_dx = dir * t * 8.5;
-            r.weapon_dy = t * 12.5;
-            r.shield_dx = -dir * t * 3.0;
-            r.shield_dy = t * 11.0;
-            r.shield_deg = dir * t * 68.0;
-            r.dim = 1.0 - t * 0.26;
+            r.body_deg = dir * t * 92.0;
+            r.body_dx = dir * t * 5.2;
+            r.body_dy = t * 13.5;
+            r.front_leg_deg = dir * t * 86.0;
+            r.back_leg_deg = dir * t * 74.0;
+            r.front_leg_dy = t * 10.2;
+            r.back_leg_dy = t * 10.8;
+            r.weapon_deg = rest_w_deg + dir * t * 104.0;
+            r.weapon_dx = dir * t * 10.5;
+            r.weapon_dy = t * 14.2;
+            r.shield_dx = -dir * t * 4.5;
+            r.shield_dy = t * 12.8;
+            r.shield_deg = dir * t * 82.0;
+            r.dim = 1.0 - t * 0.24;
         }
         _ => {
             // Motion 6: REALISTIC PER-TROOP DEFENSIVE GUARD / SHIELD BLOCK!
@@ -1120,6 +1158,19 @@ fn paint(p: &mut Pixmap, k: Key) {
     // When actively defending (`k.motion == 6`), render raised shield IN FRONT of chest & weapon!
     if !draw_shield_before_weapon {
         paint_shield(p);
+    }
+
+    // Smooth fade-out during the final ~16 ticks a fallen corpse lies on the ground (`step >= 4`)
+    if k.motion == 5 && k.step >= 4 {
+        let fade = if k.step == 4 { 156u16 } else { 78u16 };
+        for px in p.data_mut().chunks_exact_mut(4) {
+            if px[3] > 0 {
+                px[0] = ((u16::from(px[0]) * fade) >> 8) as u8;
+                px[1] = ((u16::from(px[1]) * fade) >> 8) as u8;
+                px[2] = ((u16::from(px[2]) * fade) >> 8) as u8;
+                px[3] = ((u16::from(px[3]) * fade) >> 8) as u8;
+            }
+        }
     }
 }
 

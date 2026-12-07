@@ -622,6 +622,115 @@ fn paint_photo_siege_sprite(
     }
 }
 
+/// Render the covered Battering Ram with TWO separate layers so the wheeled rawhide-covered
+/// testudo shed remains firmly planted on the ground while ONLY the suspended iron-capped oak
+/// battering log pulls deeply backward and slams violently forward into the gate!
+#[allow(clippy::too_many_arguments)]
+fn paint_battering_ram_photo(
+    p: &mut Pixmap,
+    shed_img: &art_pack::RawImage,
+    log_img: &art_pack::RawImage,
+    cx: f32,
+    cy: f32,
+    deg: f32,
+    span_px: f32,
+    shed_dx: f32,
+    shed_dy: f32,
+    log_dy: f32,
+    liv: [f32; 3],
+    pennant_pos: (f32, f32),
+    dust_burst: Option<(f32, f32, f32)>,
+) {
+    let rad = deg.to_radians();
+    let (s, c) = rad.sin_cos();
+    let inv_scale = 1.0 / SCALE as f32;
+    let inv_span = 1.0 / span_px;
+    let data = p.data_mut();
+
+    for py in 0..PH {
+        let wy = (py as f32 + 0.5) * inv_scale - cy;
+        let row = py * PW;
+        for px in 0..PW {
+            let wx = (px as f32 + 0.5) * inv_scale - cx;
+
+            // 1. Combined pixel-exact silhouette NW->SE cast shadow (shed + sliding log!)
+            let swx = wx - 4.5;
+            let swy = wy - 4.8;
+            let slx_s = swx * c + swy * s - shed_dx;
+            let sly_s = -swx * s + swy * c - shed_dy;
+            let sh_shed = sample_raw_sprite(shed_img, slx_s * inv_span + 0.5, sly_s * inv_span + 0.5)[3];
+            let sh_log = sample_raw_sprite(log_img, slx_s * inv_span + 0.5, (sly_s - log_dy) * inv_span + 0.5)[3];
+            let sh_a = sh_shed.max(sh_log);
+            let mut out = if sh_a > 0.02 {
+                [14.0, 16.0, 14.0, (sh_a * 0.44).clamp(0.0, 0.46)]
+            } else {
+                [0.0; 4]
+            };
+
+            // 2. Local coordinates in shed space (facing UP = -Y)
+            let lx = wx * c + wy * s - shed_dx;
+            let ly = -wx * s + wy * c - shed_dy;
+
+            // 3. Sliding iron-capped oak battering log UNDERNEATH the stationary shed roof!
+            let log_fg = sample_raw_sprite(log_img, lx * inv_span + 0.5, (ly - log_dy) * inv_span + 0.5);
+            if log_fg[3] > 0.004 {
+                out = over(out, [log_fg[0], log_fg[1], log_fg[2]], log_fg[3]);
+            }
+
+            // 4. Stationary wheeled rawhide-covered timber testudo shed ON TOP!
+            let shed_fg = sample_raw_sprite(shed_img, lx * inv_span + 0.5, ly * inv_span + 0.5);
+            if shed_fg[3] > 0.004 {
+                out = over(out, [shed_fg[0], shed_fg[1], shed_fg[2]], shed_fg[3]);
+            }
+
+            // 5. Small weathered medieval team pennant ribbon on rear shed corner
+            let pdx = lx - pennant_pos.0;
+            let pdy = ly - pennant_pos.1;
+            if (0.0..=9.5).contains(&pdx) && (-3.0..=3.2).contains(&pdy) {
+                let pu = pdx / 9.5;
+                let wave = (pu * 5.2).sin() * 0.8 * pu;
+                let half_h = 2.4 * (1.0 - pu * 0.55);
+                let dv = (pdy - wave).abs();
+                if dv <= half_h {
+                    let cloth = 0.78 + 0.24 * (pu * 6.0).cos();
+                    let a = smoothstep(half_h, half_h - 0.55, dv) * 0.92;
+                    let col = [
+                        (liv[0] * cloth).clamp(16.0, 238.0),
+                        (liv[1] * cloth).clamp(16.0, 238.0),
+                        (liv[2] * cloth).clamp(16.0, 238.0),
+                    ];
+                    out = over(out, col, a);
+                }
+            }
+            if (pdx * pdx + pdy * pdy) <= 1.35 * 1.35 {
+                out = over(out, [54.0, 48.0, 42.0], 0.95);
+            }
+
+            // 6. Impact wood-splinter & dust burst right at the iron ram head when it slams the gate!
+            if let Some((bx, by, strength)) = dust_burst {
+                let ddx = lx - bx;
+                let ddy = ly - by;
+                let dd = (ddx * ddx + ddy * ddy).sqrt();
+                let rad_b = 11.5 * strength;
+                if dd < rad_b {
+                    let n = fbm2(lx * 0.45, ly * 0.45, 919);
+                    let a = (1.0 - dd / rad_b).powi(2) * (0.45 + 0.55 * n) * 0.65 * strength;
+                    out = over(out, [212.0, 198.0, 174.0], a);
+                }
+            }
+
+            if out[3] > 0.004 {
+                let a = out[3].clamp(0.0, 1.0);
+                let idx = (row + px) * 4;
+                data[idx] = (out[0].clamp(0.0, 255.0) * a) as u8;
+                data[idx + 1] = (out[1].clamp(0.0, 255.0) * a) as u8;
+                data[idx + 2] = (out[2].clamp(0.0, 255.0) * a) as u8;
+                data[idx + 3] = (a * 255.0).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
 fn paint_engine(p: &mut Pixmap, k: EngineKey) {
     let cx = W as f32 * 0.5;
     let cy = H as f32 * 0.54;
@@ -695,28 +804,31 @@ fn paint_engine(p: &mut Pixmap, k: EngineKey) {
             );
         }
         2 => {
-            // Photorealistic top-down rawhide-covered battering ram with rhythmic ramming thrust!
-            let (thrust_y, jolt_deg, burst) = if k.motion == 3 {
+            // Photorealistic covered battering ram: the wheeled rawhide shed stays firmly planted
+            // while men inside pull ONLY the heavy iron-capped oak log back and slam it forward!
+            let (log_slide_y, shed_shudder_y, burst) = if k.motion == 3 {
                 match k.step % 6 {
-                    0 => (2.4, 0.0, None),
-                    1 => (4.4, -0.6, None),                       // Wind-up draw back
-                    2 => (-1.6, 0.5, None),                       // Surging forward
-                    3 => (-5.2, 1.4, Some((0.0, -32.0, 1.05))),   // SLAM INTO GATE + dust/splinters!
-                    4 => (-2.2, -0.8, Some((0.0, -33.0, 0.55))),  // Impact rebound
-                    _ => (0.6, 0.0, None),
+                    0 => (4.5, 0.0, None),                         // Men starting to draw log back
+                    1 => (9.2, 0.0, None),                         // Pulled way back (rear butt out!)
+                    2 => (-2.5, 0.0, None),                        // Heaving log violently forward
+                    3 => (-9.0, -0.7, Some((0.0, -37.0, 1.05))),   // SLAM! ram head smashes gate!
+                    4 => (-3.5, 0.3, Some((0.0, -36.0, 0.50))),    // Rebound from gate impact
+                    _ => (1.5, 0.0, None),                         // Resetting for next heave
                 }
             } else {
                 (0.0, 0.0, None)
             };
-            paint_photo_siege_sprite(
+            paint_battering_ram_photo(
                 p,
                 art_pack::prop_siege_ram(),
+                art_pack::prop_siege_ram_log(),
                 cx,
                 cy,
-                deg + jolt_deg,
-                72.0,
+                deg,
+                70.0,
                 walk_sway,
-                walk_bob + thrust_y,
+                walk_bob + shed_shudder_y,
+                log_slide_y,
                 liv,
                 (10.0, 20.0),
                 burst,

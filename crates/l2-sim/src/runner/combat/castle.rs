@@ -19,7 +19,10 @@ impl BattleRunner {
         let is_ram = troop == Troop::BatteringRams;
 
         if flags & FLAG_DRAWBRIDGE != 0 && !is_ram {
-            return false;
+            // A raised drawbridge is a solid vertical barrier: non-ram troops cannot walk
+            // through it until a ram/catapult breaks it or the garrison lowers the bridge!
+            self.stand(i);
+            return true;
         }
 
         if flags & (FLAG_WALL | FLAG_DRAWBRIDGE) != 0 {

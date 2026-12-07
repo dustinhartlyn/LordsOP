@@ -375,13 +375,14 @@ impl Screen for BattlefieldScreen {
                     live.runner.tick,
                 );
             }
-            // Draw alive fighters back-to-front using native AoE2/EE soldiers & siege engines
+            // Draw fighters & dying corpses (corpses rendered underneath living troops so they
+            // visibly fall over and lie flat on the ground before fading away like the original game!)
             let mut order: Vec<usize> = (0..live.runner.fighters.len())
-                .filter(|&i| live.runner.is_alive(i))
+                .filter(|&i| !live.runner.corpse_gone(i))
                 .collect();
             order.sort_by_key(|&i| {
                 let f = &live.runner.fighters[i];
-                (f.y, f.x, i)
+                (live.runner.is_alive(i), f.y, f.x, i)
             });
             for i in order {
                 let figure = &live.runner.fighters[i];
@@ -430,13 +431,35 @@ impl Screen for BattlefieldScreen {
                     );
                 }
             }
-            // Draw flying arrows, crossbow bolts, fire arrows, catapult boulders, debris, fire & oil at full 3x detail!
+            // Draw flying arrows, crossbow bolts, fire arrows, catapult boulders & centered debris!
+            // Align projectile origin with tile/archer center (+TILE/2), undo DEBRIS_NUDGE (+TILE) so
+            // catapult impacts explode dead-center on the struck wall, and skip duplicate CLASS_FIRE/OIL
+            // sprites on siege tiles already rendered by the unified top-down burning-oil sheet.
             for (_, m) in live.runner.missiles.iter() {
                 if !m.is_live() {
                     continue;
                 }
-                let sx = VIEW.x + (m.x as i32 - cam.x as i32 * 32);
-                let sy = VIEW.y + (m.y as i32 - cam.y as i32 * 32);
+                let is_siege_burn = self.ground != scene::Ground::Field
+                    && (m.class == l2_sim::missile::CLASS_FIRE || m.class == l2_sim::missile::CLASS_OIL)
+                    && {
+                        let cx = (m.cell_x as usize).min(DIM - 1);
+                        let cy = (m.cell_y as usize).min(DIM - 1);
+                        let surf = live.runner.field.at(cx, cy).surface;
+                        surf == l2_sim::fire::SURFACE_BURNING
+                            || surf == l2_sim::fire::SURFACE_WOOD_BURNING
+                    };
+                if is_siege_burn {
+                    continue;
+                }
+                let (ox, oy) = if m.class == l2_sim::missile::CLASS_DEBRIS {
+                    // Undo `DEBRIS_NUDGE` (-16) and center on the struck tile (+16) = +32
+                    (TILE, TILE)
+                } else {
+                    // Center missiles on the archer/unit tile (+16, +14)
+                    (TILE / 2, TILE / 2 - 2)
+                };
+                let sx = VIEW.x + (m.x as i32 - cam.x as i32 * TILE) + ox;
+                let sy = VIEW.y + (m.y as i32 - cam.y as i32 * TILE) + oy;
                 if sx >= VIEW.x - 28 && sx < VIEW.x + VIEW.w + 28 && sy >= VIEW.y - 28 && sy < VIEW.y + VIEW.h + 28 {
                     crate::original::draw_missile(canvas, m, sx, sy);
                 }

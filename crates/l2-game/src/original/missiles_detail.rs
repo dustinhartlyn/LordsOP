@@ -299,64 +299,70 @@ fn hash_f(n: i32, seed: i32) -> f32 {
     (h & 0xffff) as f32 * (1.0 / 65535.0)
 }
 
-/// Realistic catapult masonry impact: expanding billowing limestone dust cloud +
-/// ballistic angular flying stone & splintered timber debris (zero circular spinning!).
+/// Realistic catapult masonry impact: anchored dead-center on the impact point (NO drifting/floating
+/// smoke ball!), with a ground-level pulverized stone dust burst and angular rock/timber debris
+/// blasting radially outward in all directions from the impact center!
 fn draw_debris(pix: &mut Pixmap, t: Transform, _tick: i16, ttl: i16, seed: i32) {
     let life = (f32::from(ttl) / 40.0).clamp(0.0, 1.0);
     let age = (1.0 - life).clamp(0.0, 1.0);
-    let expand = age.sqrt(); // rapid initial blast expansion that eases out
+    let expand = age.sqrt(); // sharp explosive initial blast that eases out
     let dust_alpha = (1.0 - age * age).clamp(0.0, 1.0);
 
-    // 1. Initial pulverized limestone impact puff at center
-    if age < 0.45 {
-        let flash = (1.0 - age / 0.45).clamp(0.0, 1.0);
+    // 1. Anchored impact dust burst centered directly on `(HALF, HALF)` (expands radially, never floats away!)
+    if age < 0.55 {
+        let flash = (1.0 - age / 0.55).clamp(0.0, 1.0);
         radial_glow(
             pix,
             t,
             HALF,
             HALF,
-            6.0 + expand * 9.0,
-            [224, 214, 194, (195.0 * flash) as u8],
-            [176, 166, 146, 0],
+            5.0 + expand * 10.0,
+            [218, 208, 188, (175.0 * flash) as u8],
+            [168, 158, 138, 0],
         );
     }
 
-    // 2. Multi-lobed billowing limestone & earth dust cloud expanding outward
+    // 2. Symmetric ground-level dust shockwave plumes expanding radially around the impact center
     for i in 0..8 {
-        let ang = (i as f32 * 0.7854) + (hash_f(i, seed + 11) - 0.5) * 0.55;
-        let reach = (2.2 + hash_f(i, seed + 23) * 10.5) * expand;
+        let ang = (i as f32 * std::f32::consts::FRAC_PI_4) + (hash_f(i, seed + 11) - 0.5) * 0.45;
+        let reach = (1.5 + hash_f(i, seed + 23) * 6.5) * expand;
         let px = HALF + ang.cos() * reach;
-        let py = HALF + ang.sin() * reach * 0.78 - expand * (2.5 + hash_f(i, seed + 37) * 3.5);
-        let rad = (5.2 + hash_f(i, seed + 41) * 4.2) * (0.55 + 0.75 * expand);
-        let shade = 0.76 + 0.24 * hash_f(i, seed + 59);
-        // Dust transitions from pale pulverized stone to darker gritty smoke haze
-        let r = ((196.0 - age * 72.0) * shade).clamp(64.0, 224.0) as u8;
-        let g = ((188.0 - age * 72.0) * shade).clamp(60.0, 214.0) as u8;
-        let b = ((168.0 - age * 66.0) * shade).clamp(52.0, 194.0) as u8;
-        let a = ((120.0 + hash_f(i, seed + 71) * 48.0) * dust_alpha).clamp(0.0, 210.0) as u8;
+        let py = HALF + ang.sin() * reach;
+        let rad = (3.8 + hash_f(i, seed + 41) * 3.0) * (0.55 + 0.65 * expand);
+        let shade = 0.78 + 0.22 * hash_f(i, seed + 59);
+        let r = ((188.0 - age * 52.0) * shade).clamp(76.0, 214.0) as u8;
+        let g = ((180.0 - age * 52.0) * shade).clamp(72.0, 206.0) as u8;
+        let b = ((162.0 - age * 48.0) * shade).clamp(64.0, 188.0) as u8;
+        let a = ((96.0 + hash_f(i, seed + 71) * 36.0) * dust_alpha).clamp(0.0, 150.0) as u8;
         radial_glow(pix, t, px, py, rad, [r, g, b, a], [r, g, b, 0]);
     }
 
-    // 3. Ballistic jagged angular stone chunks & dark splintered timber fragments
-    let shard_alpha = (1.0 - (age * 1.08).powi(3)).clamp(0.0, 1.0);
-    for i in 0..14 {
-        let ang = hash_f(i, seed + 101) * std::f32::consts::TAU;
-        let speed = 8.5 + hash_f(i, seed + 113) * 14.0;
-        let loft = 4.0 + hash_f(i, seed + 127) * 7.0;
-        let x = HALF + ang.cos() * speed * expand;
-        let y = HALF + ang.sin() * speed * expand * 0.68 - loft * age + age * age * 11.5;
-        let sz = 1.2 + hash_f(i, seed + 139) * 1.9;
-        let tumble = hash_f(i, seed + 151) * std::f32::consts::TAU + age * (3.5 + hash_f(i, seed + 163) * 4.5);
-        let is_wood = i >= 10;
+    // 3. 18 crisp angular limestone boulders, stone chips & splintered timber fragments blasting
+    //    radially outward from the exact impact center `(HALF, HALF)`!
+    let shard_alpha = (1.0 - (age * 1.05).powi(3)).clamp(0.0, 1.0);
+    for i in 0..18 {
+        let ang = (i as f32 * (std::f32::consts::TAU / 18.0)) + (hash_f(i, seed + 101) - 0.5) * 0.34;
+        let speed = 7.5 + hash_f(i, seed + 113) * 16.5;
+        let dist = speed * expand;
+        let x = HALF + ang.cos() * dist;
+        let y = HALF + ang.sin() * dist;
+        let sz = 1.25 + hash_f(i, seed + 139) * 2.1;
+        let tumble = hash_f(i, seed + 151) * std::f32::consts::TAU + age * (4.0 + hash_f(i, seed + 163) * 5.0);
+        let is_wood = i >= 13;
+
+        // Subtle grounded shadow right beneath each flying chunk
+        if let Some(sh) = PathBuilder::from_circle(x + 1.4, y + 1.6, sz * 0.72) {
+            fill_rgba(pix, t, &sh, [24, 22, 18, (92.0 * shard_alpha) as u8]);
+        }
 
         let mut pb = PathBuilder::new();
         let verts = if is_wood { 4 } else { 5 };
         for v in 0..verts {
             let va = tumble + v as f32 * (std::f32::consts::TAU / verts as f32);
             let rx = if is_wood {
-                if v % 2 == 0 { sz * 1.85 } else { sz * 0.42 }
+                if v % 2 == 0 { sz * 2.1 } else { sz * 0.42 }
             } else {
-                sz * (0.65 + 0.55 * hash_f(i * 7 + v, seed + 173))
+                sz * (0.62 + 0.58 * hash_f(i * 7 + v, seed + 173))
             };
             let vx = x + va.cos() * rx;
             let vy = y + va.sin() * rx;
@@ -364,15 +370,15 @@ fn draw_debris(pix: &mut Pixmap, t: Transform, _tick: i16, ttl: i16, seed: i32) 
         }
         pb.close();
         if let Some(path) = pb.finish() {
-            let a = (242.0 * shard_alpha) as u8;
+            let a = (248.0 * shard_alpha) as u8;
             let col = if is_wood {
-                [88, 58, 34, a]
+                [92, 60, 34, a]
             } else if i % 3 == 0 {
-                [178, 170, 152, a]
+                [186, 178, 162, a]
             } else if i % 3 == 1 {
-                [128, 122, 110, a]
+                [136, 130, 118, a]
             } else {
-                [86, 80, 72, a]
+                [84, 78, 70, a]
             };
             fill_rgba(pix, t, &path, col);
         }
