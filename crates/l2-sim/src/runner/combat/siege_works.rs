@@ -52,6 +52,7 @@ impl BattleRunner {
                 }
             }
             self.rebuild_blocked();
+            self.refresh_ai_surfaces();
             self.ai.breach_score += score;
             self.ai.approach_score += score;
             // `FUN_0048EE46` files each billed neighbour in the twenty-entry

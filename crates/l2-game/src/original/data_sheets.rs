@@ -409,15 +409,17 @@ fn castle_layout(i: usize) -> [Grid; 2] {
         }
     }
 
-    // Place all 12 attacker deployment spots on guaranteed open `SURFACE_FIELD` cells south of the castle
-    let atk_target_y = (south + 7).clamp(63, 72);
+    // Place all 12 attacker deployment spots cleanly along the bottom edge (`y = 75..78`)
+    // well outside defending wall archer & catapult range at battle start.
+    let atk_target_y = (MAP - 4).max(south + 10).min(MAP - 3); // y = 76
     field_cells.sort_by_key(|&(x, y)| {
+        let too_north = i32::from(y < 74);
         let row_odd = (y - atk_target_y).rem_euclid(2);
         let col_phase = (x - gate_cx - row_odd * 2).rem_euclid(5);
         let aligned = i32::from(col_phase != 0);
         let dy = (y - atk_target_y).abs();
         let dx = (x - gate_cx).abs();
-        (aligned, dy * 3 + dx, y, x)
+        (too_north, aligned, dy * 3 + dx, -y, x)
     });
     let mut atk_placed = 0usize;
     for &(fx, fy) in &field_cells {
@@ -496,10 +498,21 @@ fn castle_layout(i: usize) -> [Grid; 2] {
             }
         }
     }
-    let appr_y = (south + 5).clamp(50, 62);
-    for (kind, y) in [(0x40, 60), (0x41, 57), (0x47, 53), (0x44, appr_y)] {
-        for (lane, dx) in [-12, -4, 4, 12].into_iter().enumerate() {
-            let _ = mark(MARKER_SIDE4, kind, lane, 2, (gate_cx + dx).clamp(6, 74), y, &mut used);
+    // Spread catapult approach lanes (`0x44`, row 5) wide across the left and right outer walls
+    // rather than bunching dead-center in front of the gate.
+    let appr_y = (south + 7).clamp(52, 68);
+    let staging_y = (south + 5).clamp(50, 66);
+    let missile_y = (south + 9).clamp(54, 70);
+    let foot_y = (south + 11).clamp(56, 72);
+    for (kind, y, offsets) in [
+        (0x40, foot_y, [-14, -5, 5, 14]),
+        (0x41, missile_y, [-14, -5, 5, 14]),
+        (0x47, staging_y, [-12, -4, 4, 12]),
+        (0x44, appr_y, [-18, -10, 10, 18]),
+    ] {
+        for (lane, dx) in offsets.into_iter().enumerate() {
+            let ax = (gate_cx + dx).clamp((bp.wx0 + 1).max(6), (bp.wx1 - 1).min(74));
+            let _ = mark(MARKER_SIDE4, kind, lane, 2, ax, y, &mut used);
         }
     }
     [a, markers]

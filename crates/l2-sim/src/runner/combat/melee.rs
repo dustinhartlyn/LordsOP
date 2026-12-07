@@ -187,6 +187,27 @@ impl BattleRunner {
                     // from [`Self::enter`] for a tower.
                     if self.fighters[i].troop.is_siege() {
                         let f = &mut self.fighters[i];
+                        // A battering ram advancing on a live castle gate/drawbridge must keep
+                        // pressing forward instead of cancelling its target when bumped by an
+                        // escorting soldier right beside the gate.
+                        if f.troop == Troop::BatteringRams {
+                            let (tx, ty) = (f.target.0 as i32, f.target.1 as i32);
+                            let targeting_gate = (-1..=1).any(|dy| {
+                                (-1..=1).any(|dx| {
+                                    let (cx, cy) = (tx + dx, ty + dy);
+                                    (0..DIM as i32).contains(&cx)
+                                        && (0..DIM as i32).contains(&cy)
+                                        && self.field.cells[cy as usize * DIM + cx as usize].flags
+                                            & (crate::siege::FLAG_WALL
+                                                | crate::siege::FLAG_DRAWBRIDGE)
+                                            != 0
+                                })
+                            });
+                            if targeting_gate {
+                                f.delay = 8;
+                                return;
+                            }
+                        }
                         if chebyshev(f.x as i16, f.y as i16, f.target.0 as i16, f.target.1 as i16)
                             < 3
                         {

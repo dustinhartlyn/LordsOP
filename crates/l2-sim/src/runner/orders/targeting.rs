@@ -54,7 +54,11 @@ impl BattleRunner {
     pub(super) fn fire_tick(&mut self, i: usize) {
         self.reload_tick(i);
         let sim = self.fighters[i].sim;
-        if self.sim.figures[sim].target.is_some() {
+        let catapult_wall = self.fighters[i].troop == Troop::Catapults
+            && self
+                .catapult_wall_target(i, WeaponClass::Catapult.stats().range as i32)
+                .is_some();
+        if self.sim.figures[sim].target.is_some() || catapult_wall {
             self.shoot(i);
         }
     }
@@ -89,14 +93,15 @@ impl BattleRunner {
 
         if class == WeaponClass::Catapult {
             if let Some(wall_at) = self.catapult_wall_target(i, stats.range as i32) {
+                if let Some(fc) = facing_from_delta(
+                    wall_at.0 as i32 - self.fighters[i].x as i32,
+                    wall_at.1 as i32 - self.fighters[i].y as i32,
+                ) {
+                    self.fighters[i].facing = fc;
+                    self.fighters[i].facing_drawn = fc;
+                }
                 if counter > stats.reload {
                     self.sim.figures[sim].reload_counter = 0;
-                    if let Some(fc) = facing_from_delta(
-                        wall_at.0 as i32 - self.fighters[i].x as i32,
-                        wall_at.1 as i32 - self.fighters[i].y as i32,
-                    ) {
-                        self.fighters[i].facing = fc;
-                    }
                     self.loose(i, class, wall_at);
                 }
                 return;
@@ -173,6 +178,14 @@ impl BattleRunner {
             (f.owner, f.strength_band())
         };
         let here = (self.fighters[shooter].x, self.fighters[shooter].y);
+        if class == WeaponClass::Catapult {
+            if let Some(fc) =
+                facing_from_delta(at.0 as i32 - here.0 as i32, at.1 as i32 - here.1 as i32)
+            {
+                self.fighters[shooter].facing = fc;
+                self.fighters[shooter].facing_drawn = fc;
+            }
+        }
         let elevation = self.field.cells[here.1 as usize * DIM + here.0 as usize].elevation;
         let power = missile::band_scaled(class.stats().damage, band);
         let Some(slot) = missile::spawn(

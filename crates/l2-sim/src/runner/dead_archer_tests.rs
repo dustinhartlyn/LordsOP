@@ -60,6 +60,6 @@ fn an_enemy_arrow_lays_the_risen_archer_down_again() {
     let slot = crate::missile::spawn(&mut r.missiles, foe, WeaponClass::Bow, enemy, from, at, 50, 0).unwrap();
     let m = r.missiles.get_mut(slot);
     (m.cell_x, m.cell_y, m.ttl) = (at.0.into(), at.1.into(), 0);
-    r.missile_cell_tests(slot);
+    r.missile_cell_tests(slot, true);
     assert_eq!(r.sim.figures[sim].state, State::Dead);
 }

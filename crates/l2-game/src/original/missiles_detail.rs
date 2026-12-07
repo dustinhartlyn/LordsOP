@@ -47,9 +47,15 @@ pub(crate) fn draw_missile(canvas: &mut Canvas, m: &Missile, sx: i32, sy: i32) {
         1 => draw_arrow(&mut pix, t, vx, vy, arc, m.fire_arrow != 0, m.ticks_flown),
         2 => draw_bolt(&mut pix, t, vx, vy, arc, m.fire_arrow != 0, m.ticks_flown),
         3 => draw_boulder(&mut pix, t, vx, vy, arc, m.ticks_flown),
-        CLASS_DEBRIS => draw_debris(&mut pix, t, m.ticks_flown, m.ttl),
+        CLASS_DEBRIS => draw_debris(
+            &mut pix,
+            t,
+            m.ticks_flown,
+            m.ttl,
+            (m.x as i32).wrapping_mul(31) ^ (m.y as i32).wrapping_mul(17),
+        ),
         CLASS_FIRE => draw_fire(&mut pix, t, m.ticks_flown, m.x as i32 ^ m.y as i32),
-        CLASS_OIL => draw_oil(&mut pix, t, m.ticks_flown),
+        CLASS_OIL => draw_oil(&mut pix, t, m.ticks_flown, m.x as i32 ^ m.y as i32),
         _ => draw_arrow(&mut pix, t, vx, vy, arc, m.fire_arrow != 0, m.ticks_flown),
     }
 
@@ -284,54 +290,166 @@ fn draw_boulder(pix: &mut Pixmap, t: Transform, vx: f32, vy: f32, arc: f32, tick
     }
 }
 
-fn draw_debris(pix: &mut Pixmap, t: Transform, tick: i16, ttl: i16) {
-    let fade = (f32::from(ttl) / 40.0).clamp(0.15, 1.0);
-    radial_glow(
-        pix,
-        t,
-        HALF,
-        HALF,
-        12.0,
-        [168, 158, 138, (125.0 * fade) as u8],
-        [140, 132, 114, 0],
-    );
-    for i in 0..6 {
-        let a = i as f32 * 1.05 + tick as f32 * 0.12;
-        let d = 3.0 + (i as f32 * 1.7) + (1.0 - fade) * 5.0;
-        let x = HALF + a.cos() * d;
-        let y = HALF + a.sin() * d * 0.7;
-        if let Some(chip) = PathBuilder::from_circle(x, y, 1.8) {
-            fill_rgba(pix, t, &chip, [142, 134, 116, (235.0 * fade) as u8]);
-        }
-    }
+#[inline]
+fn hash_f(n: i32, seed: i32) -> f32 {
+    let mut h = (n as u32).wrapping_mul(0x9e37_79b1) ^ (seed as u32).wrapping_mul(0x85eb_ca77);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    h ^= h >> 12;
+    (h & 0xffff) as f32 * (1.0 / 65535.0)
 }
 
-fn draw_fire(pix: &mut Pixmap, t: Transform, tick: i16, seed: i32) {
-    let flick = ((tick as f32 * 0.45 + seed as f32).sin()) * 1.6;
-    // Soft dark rising smoke plume
-    radial_glow(pix, t, HALF + flick * 0.5, HALF - 8.5, 9.5, [48, 42, 38, 135], [48, 42, 38, 0]);
-    // Outer warm firelight halo
-    radial_glow(pix, t, HALF, HALF, 10.5, [242, 106, 24, 175], [242, 64, 12, 0]);
-    // Three dancing flame tongues
-    for (ox, oy, h) in [(-3.0, 1.0, 7.5), (0.0, 0.0, 10.5), (3.2, 1.5, 6.8)] {
-        let sway = ((tick as f32 * 0.6 + ox + seed as f32).sin()) * 1.5;
+/// Realistic catapult masonry impact: expanding billowing limestone dust cloud +
+/// ballistic angular flying stone & splintered timber debris (zero circular spinning!).
+fn draw_debris(pix: &mut Pixmap, t: Transform, _tick: i16, ttl: i16, seed: i32) {
+    let life = (f32::from(ttl) / 40.0).clamp(0.0, 1.0);
+    let age = (1.0 - life).clamp(0.0, 1.0);
+    let expand = age.sqrt(); // rapid initial blast expansion that eases out
+    let dust_alpha = (1.0 - age * age).clamp(0.0, 1.0);
+
+    // 1. Initial pulverized limestone impact puff at center
+    if age < 0.45 {
+        let flash = (1.0 - age / 0.45).clamp(0.0, 1.0);
+        radial_glow(
+            pix,
+            t,
+            HALF,
+            HALF,
+            6.0 + expand * 9.0,
+            [224, 214, 194, (195.0 * flash) as u8],
+            [176, 166, 146, 0],
+        );
+    }
+
+    // 2. Multi-lobed billowing limestone & earth dust cloud expanding outward
+    for i in 0..8 {
+        let ang = (i as f32 * 0.7854) + (hash_f(i, seed + 11) - 0.5) * 0.55;
+        let reach = (2.2 + hash_f(i, seed + 23) * 10.5) * expand;
+        let px = HALF + ang.cos() * reach;
+        let py = HALF + ang.sin() * reach * 0.78 - expand * (2.5 + hash_f(i, seed + 37) * 3.5);
+        let rad = (5.2 + hash_f(i, seed + 41) * 4.2) * (0.55 + 0.75 * expand);
+        let shade = 0.76 + 0.24 * hash_f(i, seed + 59);
+        // Dust transitions from pale pulverized stone to darker gritty smoke haze
+        let r = ((196.0 - age * 72.0) * shade).clamp(64.0, 224.0) as u8;
+        let g = ((188.0 - age * 72.0) * shade).clamp(60.0, 214.0) as u8;
+        let b = ((168.0 - age * 66.0) * shade).clamp(52.0, 194.0) as u8;
+        let a = ((120.0 + hash_f(i, seed + 71) * 48.0) * dust_alpha).clamp(0.0, 210.0) as u8;
+        radial_glow(pix, t, px, py, rad, [r, g, b, a], [r, g, b, 0]);
+    }
+
+    // 3. Ballistic jagged angular stone chunks & dark splintered timber fragments
+    let shard_alpha = (1.0 - (age * 1.08).powi(3)).clamp(0.0, 1.0);
+    for i in 0..14 {
+        let ang = hash_f(i, seed + 101) * std::f32::consts::TAU;
+        let speed = 8.5 + hash_f(i, seed + 113) * 14.0;
+        let loft = 4.0 + hash_f(i, seed + 127) * 7.0;
+        let x = HALF + ang.cos() * speed * expand;
+        let y = HALF + ang.sin() * speed * expand * 0.68 - loft * age + age * age * 11.5;
+        let sz = 1.2 + hash_f(i, seed + 139) * 1.9;
+        let tumble = hash_f(i, seed + 151) * std::f32::consts::TAU + age * (3.5 + hash_f(i, seed + 163) * 4.5);
+        let is_wood = i >= 10;
+
         let mut pb = PathBuilder::new();
-        pb.move_to(HALF + ox - 2.6, HALF + oy + 2.0);
-        pb.quad_to(HALF + ox - 2.2, HALF + oy - h * 0.5, HALF + ox + sway, HALF + oy - h);
-        pb.quad_to(HALF + ox + 2.2, HALF + oy - h * 0.5, HALF + ox + 2.6, HALF + oy + 2.0);
+        let verts = if is_wood { 4 } else { 5 };
+        for v in 0..verts {
+            let va = tumble + v as f32 * (std::f32::consts::TAU / verts as f32);
+            let rx = if is_wood {
+                if v % 2 == 0 { sz * 1.85 } else { sz * 0.42 }
+            } else {
+                sz * (0.65 + 0.55 * hash_f(i * 7 + v, seed + 173))
+            };
+            let vx = x + va.cos() * rx;
+            let vy = y + va.sin() * rx;
+            if v == 0 { pb.move_to(vx, vy); } else { pb.line_to(vx, vy); }
+        }
         pb.close();
-        if let Some(p) = pb.finish() {
-            fill_rgba(pix, t, &p, [246, 124, 26, 235]);
+        if let Some(path) = pb.finish() {
+            let a = (242.0 * shard_alpha) as u8;
+            let col = if is_wood {
+                [88, 58, 34, a]
+            } else if i % 3 == 0 {
+                [178, 170, 152, a]
+            } else if i % 3 == 1 {
+                [128, 122, 110, a]
+            } else {
+                [86, 80, 72, a]
+            };
+            fill_rgba(pix, t, &path, col);
         }
     }
-    radial_glow(pix, t, HALF + flick * 0.3, HALF - 1.5, 3.6, [255, 244, 172, 245], [255, 180, 48, 0]);
 }
 
-fn draw_oil(pix: &mut Pixmap, t: Transform, tick: i16) {
-    let pulse = ((tick as f32 * 0.5).sin()) * 1.2;
-    radial_glow(pix, t, HALF, HALF, 9.0 + pulse, [36, 28, 22, 220], [36, 28, 22, 0]);
-    radial_glow(pix, t, HALF, HALF - 1.0, 5.2, [248, 132, 32, 225], [248, 72, 14, 0]);
-    radial_glow(pix, t, HALF, HALF - 1.5, 2.2, [255, 232, 140, 240], [255, 160, 40, 0]);
+/// Translucent smoky burning oil/field fire wisps (zero solid cartoon triangles!).
+fn draw_fire(pix: &mut Pixmap, t: Transform, tick: i16, seed: i32) {
+    let tf = tick as f32 * 0.24;
+    // Delicate rising dark oily smoke wisps
+    for i in 0..3 {
+        let sway = (tf * 0.7 + i as f32 * 2.1 + seed as f32).sin() * 2.4;
+        radial_glow(
+            pix,
+            t,
+            HALF + sway + (i as f32 - 1.0) * 3.0,
+            HALF - 6.0 - i as f32 * 2.6,
+            6.5 + i as f32 * 1.4,
+            [28, 22, 18, 62],
+            [28, 22, 18, 0],
+        );
+    }
+    // Translucent ambient oil-fire warmth over ground
+    radial_glow(pix, t, HALF, HALF + 1.0, 12.5, [214, 72, 14, 88], [180, 42, 8, 0]);
+    // Organic wispy multi-layered translucent flame licks (never opaque solid triangles)
+    for i in 0..5 {
+        let fi = i as f32;
+        let ox = (hash_f(i, seed + 211) - 0.5) * 11.0;
+        let oy = (hash_f(i, seed + 223) - 0.5) * 5.0;
+        let sway = (tf * (1.1 + fi * 0.17) + fi * 1.9 + seed as f32).sin() * 2.1;
+        let rise = 3.5 + ((tf * 1.3 + fi * 2.3).sin() * 0.5 + 0.5) * 4.5;
+        radial_glow(
+            pix,
+            t,
+            HALF + ox + sway * 0.5,
+            HALF + oy - rise * 0.45,
+            4.8 + hash_f(i, seed + 239) * 2.2,
+            [244, 118, 22, 152],
+            [220, 56, 10, 0],
+        );
+        radial_glow(
+            pix,
+            t,
+            HALF + ox + sway * 0.75,
+            HALF + oy - rise * 0.25,
+            2.4 + hash_f(i, seed + 251) * 1.2,
+            [255, 224, 122, 178],
+            [248, 146, 30, 0],
+        );
+    }
+}
+
+/// Translucent blazing poured oil splash & curling dark pitch flames.
+fn draw_oil(pix: &mut Pixmap, t: Transform, tick: i16, seed: i32) {
+    let tf = tick as f32 * 0.30;
+    // Translucent dark glistening burning pitch slick (terrain stays visible underneath!)
+    radial_glow(pix, t, HALF, HALF + 1.0, 13.0, [26, 18, 14, 108], [26, 18, 14, 0]);
+    for i in 0..5 {
+        let ang = hash_f(i, seed + 307) * std::f32::consts::TAU;
+        let d = 2.0 + hash_f(i, seed + 313) * 6.5;
+        let sway = (tf + i as f32 * 1.7).sin() * 1.6;
+        let px = HALF + ang.cos() * d + sway * 0.4;
+        let py = HALF + ang.sin() * d * 0.7 - 1.5;
+        radial_glow(pix, t, px, py, 5.2, [238, 92, 16, 142], [190, 40, 8, 0]);
+        radial_glow(pix, t, px + sway * 0.3, py - 1.2, 2.5, [255, 218, 112, 165], [248, 132, 24, 0]);
+    }
+    // Thin oily smoke wisp rising above the splash
+    radial_glow(pix, t, HALF + (tf * 0.6).sin() * 2.0, HALF - 7.0, 7.2, [24, 20, 18, 66], [24, 20, 18, 0]);
+}
+
+#[cfg(test)]
+pub(crate) fn render_debris_preview(ttl: i16, seed: i32) -> Pixmap {
+    let pw = (STAMP * SCALE) as u32;
+    let mut pix = Pixmap::new(pw, pw).unwrap();
+    let t = Transform::from_scale(SCALE as f32, SCALE as f32);
+    draw_debris(&mut pix, t, 40 - ttl, ttl, seed);
+    pix
 }
 
 fn fill_rgba(pix: &mut Pixmap, t: Transform, path: &tiny_skia::Path, rgba: [u8; 4]) {

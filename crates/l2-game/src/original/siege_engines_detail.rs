@@ -81,29 +81,33 @@ pub(crate) fn draw_siege_engine(
     let (motion, step) = match fighter.anim {
         Motion::Walking => (1u8, ((pose.phase / 3) % 8) as u8),
         Motion::Attacking | Motion::Shooting => {
+            // Drive siege engine operating cycles directly from `tick` (offset per engine index)
+            // because `BattleRunner::siege_pose` only advances `phase` for Boiling Oil — previously
+            // freezing Battering Rams and Catapults on frame 0 after their very first hit!
             let s = match kind {
                 0 => {
-                    let t = (pose.swing as u32) % 36;
+                    let t = tick.wrapping_add(pose.index as u32 * 11) % 42;
                     match t {
-                        0..=5 => 2,
-                        6..=11 => 3,
-                        12..=17 => 4,
-                        18..=23 => 5,
-                        24..=29 => 0,
-                        _ => 1,
+                        0..=6 => 0,
+                        7..=13 => 1,
+                        14..=19 => 2,
+                        20..=26 => 3,
+                        27..=33 => 4,
+                        _ => 5,
                     }
                 }
                 2 => {
-                    let t = (pose.swing as u32) % 36;
+                    let t = tick.wrapping_add(pose.index as u32 * 7) % 36;
                     match t {
-                        0..=5 => 3,
-                        6..=11 => 4,
-                        12..=17 => 5,
-                        18..=23 => 0,
-                        24..=29 => 1,
-                        _ => 2,
+                        0..=5 => 0,
+                        6..=11 => 1,
+                        12..=16 => 2,
+                        17..=22 => 3,
+                        23..=29 => 4,
+                        _ => 5,
                     }
                 }
+                1 => ((tick.wrapping_add(pose.index as u32 * 5) / 6) % 6) as u8,
                 _ => ((pose.swing as u32 / 5) % 6) as u8,
             };
             (3, s)
@@ -467,11 +471,269 @@ where
     }
 }
 
+/// Bilinear sample of a straight-RGBA embedded sprite (`u, v` in `0.0..=1.0`), returning
+/// `[r, g, b, a]` where `r,g,b in 0..255` and `a in 0..1`.
+#[inline]
+fn sample_raw_sprite(img: &art_pack::RawImage, u: f32, v: f32) -> [f32; 4] {
+    if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+        return [0.0; 4];
+    }
+    let fx = u * (img.width - 1) as f32;
+    let fy = v * (img.height - 1) as f32;
+    let x0 = fx.floor() as usize;
+    let y0 = fy.floor() as usize;
+    let x1 = (x0 + 1).min(img.width - 1);
+    let y1 = (y0 + 1).min(img.height - 1);
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+
+    let at = |x: usize, y: usize| -> [f32; 4] {
+        let i = (y * img.width + x) * 4;
+        let a = f32::from(img.rgba[i + 3]) * (1.0 / 255.0);
+        // Interpolate in premultiplied RGB so transparent edge pixels never bleed dark halos!
+        [
+            f32::from(img.rgba[i]) * a,
+            f32::from(img.rgba[i + 1]) * a,
+            f32::from(img.rgba[i + 2]) * a,
+            a,
+        ]
+    };
+    let a = at(x0, y0);
+    let b = at(x1, y0);
+    let c = at(x0, y1);
+    let d = at(x1, y1);
+    let mut pm = [0.0f32; 4];
+    for ch in 0..4 {
+        let top = a[ch] + (b[ch] - a[ch]) * tx;
+        let bot = c[ch] + (d[ch] - c[ch]) * tx;
+        pm[ch] = top + (bot - top) * ty;
+    }
+    if pm[3] <= 0.004 {
+        return [0.0; 4];
+    }
+    let inv = 1.0 / pm[3];
+    [
+        (pm[0] * inv).clamp(0.0, 255.0),
+        (pm[1] * inv).clamp(0.0, 255.0),
+        (pm[2] * inv).clamp(0.0, 255.0),
+        pm[3].clamp(0.0, 1.0),
+    ]
+}
+
+/// Render a photorealistic embedded top-down siege engine sprite (`catapult`, `ram`, or `tower`)
+/// with exact rotated silhouette NW->SE cast shadow, subtle weathered team heraldic pennant,
+/// and live walking/recoil/ramming motion!
+#[allow(clippy::too_many_arguments)]
+fn paint_photo_siege_sprite(
+    p: &mut Pixmap,
+    img: &art_pack::RawImage,
+    cx: f32,
+    cy: f32,
+    deg: f32,
+    span_px: f32,
+    local_dx: f32,
+    local_dy: f32,
+    liv: [f32; 3],
+    pennant_pos: (f32, f32),
+    dust_burst: Option<(f32, f32, f32)>,
+) {
+    let rad = deg.to_radians();
+    let (s, c) = rad.sin_cos();
+    let inv_scale = 1.0 / SCALE as f32;
+    let inv_span = 1.0 / span_px;
+    let data = p.data_mut();
+
+    for py in 0..PH {
+        let wy = (py as f32 + 0.5) * inv_scale - cy;
+        let row = py * PW;
+        for px in 0..PW {
+            let wx = (px as f32 + 0.5) * inv_scale - cx;
+
+            // 1. Pixel-exact silhouette cast shadow offset SE (+4.5, +4.8) in world space
+            let swx = wx - 4.5;
+            let swy = wy - 4.8;
+            let slx = swx * c + swy * s - local_dx;
+            let sly = -swx * s + swy * c - local_dy;
+            let su = slx * inv_span + 0.5;
+            let sv = sly * inv_span + 0.5;
+            let sh_a = sample_raw_sprite(img, su, sv)[3];
+            let mut out = if sh_a > 0.02 {
+                [14.0, 16.0, 14.0, (sh_a * 0.44).clamp(0.0, 0.46)]
+            } else {
+                [0.0; 4]
+            };
+
+            // 2. Inverse-rotate world offset into local sprite space (facing UP = -Y)
+            let lx = wx * c + wy * s - local_dx;
+            let ly = -wx * s + wy * c - local_dy;
+            let u = lx * inv_span + 0.5;
+            let v = ly * inv_span + 0.5;
+            let fg = sample_raw_sprite(img, u, v);
+            if fg[3] > 0.004 {
+                out = over(out, [fg[0], fg[1], fg[2]], fg[3]);
+            }
+
+            // 3. Small weathered medieval team pennant ribbon on engine corner for clear side ID
+            let pdx = lx - pennant_pos.0;
+            let pdy = ly - pennant_pos.1;
+            if (0.0..=9.5).contains(&pdx) && (-3.0..=3.2).contains(&pdy) {
+                let pu = pdx / 9.5;
+                let wave = (pu * 5.2).sin() * 0.8 * pu;
+                let half_h = 2.4 * (1.0 - pu * 0.55);
+                let dv = (pdy - wave).abs();
+                if dv <= half_h {
+                    let cloth = 0.78 + 0.24 * (pu * 6.0).cos();
+                    let a = smoothstep(half_h, half_h - 0.55, dv) * 0.92;
+                    let col = [
+                        (liv[0] * cloth).clamp(16.0, 238.0),
+                        (liv[1] * cloth).clamp(16.0, 238.0),
+                        (liv[2] * cloth).clamp(16.0, 238.0),
+                    ];
+                    out = over(out, col, a);
+                }
+            }
+            // Tiny iron/wood pennant pin
+            if (pdx * pdx + pdy * pdy) <= 1.35 * 1.35 {
+                out = over(out, [54.0, 48.0, 42.0], 0.95);
+            }
+
+            // 4. Optional dust / timber-splinter burst right on firing or ram gate-slam frame!
+            if let Some((bx, by, strength)) = dust_burst {
+                let ddx = lx - bx;
+                let ddy = ly - by;
+                let dd = (ddx * ddx + ddy * ddy).sqrt();
+                let rad_b = 11.5 * strength;
+                if dd < rad_b {
+                    let n = fbm2(lx * 0.45, ly * 0.45, 919);
+                    let a = (1.0 - dd / rad_b).powi(2) * (0.45 + 0.55 * n) * 0.62 * strength;
+                    out = over(out, [210.0, 198.0, 174.0], a);
+                }
+            }
+
+            if out[3] > 0.004 {
+                let a = out[3].clamp(0.0, 1.0);
+                let idx = (row + px) * 4;
+                data[idx] = (out[0].clamp(0.0, 255.0) * a) as u8;
+                data[idx + 1] = (out[1].clamp(0.0, 255.0) * a) as u8;
+                data[idx + 2] = (out[2].clamp(0.0, 255.0) * a) as u8;
+                data[idx + 3] = (a * 255.0).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
 fn paint_engine(p: &mut Pixmap, k: EngineKey) {
     let cx = W as f32 * 0.5;
     let cy = H as f32 * 0.54;
     let liv = LIVERY[k.team as usize];
 
+    if k.motion == 5 {
+        paint_destroyed_engine(p, cx, cy, k.kind, liv, k.step);
+        return;
+    }
+
+    let deg = k.facing as f32 * 45.0;
+    let walk_bob = if k.motion == 1 {
+        ((k.step as f32) * std::f32::consts::FRAC_PI_4).sin() * 0.85
+    } else {
+        0.0
+    };
+    let walk_sway = if k.motion == 1 {
+        ((k.step as f32) * std::f32::consts::FRAC_PI_4).cos() * 0.65
+    } else {
+        0.0
+    };
+
+    match k.kind {
+        0 => {
+            // Photorealistic top-down weathered oak onager catapult!
+            let (recoil_y, recoil_deg, burst) = if k.motion == 3 {
+                match k.step % 6 {
+                    0 => (0.6, 0.0, None),
+                    1 => (1.4, -0.8, None),
+                    2 => (3.8, 1.8, Some((0.0, -24.0, 1.0))), // FIRE! crisp carriage kickback + dust
+                    3 => (2.4, -1.0, Some((0.0, -26.0, 0.55))),
+                    4 => (1.0, 0.4, None),
+                    _ => (0.0, 0.0, None),
+                }
+            } else {
+                (0.0, 0.0, None)
+            };
+            paint_photo_siege_sprite(
+                p,
+                art_pack::prop_siege_catapult(),
+                cx,
+                cy,
+                deg + recoil_deg,
+                70.0,
+                walk_sway,
+                walk_bob + recoil_y,
+                liv,
+                (15.0, -24.0),
+                burst,
+            );
+        }
+        1 => {
+            // Photorealistic top-down weathered slate-roofed medieval siege tower!
+            let dock_surge = if k.motion == 3 {
+                [0.0, -1.2, -2.6, -3.4, -2.8, -1.2][(k.step as usize) % 6]
+            } else {
+                0.0
+            };
+            paint_photo_siege_sprite(
+                p,
+                art_pack::prop_siege_tower(),
+                cx,
+                cy,
+                deg,
+                74.0,
+                walk_sway * 0.8,
+                walk_bob + dock_surge,
+                liv,
+                (1.5, -18.0),
+                None,
+            );
+        }
+        2 => {
+            // Photorealistic top-down rawhide-covered battering ram with rhythmic ramming thrust!
+            let (thrust_y, jolt_deg, burst) = if k.motion == 3 {
+                match k.step % 6 {
+                    0 => (2.4, 0.0, None),
+                    1 => (4.4, -0.6, None),                       // Wind-up draw back
+                    2 => (-1.6, 0.5, None),                       // Surging forward
+                    3 => (-5.2, 1.4, Some((0.0, -32.0, 1.05))),   // SLAM INTO GATE + dust/splinters!
+                    4 => (-2.2, -0.8, Some((0.0, -33.0, 0.55))),  // Impact rebound
+                    _ => (0.6, 0.0, None),
+                }
+            } else {
+                (0.0, 0.0, None)
+            };
+            paint_photo_siege_sprite(
+                p,
+                art_pack::prop_siege_ram(),
+                cx,
+                cy,
+                deg + jolt_deg,
+                72.0,
+                walk_sway,
+                walk_bob + thrust_y,
+                liv,
+                (10.0, 20.0),
+                burst,
+            );
+        }
+        _ => {
+            // Already-praised realistic hammered cast-iron boiling oil cauldron!
+            paint_boiling_oil(p, cx, cy, k.facing, k.motion, k.step, liv);
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn _unused_legacy_engine_dispatch(p: &mut Pixmap, k: EngineKey) {
+    let cx = W as f32 * 0.5;
+    let cy = H as f32 * 0.54;
+    let liv = LIVERY[k.team as usize];
     if k.motion == 5 {
         paint_destroyed_engine(p, cx, cy, k.kind, liv, k.step);
         return;

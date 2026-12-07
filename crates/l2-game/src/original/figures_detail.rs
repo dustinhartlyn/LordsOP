@@ -170,6 +170,27 @@ pub(crate) fn draw_map_troop(
     draw_cached_clipped(canvas, key, cx - 32, cy - 46, clip);
 }
 
+#[cfg(test)]
+pub(crate) fn draw_shovelling_preview(
+    canvas: &mut Canvas,
+    troop: Troop,
+    team: Colour,
+    facing: u8,
+    step: u8,
+    (cx, cy): (i32, i32),
+    clip: Clip,
+) {
+    let key = Key {
+        troop,
+        team,
+        aim16: facing_to_aim16(facing),
+        motion: 4,
+        step: step % 6,
+        combo: 0,
+    };
+    draw_cached_clipped(canvas, key, cx - 32, cy - 46, clip);
+}
+
 fn draw_cached_clipped(canvas: &mut Canvas, key: Key, ox: i32, oy: i32, clip: Clip) {
     if !canvas.has_detail() {
         return;
@@ -576,14 +597,14 @@ fn compute_rig_pose(troop: Troop, k: Key, pitch_deg: f32) -> RigPose {
             }
         }
         4 => {
-            // Shovelling / Filling moat
+            // Shovelling / Filling moat: deeply bent over forward like original Lords II,
+            // bracing legs wide while plunging spade, heaving dark wet mud, and tossing forward.
             let i = (k.step as usize) % 6;
-            r.body_deg = [6.0, 18.0, 24.0, 14.0, 4.0, 6.0][i];
-            r.body_dy = [0.5, 2.0, 2.8, 1.5, 0.2, 0.5][i];
-            r.weapon_deg = [34.0, 64.0, 78.0, 42.0, 18.0, 30.0][i];
-            r.weapon_dy = [1.0, 3.5, 4.5, 1.5, -1.0, 0.5][i];
-            r.front_leg_deg = [8.0, 16.0, 20.0, 14.0, 8.0, 8.0][i];
-            r.back_leg_deg = [-8.0, -14.0, -18.0, -12.0, -8.0, -8.0][i];
+            r.body_deg = [24.0, 38.0, 44.0, 32.0, 18.0, 22.0][i];
+            r.body_dx = [1.0, 2.2, 2.8, 2.0, 1.2, 0.8][i];
+            r.body_dy = [2.4, 4.4, 5.4, 3.8, 2.0, 2.2][i];
+            r.front_leg_deg = [14.0, 22.0, 24.0, 18.0, 14.0, 12.0][i];
+            r.back_leg_deg = [-14.0, -20.0, -22.0, -16.0, -12.0, -12.0][i];
         }
         5 => {
             // Dying collapse
@@ -850,7 +871,25 @@ fn paint(p: &mut Pixmap, k: Key) {
     let shx = bx + (shield_ox + rig.shield_dx) * sx_sign;
     let shy = foot_y + shield_oy + rig.body_dy + rig.shield_dy;
 
-    let (far_hand, near_hand) = if rig.ranged_melee {
+    let shovelling = k.motion == 4 && !mounted;
+    let shov_phase = (k.step as usize) % 6;
+    let shov_top = (
+        bx + [1.2, 3.6, 5.0, 3.2, 4.6, 1.8][shov_phase] * sx_sign,
+        foot_y - [19.0, 16.0, 14.2, 17.5, 19.0, 19.4][shov_phase],
+    );
+    let shov_tip = (
+        bx + [11.2, 14.6, 16.2, 15.2, 17.8, 12.0][shov_phase] * sx_sign,
+        foot_y - [7.2, 1.8, 0.4, 5.8, 10.6, 8.0][shov_phase],
+    );
+
+    let (far_hand, near_hand) = if shovelling {
+        // Both hands firmly grip the shovel: far hand mid-shaft, near hand on upper D-handle!
+        let fhx = shov_top.0 + (shov_tip.0 - shov_top.0) * 0.46;
+        let fhy = shov_top.1 + (shov_tip.1 - shov_top.1) * 0.46;
+        let nhx = shov_top.0 + (shov_tip.0 - shov_top.0) * 0.08;
+        let nhy = shov_top.1 + (shov_tip.1 - shov_top.1) * 0.08;
+        ((fhx, fhy), (nhx, nhy))
+    } else if rig.ranged_melee {
         // Archer & Crossbowman in melee: off-hand holds buckler, weapon hand grips steel knife hilt!
         ((shx - 1.2 * sx_sign, shy + 0.8), knife_pt(-1.6, 0.0))
     } else {
@@ -934,7 +973,8 @@ fn paint(p: &mut Pixmap, k: Key) {
     let fwd = if mounted { -sx_sign } else { sx_sign };
 
     // 2b. Far/Off-hand Articulated IK Arm behind torso (for shield/bow/forward shaft grip!)
-    let far_arm_in_front = matches!(k.troop, Troop::Peasants | Troop::Pikemen) || k.motion == 6;
+    let far_arm_in_front =
+        matches!(k.troop, Troop::Peasants | Troop::Pikemen) || k.motion == 6 || shovelling;
     if !far_arm_in_front && k.motion != 5 {
         draw_ik_arm(
             p,
@@ -967,9 +1007,12 @@ fn paint(p: &mut Pixmap, k: Key) {
         body_rad,
     );
 
-    // 4. Shield (Maceman buckler, Swordsman/Knight heraldic kite shield, OR Archer/Crossbowman small melee buckler!)
+    // 4. Shield (hidden/stowed when shovelling moat dirt with both hands!)
     let draw_shield_before_weapon = k.motion != 6;
     let paint_shield = |p: &mut Pixmap| {
+        if shovelling {
+            return;
+        }
         if matches!(k.troop, Troop::Macemen | Troop::Swordsmen | Troop::Knights) {
             blit_part(
                 p,
@@ -1011,8 +1054,11 @@ fn paint(p: &mut Pixmap, k: Key) {
         paint_shield(p);
     }
 
-    // 5. Weapon — either drawn steel combat knife (for Archer/Crossbowman in melee) or troop's primary weapon!
-    if rig.ranged_melee {
+    // 5. Tool/Weapon — wooden-handled iron spade shovel when digging moats, drawn combat knife
+    //    for archers/crossbowmen in melee, or the soldier's primary weapon!
+    if shovelling {
+        draw_shovel(p, shov_top, shov_tip, sx_sign, shov_phase);
+    } else if rig.ranged_melee {
         draw_combat_knife(p, kx, ky, sx_sign, rig.weapon_deg);
     } else {
         blit_part(
@@ -1269,6 +1315,155 @@ fn draw_ik_arm(
         let hi = scale_rgb(hand_col, 1.28);
         paint.set_color_rgba8(hi[0], hi[1], hi[2], 175);
         p.fill_path(&knuckle, &paint, FillRule::Winding, t, None);
+    }
+}
+
+/// Realistic medieval wooden-handled iron spade shovel held in both hands while filling moats.
+/// Shows dark wet mud heaped on the iron blade when scooping and flying dark clods when tossing!
+fn draw_shovel(p: &mut Pixmap, top: (f32, f32), tip: (f32, f32), sx_sign: f32, phase: usize) {
+    let t = Transform::from_scale(SCALE as f32, SCALE as f32);
+    let mut paint = Paint { anti_alias: true, ..Paint::default() };
+
+    let dx = tip.0 - top.0;
+    let dy = tip.1 - top.1;
+    let len = dx.hypot(dy).max(1.0);
+    let ux = dx / len;
+    let uy = dy / len;
+    // Perpendicular unit vector pointing slightly upward/right for cross-handle & blade width
+    let px = -uy;
+    let py = ux;
+
+    let pt = |along: f32, across: f32| (top.0 + ux * along + px * across, top.1 + uy * along + py * across);
+
+    // 1. Weathered ash hardwood cross-handle (T-grip) at the upper end
+    let grip_a = pt(-0.4, -2.4);
+    let grip_b = pt(-0.4, 2.4);
+    let mut pb = PathBuilder::new();
+    pb.move_to(grip_a.0, grip_a.1);
+    pb.line_to(grip_b.0, grip_b.1);
+    if let Some(path) = pb.finish() {
+        paint.set_color_rgba8(58, 38, 22, 255);
+        p.stroke_path(
+            &path,
+            &paint,
+            &Stroke { width: 2.1, line_cap: LineCap::Round, ..Stroke::default() },
+            t,
+            None,
+        );
+        paint.set_color_rgba8(136, 98, 60, 255);
+        p.stroke_path(
+            &path,
+            &paint,
+            &Stroke { width: 1.2, line_cap: LineCap::Round, ..Stroke::default() },
+            t,
+            None,
+        );
+    }
+
+    // 2. Long weathered wooden shaft extending down to iron socket
+    let sock = pt(len - 5.2, 0.0);
+    let mut pb = PathBuilder::new();
+    pb.move_to(top.0, top.1);
+    pb.line_to(sock.0, sock.1);
+    if let Some(path) = pb.finish() {
+        paint.set_color_rgba8(52, 34, 18, 255);
+        p.stroke_path(
+            &path,
+            &paint,
+            &Stroke { width: 2.2, line_cap: LineCap::Round, ..Stroke::default() },
+            t,
+            None,
+        );
+        paint.set_color_rgba8(126, 88, 52, 255);
+        p.stroke_path(
+            &path,
+            &paint,
+            &Stroke { width: 1.35, line_cap: LineCap::Round, ..Stroke::default() },
+            t,
+            None,
+        );
+    }
+    // Sunlit upper ridge along wooden shaft
+    let mut pb = PathBuilder::new();
+    pb.move_to(top.0 - 0.35, top.1 - 0.35);
+    pb.line_to(sock.0 - 0.35, sock.1 - 0.35);
+    if let Some(path) = pb.finish() {
+        paint.set_color_rgba8(168, 128, 82, 165);
+        p.stroke_path(
+            &path,
+            &paint,
+            &Stroke { width: 0.55, line_cap: LineCap::Round, ..Stroke::default() },
+            t,
+            None,
+        );
+    }
+
+    // 3. Forged dark iron socket collar + pointed rounded iron spade blade
+    let blade_pts = [
+        pt(len - 5.8, -1.1),
+        pt(len - 4.4, -3.1),
+        pt(len - 1.2, -2.8),
+        pt(len + 1.8, 0.0),
+        pt(len - 1.2, 2.8),
+        pt(len - 4.4, 3.1),
+        pt(len - 5.8, 1.1),
+    ];
+    let mut pb = PathBuilder::new();
+    pb.move_to(blade_pts[0].0, blade_pts[0].1);
+    for &(x, y) in &blade_pts[1..] {
+        pb.line_to(x, y);
+    }
+    pb.close();
+    if let Some(path) = pb.finish() {
+        paint.set_color_rgba8(78, 82, 88, 255);
+        p.fill_path(&path, &paint, FillRule::Winding, t, None);
+        paint.set_color_rgba8(34, 36, 40, 245);
+        p.stroke_path(&path, &paint, &Stroke { width: 0.65, ..Stroke::default() }, t, None);
+    }
+    // Bright sharpened steel cutting edge along tip of spade
+    let mut pb = PathBuilder::new();
+    let e0 = pt(len - 1.4, -2.5);
+    let e1 = pt(len + 1.5, 0.0);
+    let e2 = pt(len - 1.4, 2.5);
+    pb.move_to(e0.0, e0.1);
+    pb.line_to(e1.0, e1.1);
+    pb.line_to(e2.0, e2.1);
+    if let Some(path) = pb.finish() {
+        paint.set_color_rgba8(172, 180, 188, 210);
+        p.stroke_path(
+            &path,
+            &paint,
+            &Stroke { width: 0.75, line_cap: LineCap::Round, ..Stroke::default() },
+            t,
+            None,
+        );
+    }
+
+    // 4. Heaped dark wet mud clod on blade during scoop/lift (`phase == 2 || phase == 3`)
+    if phase == 2 || phase == 3 {
+        let mc = pt(len - 2.0, -0.5 * sx_sign);
+        if let Some(mud) = PathBuilder::from_circle(mc.0, mc.1, 2.2) {
+            paint.set_color_rgba8(54, 40, 28, 245);
+            p.fill_path(&mud, &paint, FillRule::Winding, t, None);
+        }
+        if let Some(mud2) = PathBuilder::from_circle(mc.0 - 0.7, mc.1 - 0.6, 1.35) {
+            paint.set_color_rgba8(78, 58, 40, 235);
+            p.fill_path(&mud2, &paint, FillRule::Winding, t, None);
+        }
+    }
+    // 5. Flying wet dark mud clods tossed forward into the moat on `phase == 4`
+    if phase == 4 {
+        for (k, (da, dc, r)) in [(3.2, -1.6, 1.25), (5.8, -0.4, 1.05), (4.5, 1.4, 0.90)]
+            .into_iter()
+            .enumerate()
+        {
+            let c = pt(len + da, dc * sx_sign);
+            if let Some(clod) = PathBuilder::from_circle(c.0, c.1, r) {
+                let col = if k == 0 { [58, 42, 28, 235] } else { [46, 34, 24, 215] };
+                paint.set_color_rgba8(col[0], col[1], col[2], col[3]);
+                p.fill_path(&clod, &paint, FillRule::Winding, t, None);
+            }
+        }
     }
 }
 

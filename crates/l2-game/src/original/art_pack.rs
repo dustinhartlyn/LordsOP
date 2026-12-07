@@ -962,6 +962,8 @@ static TEX_COBBLE: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_byt
 static TEX_SNOW: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-snow.qoi")));
 static TEX_CANOPY: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-canopy.qoi")));
 static TEX_ROCK: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-rock.qoi")));
+static TEX_CASTLE_STONE: LazyLock<Texture> =
+    LazyLock::new(|| Texture::qoi(include_bytes!("art/tex-castle-stone.qoi")));
 
 static UI_OAK: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/ui-oak.qoi")));
 static UI_STONE: LazyLock<Texture> = LazyLock::new(|| Texture::qoi(include_bytes!("art/ui-stone.qoi")));
@@ -1007,6 +1009,12 @@ static PROP_CAMP_COWS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-camp-cows.qoi")));
 static PROP_CAMP_WAGONS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-camp-wagons.qoi")));
+static PROP_SIEGE_CATAPULT: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-siege-catapult.qoi")));
+static PROP_SIEGE_RAM: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-siege-ram.qoi")));
+static PROP_SIEGE_TOWER: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-siege-tower.qoi")));
 
 #[allow(dead_code)]
 pub(crate) fn grass() -> &'static Texture { &TEX_GRASS }
@@ -1021,6 +1029,7 @@ pub(crate) fn cobble() -> &'static Texture { &TEX_COBBLE }
 pub(crate) fn snow() -> &'static Texture { &TEX_SNOW }
 pub(crate) fn canopy() -> &'static Texture { &TEX_CANOPY }
 pub(crate) fn rock() -> &'static Texture { &TEX_ROCK }
+pub(crate) fn castle_stone() -> &'static Texture { &TEX_CASTLE_STONE }
 
 pub(crate) fn ui_oak() -> &'static Texture { &UI_OAK }
 pub(crate) fn ui_stone() -> &'static Texture { &UI_STONE }
@@ -1058,3 +1067,6 @@ pub(crate) fn prop_camp_towns() -> &'static RawImage { &PROP_CAMP_TOWNS }
 pub(crate) fn prop_camp_livestock() -> &'static RawImage { &PROP_CAMP_LIVESTOCK }
 pub(crate) fn prop_camp_cows() -> &'static RawImage { &PROP_CAMP_COWS }
 pub(crate) fn prop_camp_wagons() -> &'static RawImage { &PROP_CAMP_WAGONS }
+pub(crate) fn prop_siege_catapult() -> &'static RawImage { &PROP_SIEGE_CATAPULT }
+pub(crate) fn prop_siege_ram() -> &'static RawImage { &PROP_SIEGE_RAM }
+pub(crate) fn prop_siege_tower() -> &'static RawImage { &PROP_SIEGE_TOWER }

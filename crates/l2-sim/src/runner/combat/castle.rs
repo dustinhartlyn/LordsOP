@@ -74,6 +74,7 @@ impl BattleRunner {
                         crate::siege::SMASH_RADIUS,
                     );
                     self.rebuild_blocked();
+                    self.refresh_ai_surfaces();
                     self.ai.breach_score += 1;
                     self.ai.approach_score += 1;
                 }
@@ -85,6 +86,7 @@ impl BattleRunner {
                         crate::siege::SMASH_RADIUS,
                     );
                     self.rebuild_blocked();
+                    self.refresh_ai_surfaces();
                     self.ai.breach_score += crate::siege::GATE_BREACH_SCORE;
                     self.ai.approach_score += crate::siege::GATE_BREACH_SCORE;
                 }
