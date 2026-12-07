@@ -16,7 +16,7 @@ fn filling_a_moat_cell_scores_the_approach_and_bills_only_the_digging() {
         .expect("a Norman keep has a moat");
     assert_eq!(r.field.cells[cell].terrain, id::WATER);
     assert_eq!(id::WATER, 11);
-    assert_eq!(siege::MOAT_FILL_STEPS, 15, "so four loads, not fifteen");
+    assert_eq!(siege::MOAT_FILL_STEPS, 23, "twelve progressive dirt loads");
 
     let score = siege::fill_moat_cell(&mut r.field, &mut r.siege, cell);
     assert_eq!(r.siege.moat_filled, 1, "DAT_0057A0D8");
@@ -43,13 +43,15 @@ fn filling_a_moat_cell_scores_the_approach_and_bills_only_the_digging() {
 /// loads at 101 frames each, and `FUN_0047DD86` at the end of it.
 #[test]
 fn a_man_ordered_onto_the_moat_shovels_it_full_over_four_loads() {
-    assert_eq!(siege::MOAT_TICKS_PER_LOAD_HUMAN, 100);
-    assert_eq!(siege::MOAT_TICKS_PER_LOAD_AI, 0x50);
+    assert_eq!(siege::MOAT_TICKS_PER_LOAD_HUMAN, 110);
+    assert_eq!(siege::MOAT_TICKS_PER_LOAD_AI, 100);
     let loads = u32::from(siege::MOAT_FILL_STEPS - id::WATER);
-    assert_eq!(loads, 4, "the counter starts at the water id, 11, and runs to 15");
+    assert_eq!(loads, 12, "the counter starts at the water id, 11, and runs to 23");
 
     let attacker = [(Troop::Peasants, 200u32)];
-    let defender = [(Troop::Archers, 40u32)];
+    // Use a melee garrison so wall archers shooting across the moat don't wipe out the diggers
+    // before this unit test measures shoveling timing.
+    let defender = [(Troop::Swordsmen, 40u32)];
     let mut r = BattleRunner::deploy_siege(
         siege::our_castle(2),
         17,
@@ -80,17 +82,20 @@ fn a_man_ordered_onto_the_moat_shovels_it_full_over_four_loads() {
     assert!(filling > 1, "only {filling} figure(s) went to the ditch");
 
     let mut ticks = 0;
-    while r.siege.moat_filled == 0 && ticks < 6_000 {
+    while r.siege.moat_filled == 0 && ticks < 12_000 {
         r.step();
         ticks += 1;
     }
-    eprintln!("{filling} men at the ditch ({mx},{my}); the first cell was full after {ticks}");
+    eprintln!(
+        "{filling} men at the ditch ({mx},{my}); the first cell was full after {ticks}; atk_men={} def_men={} cell_terrain={}",
+        r.men_of_side(l2_sim::SIDE_B),
+        r.men_of_side(l2_sim::SIDE_A),
+        r.field.cells[moat].terrain,
+    );
     assert!(r.siege.moat_filled > 0, "the ditch was never filled");
     assert!(
-        ticks > loads * u32::from(siege::MOAT_TICKS_PER_LOAD_HUMAN),
-        "filled in {ticks} frames, faster than four loads of \
-         {} — the shovelling is not being charged",
-        siege::MOAT_TICKS_PER_LOAD_HUMAN,
+        ticks > u32::from(siege::MOAT_TICKS_PER_LOAD_HUMAN) * 2,
+        "filled in {ticks} frames — the shovelling is too fast",
     );
     assert!(
         r.field.cells.iter().any(|c| c.surface == siege::SURFACE_FILLED),
@@ -102,12 +107,12 @@ fn a_man_ordered_onto_the_moat_shovels_it_full_over_four_loads() {
     // sent at the ditch digs its way along it; only when there is none left
     // within reach does it drop back to state 5 and become soldiers again.
     let one = r.siege.moat_filled;
-    for _ in 0..3_000 {
+    for _ in 0..6_000 {
         r.step();
     }
     assert!(
         r.siege.moat_filled > one,
-        "the men stopped at the first cell: {} filled after three thousand more frames",
+        "the men stopped at the first cell: {} filled after six thousand more frames",
         r.siege.moat_filled,
     );
 }

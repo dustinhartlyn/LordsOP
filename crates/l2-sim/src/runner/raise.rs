@@ -119,8 +119,20 @@ impl BattleRunner {
                 };
                 let dx = formation::offset_x(footprint, rows, i as i32);
                 let dy = formation::offset_y(footprint, rows, i as i32, side);
-                let Some((x, y)) = self.free_cell_near(slot.0 as i32 + dx, slot.1 as i32 + dy)
-                else {
+                let slot_inside = at.siege
+                    && matches!(
+                        self.field.at(slot.0 as usize, slot.1 as usize).surface,
+                        crate::siege::SURFACE_RAMPART_WALK
+                            | crate::siege::SURFACE_BAILEY
+                            | crate::siege::SURFACE_KEEP
+                    );
+                let placed = if slot_inside {
+                    self.free_cell_near_interior(slot.0 as i32 + dx, slot.1 as i32 + dy)
+                        .or_else(|| self.free_cell_near(slot.0 as i32 + dx, slot.1 as i32 + dy))
+                } else {
+                    self.free_cell_near(slot.0 as i32 + dx, slot.1 as i32 + dy)
+                };
+                let Some((x, y)) = placed else {
                     return false;
                 };
                 {

@@ -88,7 +88,8 @@ pub fn smash_walls(field: &mut Battlefield, x: i32, y: i32, radius: i32) -> usiz
 /// halves of that surface are masonry. `Siege_FindCellSurface4` (`0x00496566`),
 /// which is how a catapult finds the wall, hunts surface 4.
 pub fn shot_damages_wall(cell: &Cell) -> bool {
-    cell.elevation != 0 && (cell.surface == SURFACE_RAMPART_WALK || cell.surface == SURFACE_WALL)
+    (cell.elevation != 0 && (cell.surface == SURFACE_RAMPART_WALK || cell.surface == SURFACE_WALL))
+        || cell.flags & FLAG_DRAWBRIDGE != 0
 }
 
 /// The radius `BattleMan_StateAttackWall` and `BattleMan_StateRamGate` both

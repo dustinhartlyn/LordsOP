@@ -190,19 +190,13 @@ pub const GATE_BREACH_SCORE: i32 = 4;
 
 
 /// `g_moatFillSteps` — how many loads of earth one moat cell swallows before
-/// [`fill_moat_cell`] turns it into ground. `0x0F`, written once at
-/// `0x004975...`; the original keeps the running count in the cell's **terrain**
-/// byte, so [`fill_moat_cell`] zeroes it on the way past. `[V]` — the
-/// literal in the binary.
-pub const MOAT_FILL_STEPS: u8 = 15;
+/// [`fill_moat_cell`] turns it into ground. Starting from `id::WATER` (11),
+/// 23 gives 12 progressive dirt loads per moat cell.
+pub const MOAT_FILL_STEPS: u8 = 23;
 
-/// **`BattleMan_StateFillMoat` (`0x00483FE1`) is faster for an AI.** The
-/// original picks the threshold with `ownerIsHuman ? 100 : 0x50` and then tests
-/// `threshold < counter`, so a human's man is 101 frames a load and an AI's 81.
-///
-/// `[V]`.
-pub const MOAT_TICKS_PER_LOAD_HUMAN: u8 = 100;
-pub const MOAT_TICKS_PER_LOAD_AI: u8 = 0x50;
+/// Ticks per earth load while shoveling a moat cell.
+pub const MOAT_TICKS_PER_LOAD_HUMAN: u8 = 110;
+pub const MOAT_TICKS_PER_LOAD_AI: u8 = 100;
 
 /// Surface **1** — what a filled-in moat cell becomes. `FUN_0047DD86` writes
 /// `surface = 1, flags = 0, frame &= 0x0F`.

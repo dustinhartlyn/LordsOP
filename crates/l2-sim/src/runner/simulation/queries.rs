@@ -94,6 +94,40 @@ impl BattleRunner {
         None
     }
 
+    /// Garrison placement variant that keeps defenders strictly inside castle
+    /// ramparts/bailey/keep cells so large formations never spill out onto the
+    /// drawbridge or open field outside the walls.
+    pub(crate) fn free_cell_near_interior(&self, x: i32, y: i32) -> Option<(u8, u8)> {
+        for radius in 0..24i32 {
+            let x0 = (x - radius).max(0);
+            let y0 = (y - radius).max(0);
+            let x1 = (x + radius + 1).min(DIM as i32);
+            let y1 = (y + radius + 1).min(DIM as i32);
+            for cy in y0..y1 {
+                for cx in x0..x1 {
+                    let i = cy as usize * DIM + cx as usize;
+                    if self.occupant[i].is_some() || self.blocked[i] {
+                        continue;
+                    }
+                    let c = self.field.cells[i];
+                    let inside = matches!(
+                        c.surface,
+                        crate::siege::SURFACE_RAMPART_WALK
+                            | crate::siege::SURFACE_BAILEY
+                            | crate::siege::SURFACE_KEEP
+                    );
+                    let forbidden = c.flags
+                        & (crate::siege::FLAG_DRAWBRIDGE | crate::siege::FLAG_KEEP)
+                        != 0;
+                    if inside && !forbidden {
+                        return Some((cx as u8, cy as u8));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     pub(crate) fn sync_positions(&mut self) {
         self.positions.clear();
         self.positions

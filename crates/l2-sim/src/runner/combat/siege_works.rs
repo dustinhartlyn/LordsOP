@@ -34,12 +34,23 @@ impl BattleRunner {
             *t = t.saturating_add(1);
         }
         if !high && self.field.cells[cell].terrain > missile::WALL_DAMAGE_MAX {
+            let was_drawbridge =
+                self.field.cells[cell].flags & crate::siege::FLAG_DRAWBRIDGE != 0;
             // `Wall_Collapse` (`FUN_0047DFE0`) — surface 9, flags 2, elevation
             // 0, and one point of breach score *and* one of wall damage for
             // each of the four orthogonal neighbours still at
             // [`crate::siege::SURFACE_BAILEY`]. Those two are the *same* count,
             // written in one statement per neighbour — `docs/bugs.md` B69.
             let score = crate::siege::collapse_wall(&mut self.field, &mut self.siege, cell);
+            if was_drawbridge {
+                let (cx, cy) = ((cell % DIM) as i32, (cell / DIM) as i32);
+                crate::siege::smash_walls(&mut self.field, cx, cy, 2);
+                if !self.siege.gate_breached {
+                    self.siege.gate_breached = true;
+                    self.ai.breach_score += crate::siege::GATE_BREACH_SCORE;
+                    self.ai.approach_score += crate::siege::GATE_BREACH_SCORE;
+                }
+            }
             self.rebuild_blocked();
             self.ai.breach_score += score;
             self.ai.approach_score += score;

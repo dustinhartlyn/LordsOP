@@ -59,6 +59,22 @@ impl BattleRunner {
         }
     }
 
+    /// Ordered masonry/gate cell within catapult range, if any.
+    fn catapult_wall_target(&self, i: usize, range: i32) -> Option<(u8, u8)> {
+        let u = self.unit_of(i);
+        if u == 0 || u > MAX_UNITS {
+            return None;
+        }
+        let (tx, ty) = self.unit_dest(u);
+        let cell = self.field.at(tx as usize, ty as usize);
+        if !crate::siege::shot_damages_wall(&cell) {
+            return None;
+        }
+        let dx = (tx as i32 - self.fighters[i].x as i32).abs();
+        let dy = (ty as i32 - self.fighters[i].y as i32).abs();
+        (dx <= range && dy <= range).then_some((tx as u8, ty as u8))
+    }
+
     fn reload_tick(&mut self, i: usize) {
         let Some(class) = WeaponClass::for_troop(self.fighters[i].troop) else {
             return;
@@ -70,6 +86,22 @@ impl BattleRunner {
             f.reload_counter = f.reload_counter.saturating_add(1);
             f.reload_counter
         };
+
+        if class == WeaponClass::Catapult {
+            if let Some(wall_at) = self.catapult_wall_target(i, stats.range as i32) {
+                if counter > stats.reload {
+                    self.sim.figures[sim].reload_counter = 0;
+                    if let Some(fc) = facing_from_delta(
+                        wall_at.0 as i32 - self.fighters[i].x as i32,
+                        wall_at.1 as i32 - self.fighters[i].y as i32,
+                    ) {
+                        self.fighters[i].facing = fc;
+                    }
+                    self.loose(i, class, wall_at);
+                }
+                return;
+            }
+        }
 
         if counter + missile::ACQUIRE_LEAD == stats.reload {
             match self.missile_target(i, stats.range as i32) {

@@ -93,8 +93,16 @@ impl BattleRunner {
             new_state = State::Shooting;
             dest = (self.fighters[fighter].x, self.fighters[fighter].y);
         }
-        if weapon > 2 && (1..4).contains(&cell.elevation) {
-            dest = (self.fighters[fighter].x, self.fighters[fighter].y);
+        if weapon > 2
+            && ((1..4).contains(&cell.elevation)
+                || cell.flags & crate::siege::FLAG_DRAWBRIDGE != 0)
+        {
+            let dist = (x - self.fighters[fighter].x as i32)
+                .abs()
+                .max((y - self.fighters[fighter].y as i32).abs());
+            if dist <= crate::missile::WeaponClass::Catapult.stats().range as i32 {
+                dest = (self.fighters[fighter].x, self.fighters[fighter].y);
+            }
         }
 
         self.sim.figures[sim].state = new_state;
@@ -145,8 +153,13 @@ impl BattleRunner {
             if self.adjacent_enemy(i).is_some() {
                 self.fighters[i].delay = 0;
             } else {
+                let d = self.fighters[i].delay;
                 self.fighters[i].delay -= 1;
                 self.fighters[i].anim = Motion::Idle;
+                // `BattleMan_StateDelay` (`0x00482F91`): a waiting archer/crossbowman still shoots!
+                if d > 5 && WEAPON_CLASS[self.fighters[i].troop.index()] != 0 {
+                    self.fire_tick(i);
+                }
                 return;
             }
         }

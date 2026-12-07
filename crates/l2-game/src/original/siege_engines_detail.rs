@@ -1,30 +1,34 @@
-//! High-resolution 3x top-down orthographic animated siege engines.
+//! High-resolution 3x top-down orthographic photorealistic medieval siege engines.
 //!
-//! Styled directly after the classic top-down NW->SE lit craftsmanship of Lords of the Realm II:
-//! - Catapult: Heavy weathered oak torsion carriage on 4 solid wooden wheels, diagonal timber
-//!   bracing, braided hemp torsion rope skein, iron windlass & gears, tapered oak throwing arm
-//!   with leather boulder cup, whip launch & airborne granite boulder.
-//! - Siege Tower: Strict top-down timber belfry topped with an overlapping weathered slate-shingle
-//!   pitched roof (sunlit NW slope, shaded SE slope), 6 iron-rimmed wheels, rear timber slats,
-//!   heraldic side livery, and chained wooden assault draw-ramp dropping onto the battlements.
-//! - Battering Ram: Wheeled timber testudo shed draped with stitched patchwork fireproof oxhides,
-//!   4 heavy wooden wheels, and a chain-suspended forged-iron pointed ram head slamming forward.
-//! - Boiling Oil: Heavy top-down hammered cast-iron cauldron filled with bubbling molten golden-amber
-//!   oil, tilting cleanly toward the target facing to pour a blazing deluge over the wall.
+//! Every engine is rendered per-pixel in local rotated coordinates using real world-space NW->SE
+//! directional 3D normal-mapped lighting and our embedded high-resolution painterly material
+//! textures (`ui_oak`, `rock`, `ui_stone`, `earth`, `ui_parchment`) — zero flat cartoon vector
+//! fills and zero thick black cartoon outlines:
+//! - Catapult: Beveled weathered oak torsion carriage with grain-aligned timbers, iron-bound
+//!   wheels, 3D helical braided hemp torsion skein, forged iron brackets & winch, tapered oak arm,
+//!   and sphere-normal-mapped granite boulder.
+//! - Siege Tower: Strict top-down pitched weathered grey-blue slate-shingle roof with per-shingle
+//!   normal shading & overlap shadows, heavy oak ridge beam, 6 iron-rimmed wheels, rear ladder,
+//!   forged iron chains, and hinged plank assault draw-ramp.
+//! - Battering Ram: Pitched timber testudo draped in organically stitched mottled fireproof oxhides
+//!   with stretched roof-rib contours, 4 wheels, peeled oak ram log, and chamfered forged-iron
+//!   pointed ram head.
+//! - Boiling Oil: Heavy hammered dark cast-iron cauldron with 3D torus rim speculars, forged iron
+//!   handles & hearth tripod, filled with realistic dark viscous simmering pitch/oil swirling with
+//!   warm amber-orange convection glints (tilting to pour blazing oil when triggered).
 
 use std::cell::RefCell;
 
 use l2_sim::{runner::Fighter, Motion, Troop};
 use l2_view::{Canvas, Clip, detail::SCALE, figures::{Colour, Pose}, scene::FIELD_CLIP};
-use tiny_skia::{
-    Color, FillRule, GradientStop, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Point,
-    RadialGradient, Rect, SpreadMode, Stroke, Transform,
-};
+use tiny_skia::Pixmap;
 
 use super::art_pack;
 
 const W: usize = 84;
 const H: usize = 84;
+const PW: usize = W * SCALE;
+const PH: usize = H * SCALE;
 const CACHE: usize = 512;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,13 +49,14 @@ thread_local! {
     static ENGINE_ATLAS: RefCell<[Option<Entry>; CACHE]> = const { RefCell::new([const { None }; CACHE]) };
 }
 
-const LIVERY: [[u8; 3]; 6] = [
-    [238, 232, 212], // White
-    [206, 46, 38],   // Red
-    [232, 182, 46],  // Yellow
-    [94, 114, 128],  // Black / Iron
-    [156, 70, 178],  // Purple
-    [46, 112, 214],  // Blue
+/// Muted historical heraldic textile dyes (never neon cartoon primaries).
+const LIVERY: [[f32; 3]; 6] = [
+    [206.0, 200.0, 184.0], // White / Ivory
+    [164.0, 44.0, 38.0],   // Crimson
+    [186.0, 146.0, 46.0],  // Ochre Gold
+    [68.0, 74.0, 82.0],    // Iron / Charcoal
+    [122.0, 58.0, 140.0],  // Imperial Purple
+    [48.0, 88.0, 162.0],   // Royal Blue
 ];
 
 pub(crate) fn draw_siege_engine(
@@ -135,7 +140,7 @@ pub(crate) fn render_engine_preview(
         Troop::BatteringRams => 2,
         _ => 3,
     };
-    let mut pic = Pixmap::new((W * SCALE) as u32, (H * SCALE) as u32).unwrap();
+    let mut pic = Pixmap::new(PW as u32, PH as u32).unwrap();
     paint_engine(&mut pic, EngineKey { kind, team, facing: facing & 7, motion, step });
     pic
 }
@@ -156,12 +161,310 @@ fn draw_engine_cached(canvas: &mut Canvas, key: EngineKey, ox: i32, oy: i32, cli
                 prior.key = key;
             }
         } else {
-            let mut pic = Pixmap::new((W * SCALE) as u32, (H * SCALE) as u32).unwrap();
+            let mut pic = Pixmap::new(PW as u32, PH as u32).unwrap();
             paint_engine(&mut pic, key);
             *entry = Some(Entry { key, pic });
         }
-        canvas.blit_detail(entry.as_ref().unwrap().pic.data(), W * SCALE, ox, oy, clip);
+        canvas.blit_detail(entry.as_ref().unwrap().pic.data(), PW, ox, oy, clip);
     });
+}
+
+// ---------------------------------------------------------------------------
+// Core per-pixel 3D shading & painterly material primitives
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn hash_u32(x: i32, y: i32, seed: u32) -> u32 {
+    let mut h = (x as u32).wrapping_mul(0x9e37_79b1)
+        ^ (y as u32).wrapping_mul(0x85eb_ca77)
+        ^ seed.wrapping_mul(0xc2b2_ae3d);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    h ^= h >> 12;
+    h
+}
+
+#[inline]
+fn hash_f32(x: i32, y: i32, seed: u32) -> f32 {
+    (hash_u32(x, y, seed) & 0xffff) as f32 * (1.0 / 65535.0)
+}
+
+#[inline]
+fn vnoise(x: f32, y: f32, seed: u32) -> f32 {
+    let xi = x.floor() as i32;
+    let yi = y.floor() as i32;
+    let fx = x - xi as f32;
+    let fy = y - yi as f32;
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uy = fy * fy * (3.0 - 2.0 * fy);
+    let a = hash_f32(xi, yi, seed);
+    let b = hash_f32(xi + 1, yi, seed);
+    let c = hash_f32(xi, yi + 1, seed);
+    let d = hash_f32(xi + 1, yi + 1, seed);
+    let top = a + (b - a) * ux;
+    let bot = c + (d - c) * ux;
+    top + (bot - top) * uy
+}
+
+#[inline]
+fn fbm2(x: f32, y: f32, seed: u32) -> f32 {
+    vnoise(x, y, seed) * 0.65 + vnoise(x * 2.17 + 5.1, y * 2.17 - 3.7, seed + 23) * 0.35
+}
+
+#[inline]
+fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+#[inline]
+fn over(dst: [f32; 4], src_rgb: [f32; 3], src_a: f32) -> [f32; 4] {
+    let a = src_a.clamp(0.0, 1.0);
+    if a <= 0.001 {
+        return dst;
+    }
+    let out_a = a + dst[3] * (1.0 - a);
+    if out_a <= 0.001 {
+        return [0.0; 4];
+    }
+    let inv = (1.0 - a) * dst[3];
+    [
+        (src_rgb[0] * a + dst[0] * inv) / out_a,
+        (src_rgb[1] * a + dst[1] * inv) / out_a,
+        (src_rgb[2] * a + dst[2] * inv) / out_a,
+        out_a,
+    ]
+}
+
+/// World-space directional sunlight vector (NW -> SE overhead) rotated into engine local space.
+#[derive(Clone, Copy)]
+struct LocalLight {
+    lx: f32,
+    ly: f32,
+    lz: f32,
+}
+
+impl LocalLight {
+    fn from_facing(facing: u8) -> Self {
+        let rad = (facing & 7) as f32 * std::f32::consts::FRAC_PI_4;
+        let (s, c) = rad.sin_cos();
+        // World light comes from NW: (-0.58, -0.58, 0.57)
+        let wx = -0.58f32;
+        let wy = -0.58f32;
+        Self {
+            lx: wx * c + wy * s,
+            ly: -wx * s + wy * c,
+            lz: 0.57,
+        }
+    }
+
+    #[inline]
+    fn shade(&self, nx: f32, ny: f32, nz: f32, spec_pow: f32, spec_str: f32) -> (f32, f32) {
+        let inv = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt().max(0.001);
+        let (nx, ny, nz) = (nx * inv, ny * inv, nz * inv);
+        let ndl = (nx * self.lx + ny * self.ly + nz * self.lz).clamp(-0.4, 1.0);
+        // Warm sun + cool ambient hemisphere fill
+        let diff = 0.44 + 0.72 * (ndl * 0.5 + 0.5).powf(1.1);
+        // Half-vector with top-down view (0, 0, 1)
+        let hx = self.lx;
+        let hy = self.ly;
+        let hz = self.lz + 1.0;
+        let hinv = 1.0 / (hx * hx + hy * hy + hz * hz).sqrt();
+        let ndh = (nx * hx * hinv + ny * hy * hinv + nz * hz * hinv).max(0.0);
+        let spec = ndh.powf(spec_pow) * spec_str;
+        (diff, spec)
+    }
+}
+
+/// Sample authentic weathered oak timber grain aligned with the beam (`horiz`: grain runs along X).
+#[inline]
+fn sample_oak(u: f32, v: f32, horiz: bool, tone: f32, seed: i32) -> [f32; 3] {
+    let oak = art_pack::ui_oak();
+    let (gu, gv) = if horiz { (u * 3.8, v * 5.2) } else { (v * 3.8, u * 5.2) };
+    let t = oak.sample_u8(gu as i32 + seed * 29, gv as i32 + seed * 17);
+    let fiber = 0.90 + 0.16 * vnoise(gu * 0.12 + seed as f32, gv * 0.65, 311);
+    let l = (f32::from(t[0]) * 0.48 + f32::from(t[1]) * 0.36 + f32::from(t[2]) * 0.16) / 112.0;
+    let k = tone * fiber * (0.68 + 0.36 * l);
+    [138.0 * k, 96.0 * k, 56.0 * k]
+}
+
+/// Sample realistic hammered pitted wrought/cast iron.
+#[inline]
+fn sample_iron(u: f32, v: f32, nx: f32, ny: f32, nz: f32, lt: LocalLight, bright: f32) -> [f32; 3] {
+    let rk = art_pack::rock().sample_u8((u * 4.5) as i32 + 17, (v * 4.5) as i32 + 43);
+    let pit = (f32::from(rk[0]) * 0.5 + f32::from(rk[1]) * 0.5) / 135.0;
+    let micro = (vnoise(u * 1.4, v * 1.4, 521) - 0.5) * 0.18;
+    let (diff, spec) = lt.shade(nx + micro, ny - micro, nz, 18.0, 0.55 * bright);
+    let base = (44.0 + 34.0 * bright) * (0.76 + 0.28 * pit) * diff;
+    let sp = spec * 190.0;
+    [
+        (base * 0.96 + sp * 0.98).clamp(12.0, 238.0),
+        (base * 0.99 + sp * 1.00).clamp(12.0, 240.0),
+        (base * 1.06 + sp * 1.04).clamp(14.0, 246.0),
+    ]
+}
+
+/// Draw a 3D chamfered weathered oak timber beam in local `(x, y)` coordinates.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn eval_beam(
+    x: f32,
+    y: f32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    horiz: bool,
+    tone: f32,
+    seed: i32,
+    lt: LocalLight,
+) -> Option<([f32; 3], f32)> {
+    let dx = (x0 - x).max(0.0).max(x - x1);
+    let dy = (y0 - y).max(0.0).max(y - y1);
+    let dist_out = (dx * dx + dy * dy).sqrt();
+    if dist_out > 0.75 {
+        return None;
+    }
+    let alpha = smoothstep(0.75, 0.0, dist_out);
+    // Smooth 3D edge bevel normal
+    let bev = 1.45f32;
+    let dl = (x - x0).max(0.0);
+    let dr = (x1 - x).max(0.0);
+    let dt = (y - y0).max(0.0);
+    let db = (y1 - y).max(0.0);
+    let nx = if dl < bev { -(1.0 - dl / bev) * 0.65 } else if dr < bev { (1.0 - dr / bev) * 0.65 } else { 0.0 };
+    let ny = if dt < bev { -(1.0 - dt / bev) * 0.65 } else if db < bev { (1.0 - db / bev) * 0.65 } else { 0.0 };
+    let (diff, spec) = lt.shade(nx, ny, 0.85, 10.0, 0.08);
+    let mut rgb = sample_oak(x, y, horiz, tone, seed);
+    rgb[0] = (rgb[0] * diff + spec * 45.0).clamp(14.0, 232.0);
+    rgb[1] = (rgb[1] * diff + spec * 38.0).clamp(10.0, 206.0);
+    rgb[2] = (rgb[2] * diff + spec * 28.0).clamp(8.0, 172.0);
+    Some((rgb, alpha))
+}
+
+/// Draw a 3D iron-rimmed heavy wooden siege wheel in local `(x, y)` space.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn eval_wheel(
+    x: f32,
+    y: f32,
+    wx: f32,
+    wy: f32,
+    hw: f32,
+    hh: f32,
+    spin: f32,
+    lt: LocalLight,
+) -> Option<([f32; 3], f32)> {
+    let lx = x - wx;
+    let ly = y - wy;
+    let dx = (lx.abs() - hw).max(0.0);
+    let dy = (ly.abs() - hh).max(0.0);
+    let d_out = (dx * dx + dy * dy).sqrt();
+    if d_out > 0.65 {
+        return None;
+    }
+    let a = smoothstep(0.65, 0.0, d_out);
+    // Cylindrical curvature along wheel tread (Y) and beveled tire edge (X)
+    let ny = (ly / hh.max(1.0)).clamp(-1.0, 1.0) * 0.72;
+    let nx = (lx / hw.max(1.0)).clamp(-1.0, 1.0) * 0.42;
+    let nz = (1.0 - ny * ny * 0.65).max(0.25).sqrt();
+    let is_tire = lx.abs() > hw * 0.62;
+    let cleat_pos = ((ly / hh) * 0.5 + 0.5 + spin).rem_euclid(0.34);
+    let is_cleat = cleat_pos < 0.075;
+    let rgb = if is_tire || is_cleat {
+        sample_iron(x, y, nx, ny, nz, lt, if is_cleat { 0.95 } else { 0.55 })
+    } else {
+        let (diff, _) = lt.shade(nx, ny, nz, 8.0, 0.04);
+        let o = sample_oak(x, y, false, 0.92, (wx * 3.0 + wy) as i32);
+        [o[0] * diff, o[1] * diff, o[2] * diff]
+    };
+    Some((rgb, a))
+}
+
+/// Evaluate a forged iron link chain between `(x0, y0)` and `(x1, y1)`.
+#[inline]
+fn eval_chain(
+    x: f32,
+    y: f32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    lt: LocalLight,
+) -> Option<([f32; 3], f32)> {
+    let vx = x1 - x0;
+    let vy = y1 - y0;
+    let len = (vx * vx + vy * vy).sqrt().max(0.01);
+    let t = (((x - x0) * vx + (y - y0) * vy) / (len * len)).clamp(0.0, 1.0);
+    let px = x0 + vx * t;
+    let py = y0 + vy * t;
+    let d = ((x - px).powi(2) + (y - py).powi(2)).sqrt();
+    if d > 1.45 {
+        return None;
+    }
+    let link_phase = (t * len * 0.55).fract();
+    let link_w = 0.85 + 0.45 * (link_phase * std::f32::consts::TAU).sin().abs();
+    if d > link_w + 0.35 {
+        return None;
+    }
+    let a = smoothstep(link_w + 0.35, link_w - 0.15, d);
+    let nx = (x - px) / link_w.max(0.4);
+    let ny = (y - py) / link_w.max(0.4);
+    let bright = if link_phase < 0.5 { 1.05 } else { 0.65 };
+    Some((sample_iron(x, y, nx, ny, 0.75, lt, bright), a))
+}
+
+/// Render an engine into `p` by iterating physical pixels, computing world-space NW->SE soft
+/// shadow, rotating into engine local logical coordinates `(lx, ly)`, and evaluating `eval(lx, ly)`.
+fn render_engine_pixels<F>(p: &mut Pixmap, cx: f32, cy: f32, deg: f32, shadow_rx: f32, shadow_ry: f32, eval: F)
+where
+    F: Fn(f32, f32) -> [f32; 4],
+{
+    let rad = deg.to_radians();
+    let (s, c) = rad.sin_cos();
+    let inv_scale = 1.0 / SCALE as f32;
+    let data = p.data_mut();
+
+    for py in 0..PH {
+        let wy = (py as f32 + 0.5) * inv_scale - cy;
+        let row = py * PW;
+        for px in 0..PW {
+            let wx = (px as f32 + 0.5) * inv_scale - cx;
+            // Soft elliptical NW->SE ground contact shadow beneath engine
+            let sdx = (wx - 5.2) / shadow_rx;
+            let sdy = (wy - 5.2) / shadow_ry;
+            let sd = (sdx * sdx + sdy * sdy).sqrt();
+            let mut out = if sd < 1.0 {
+                let sa = (1.0 - smoothstep(0.38, 1.0, sd)) * 0.48;
+                [14.0, 16.0, 14.0, sa]
+            } else {
+                [0.0; 4]
+            };
+
+            // Inverse-rotate world offset into engine local space (facing UP = -Y)
+            let lx = wx * c + wy * s;
+            let ly = -wx * s + wy * c;
+            let fg = eval(lx, ly);
+            if fg[3] > 0.001 {
+                out = over(out, [fg[0], fg[1], fg[2]], fg[3]);
+            }
+
+            if out[3] > 0.004 {
+                let a = out[3].clamp(0.0, 1.0);
+                let idx = (row + px) * 4;
+                // tiny-skia Pixmap stores premultiplied RGBA
+                data[idx] = (out[0].clamp(0.0, 255.0) * a) as u8;
+                data[idx + 1] = (out[1].clamp(0.0, 255.0) * a) as u8;
+                data[idx + 2] = (out[2].clamp(0.0, 255.0) * a) as u8;
+                data[idx + 3] = (a * 255.0) as u8;
+            }
+        }
+    }
 }
 
 fn paint_engine(p: &mut Pixmap, k: EngineKey) {
@@ -171,7 +474,6 @@ fn paint_engine(p: &mut Pixmap, k: EngineKey) {
 
     if k.motion == 5 {
         paint_destroyed_engine(p, cx, cy, k.kind, liv, k.step);
-        apply_painterly_grain(p, k.kind);
         return;
     }
 
@@ -181,156 +483,12 @@ fn paint_engine(p: &mut Pixmap, k: EngineKey) {
         2 => paint_battering_ram(p, cx, cy, k.facing, k.motion, k.step, liv),
         _ => paint_boiling_oil(p, cx, cy, k.facing, k.motion, k.step, liv),
     }
-    apply_painterly_grain(p, k.kind);
 }
 
-/// Modulates opaque engine pixels with subtle painted wood/rock grain & crisp NW->SE directional
-/// micro-lighting so engines sit naturally on top-down stone walls and sunlit meadow grass.
-fn apply_painterly_grain(p: &mut Pixmap, kind: u8) {
-    let pw = p.width() as usize;
-    let ph = p.height() as usize;
-    let tex = if kind == 1 || kind == 3 {
-        art_pack::rock()
-    } else {
-        art_pack::ui_oak()
-    };
-    let data = p.data_mut();
-    for y in 0..ph {
-        let row = y * pw;
-        for x in 0..pw {
-            let idx = (row + x) * 4;
-            let a = data[idx + 3];
-            if a < 210 {
-                continue;
-            }
-            let r = data[idx];
-            let g = data[idx + 1];
-            let b = data[idx + 2];
-            // Preserve luminous molten oil / fire sparks untouched
-            if r > 225 && g > 130 && b < 110 {
-                continue;
-            }
-            let smp = tex.sample_u8(x as i32, y as i32);
-            let lum = (f32::from(smp[0]) * 0.5 + f32::from(smp[1]) * 0.35 + f32::from(smp[2]) * 0.15) / 128.0;
-            let grain = 0.88 + 0.24 * lum.clamp(0.4, 1.5);
-            // Gentle NW->SE global top-down light slope across the sprite
-            let dir = 1.04 - (x as f32 / pw as f32 * 0.05 + y as f32 / ph as f32 * 0.05);
-            let k = grain * dir;
-            data[idx] = (f32::from(r) * k).clamp(0.0, 255.0) as u8;
-            data[idx + 1] = (f32::from(g) * k).clamp(0.0, 255.0) as u8;
-            data[idx + 2] = (f32::from(b) * k).clamp(0.0, 255.0) as u8;
-        }
-    }
-}
+// ---------------------------------------------------------------------------
+// 1) CATAPULT (Realistic weathered oak onager, hemp torsion rope & granite boulder)
+// ---------------------------------------------------------------------------
 
-fn facing_deg(facing: u8) -> f32 {
-    (facing & 7) as f32 * 45.0
-}
-
-fn make_paint(r: u8, g: u8, b: u8, a: u8) -> Paint<'static> {
-    let mut pt = Paint { anti_alias: true, ..Paint::default() };
-    pt.set_color_rgba8(r, g, b, a);
-    pt
-}
-
-fn world_t(cx: f32, cy: f32, deg: f32) -> Transform {
-    Transform::from_rotate(deg)
-        .post_translate(cx, cy)
-        .post_scale(SCALE as f32, SCALE as f32)
-}
-
-fn fill_r(p: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, paint: &Paint, t: Transform) {
-    if let Some(r) = Rect::from_xywh(x, y, w, h) {
-        p.fill_rect(r, paint, t, None);
-    }
-}
-
-fn fill_c(p: &mut Pixmap, cx: f32, cy: f32, rad: f32, paint: &Paint, t: Transform) {
-    if let Some(path) = PathBuilder::from_circle(cx, cy, rad) {
-        p.fill_path(&path, paint, FillRule::Winding, t, None);
-    }
-}
-
-fn stroke_line(
-    p: &mut Pixmap,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    width: f32,
-    paint: &Paint,
-    t: Transform,
-) {
-    let mut pb = PathBuilder::new();
-    pb.move_to(x0, y0);
-    pb.line_to(x1, y1);
-    if let Some(path) = pb.finish() {
-        let st = Stroke {
-            width,
-            line_cap: LineCap::Round,
-            line_join: LineJoin::Round,
-            ..Stroke::default()
-        };
-        p.stroke_path(&path, paint, &st, t, None);
-    }
-}
-
-fn ground_shadow(p: &mut Pixmap, cx: f32, cy: f32, rx: f32, ry: f32) {
-    let Some(path) = PathBuilder::from_circle(0.0, 0.0, 1.0) else { return };
-    let o = Point::zero();
-    let paint = Paint {
-        shader: RadialGradient::new(
-            o,
-            o,
-            1.0,
-            vec![
-                GradientStop::new(0.0, Color::from_rgba8(10, 14, 10, 175)),
-                GradientStop::new(0.68, Color::from_rgba8(10, 14, 10, 112)),
-                GradientStop::new(1.0, Color::from_rgba8(10, 14, 10, 0)),
-            ],
-            SpreadMode::Pad,
-            Transform::identity(),
-        )
-        .unwrap(),
-        ..Paint::default()
-    };
-    // Crisp NW->SE offset matching castle wall shadow angle!
-    let tr = Transform::from_row(rx, 0.0, 0.0, ry, cx + 6.5, cy + 6.5)
-        .post_scale(SCALE as f32, SCALE as f32);
-    p.fill_path(&path, &paint, FillRule::Winding, tr, None);
-}
-
-fn draw_heavy_wheel(p: &mut Pixmap, wx: f32, wy: f32, w: f32, h: f32, spin: f32, t: Transform) {
-    let outline = make_paint(26, 18, 12, 255);
-    let tire = make_paint(58, 56, 54, 255);
-    let wood = make_paint(138, 96, 54, 255);
-    let wood_hi = make_paint(178, 134, 82, 255);
-    let iron = make_paint(156, 162, 170, 255);
-
-    fill_r(p, wx - w * 0.5 - 0.7, wy - h * 0.5 - 0.7, w + 1.4, h + 1.4, &outline, t);
-    fill_r(p, wx - w * 0.5, wy - h * 0.5, w, h, &tire, t);
-    fill_r(p, wx - w * 0.36, wy - h * 0.42, w * 0.72, h * 0.84, &wood, t);
-    fill_r(p, wx - w * 0.36, wy - h * 0.42, w * 0.28, h * 0.84, &wood_hi, t);
-    let tread1 = wy - h * 0.36 + ((spin * h * 0.72) % (h * 0.72));
-    fill_r(p, wx - w * 0.48, tread1 - 0.7, w * 0.96, 1.5, &iron, t);
-    let tread2 = wy - h * 0.36 + (((spin + 0.5) * h * 0.72) % (h * 0.72));
-    fill_r(p, wx - w * 0.48, tread2 - 0.7, w * 0.96, 1.5, &outline, t);
-}
-
-fn draw_chain(p: &mut Pixmap, x0: f32, y0: f32, x1: f32, y1: f32, t: Transform) {
-    let dark = make_paint(34, 36, 40, 255);
-    let link = make_paint(164, 170, 180, 255);
-    stroke_line(p, x0, y0, x1, y1, 2.2, &dark, t);
-    let steps = 5;
-    for k in 0..=steps {
-        let f = k as f32 / steps as f32;
-        fill_c(p, x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, 1.0, &link, t);
-    }
-}
-
-/// 1) CATAPULT (Top-down medieval torsion onager matching `orig_engines.png`):
-/// Heavy oak carriage with diagonal timber braces, 4 solid wooden wheels, thick braided rope
-/// torsion skein, rear windlass roller, iron corner brackets, and long oak throwing arm + boulder.
 fn paint_catapult(
     p: &mut Pixmap,
     cx: f32,
@@ -338,128 +496,190 @@ fn paint_catapult(
     facing: u8,
     motion: u8,
     step: u8,
-    liv: [u8; 3],
+    liv: [f32; 3],
 ) {
-    let rumble = if motion == 1 { ((step as f32 * 0.8).sin()) * 0.9 } else { 0.0 };
-    let recoil_y = if motion == 3 && step == 3 { 2.6 } else if motion == 3 && step == 4 { 1.1 } else { 0.0 };
-    ground_shadow(p, cx, cy, 23.0, 25.0);
-
-    let deg = facing_deg(facing);
-    let t = world_t(cx, cy + rumble, deg);
-
-    let outline = make_paint(26, 18, 12, 255);
-    let oak_dark = make_paint(76, 48, 24, 255);
-    let oak_mid = make_paint(136, 94, 52, 255);
-    let oak_hi = make_paint(192, 146, 88, 255);
-    let iron = make_paint(72, 76, 84, 255);
-    let iron_hi = make_paint(172, 178, 188, 255);
-    let rope_dark = make_paint(112, 86, 50, 255);
-    let rope_hi = make_paint(208, 178, 124, 255);
-    let liv_paint = make_paint(liv[0], liv[1], liv[2], 255);
-    let stone_dark = make_paint(108, 110, 114, 255);
-    let stone_hi = make_paint(198, 200, 194, 255);
+    let rumble = if motion == 1 { ((step as f32 * 0.8).sin()) * 0.8 } else { 0.0 };
+    let recoil_y = if motion == 3 && step == 3 { 2.5 } else if motion == 3 && step == 4 { 1.0 } else { 0.0 };
     let spin = if motion == 1 { step as f32 / 8.0 } else { 0.0 };
+    let lt = LocalLight::from_facing(facing);
+    let deg = (facing & 7) as f32 * 45.0;
 
-    // 4 massive solid wooden wheels on iron-bound axles
-    for (wx, wy) in [(-17.0, -11.5), (17.0, -11.5), (-17.0, 12.5), (17.0, 12.5)] {
-        draw_heavy_wheel(p, wx, wy + recoil_y, 5.8, 11.0, spin, t);
-    }
-    fill_r(p, -17.5, -13.0 + recoil_y, 35.0, 3.2, &outline, t);
-    fill_r(p, -17.5, 11.0 + recoil_y, 35.0, 3.2, &outline, t);
-
-    // Recessed under-chassis deck & diagonal A-frame timber bracing
-    fill_r(p, -11.0, -14.0 + recoil_y, 22.0, 29.0, &make_paint(42, 28, 16, 165), t);
-    stroke_line(p, -11.0, -14.0 + recoil_y, 11.0, 14.0 + recoil_y, 3.0, &oak_dark, t);
-    stroke_line(p, 11.0, -14.0 + recoil_y, -11.0, 14.0 + recoil_y, 3.0, &oak_dark, t);
-
-    // Main heavy longitudinal oak side rails (thick beveled timber beams)
-    for sx in [-14.0, 8.6] {
-        fill_r(p, sx - 0.8, -19.5 + recoil_y, 7.0, 40.0, &outline, t);
-        fill_r(p, sx, -18.8 + recoil_y, 5.4, 38.6, &oak_dark, t);
-        fill_r(p, sx + 0.7, -18.0 + recoil_y, 3.8, 37.0, &oak_mid, t);
-        fill_r(p, sx + 0.7, -18.0 + recoil_y, 1.5, 37.0, &oak_hi, t);
-    }
-    // Heavy front & rear timber crossbeams
-    for by in [-19.0, 14.5] {
-        fill_r(p, -14.8, by - 0.7 + recoil_y, 29.6, 6.4, &outline, t);
-        fill_r(p, -14.0, by + recoil_y, 28.0, 5.0, &oak_dark, t);
-        fill_r(p, -13.2, by + 0.7 + recoil_y, 26.4, 3.2, &oak_mid, t);
-        fill_r(p, -13.2, by + 0.7 + recoil_y, 26.4, 1.2, &oak_hi, t);
-    }
-    // Iron corner plates & rivets + subtle faction livery bands on rails
-    for sx in [-13.6, 10.6] {
-        fill_r(p, sx, -3.5 + recoil_y, 3.0, 9.5, &liv_paint, t);
-    }
-    for (bx, by) in [(-14.0, -19.0), (9.5, -19.0), (-14.0, 15.0), (9.5, 15.0)] {
-        fill_r(p, bx, by + recoil_y, 4.5, 4.5, &iron, t);
-        fill_c(p, bx + 2.2, by + 2.2 + recoil_y, 1.0, &iron_hi, t);
-    }
-
-    // Thick twisted hemp torsion rope skein across the forward chassis
-    fill_r(p, -10.5, -5.5 + recoil_y, 21.0, 7.6, &outline, t);
-    fill_r(p, -9.8, -4.8 + recoil_y, 19.6, 6.2, &rope_dark, t);
-    for k in 0..7 {
-        let rx = -8.6 + k as f32 * 2.8;
-        stroke_line(p, rx, -4.4 + recoil_y, rx + 1.8, 1.0 + recoil_y, 1.9, &rope_hi, t);
-    }
-
-    // Heavy padded upright catching crossbar (forward)
-    fill_r(p, -13.8, -13.2 + recoil_y, 27.6, 5.6, &outline, t);
-    fill_r(p, -13.0, -12.5 + recoil_y, 26.0, 4.2, &oak_mid, t);
-    fill_r(p, -13.0, -12.5 + recoil_y, 26.0, 1.6, &oak_hi, t);
-    fill_r(p, -5.0, -12.8 + recoil_y, 10.0, 4.8, &make_paint(78, 52, 32, 255), t);
-
-    // Rear iron windlass roller & tension ratchet wheel
-    fill_r(p, -9.5, 11.2 + recoil_y, 19.0, 3.2, &iron, t);
-    fill_r(p, -8.5, 11.6 + recoil_y, 17.0, 1.2, &iron_hi, t);
-    let crank = if motion == 3 && (step == 0 || step == 1) { 3.5 } else { 0.0 };
-    stroke_line(p, 9.5, 12.8 + recoil_y, 15.0, 12.8 - crank + recoil_y, 2.0, &iron_hi, t);
-
-    // Throwing arm + boulder animation
     let (arm_tip_y, has_stone_in_cup, flying_stone_y, dust_burst) = match (motion, step) {
-        (3, 0) => (15.0, true, None, false),
-        (3, 1) => (19.5, true, None, false),
-        (3, 2) => (-5.5, true, None, false),
-        (3, 3) => (-18.5, false, Some(-31.0), true),
-        (3, 4) => (-13.5, false, Some(-38.0), false),
+        (3, 0) => (15.0f32, true, None, false),
+        (3, 1) => (19.0, true, None, false),
+        (3, 2) => (-5.0, true, None, false),
+        (3, 3) => (-18.0, false, Some(-30.0f32), true),
+        (3, 4) => (-13.0, false, Some(-36.5f32), false),
         (3, 5) => (5.0, true, None, false),
         _ => (13.0, true, None, false),
     };
 
-    if motion == 3 && (step == 2 || step == 3) {
-        let streak = make_paint(244, 224, 172, 115);
-        stroke_line(p, 0.0, 12.0 + recoil_y, 0.0, arm_tip_y + recoil_y, 5.2, &streak, t);
-    }
+    render_engine_pixels(p, cx, cy + rumble, deg, 22.5, 24.5, |x, y| {
+        let mut out = [0.0f32; 4];
+        let ry = y - recoil_y;
 
-    // Tapered oak throwing beam anchored in torsion skein
-    stroke_line(p, 0.0, -2.0 + recoil_y, 0.0, arm_tip_y + recoil_y, 5.6, &outline, t);
-    stroke_line(p, 0.0, -2.0 + recoil_y, 0.0, arm_tip_y + recoil_y, 4.0, &oak_mid, t);
-    stroke_line(p, -0.7, -2.0 + recoil_y, -0.7, arm_tip_y + recoil_y, 1.8, &oak_hi, t);
+        // 1. Iron axles & 4 heavy spoked wooden wheels
+        if ry.abs() < 22.0 && x.abs() < 22.0 {
+            for (wx, wy) in [(-16.8, -11.5), (16.8, -11.5), (-16.8, 12.2), (16.8, 12.2)] {
+                if let Some((c, a)) = eval_wheel(x, ry, wx, wy, 2.9, 5.5, spin, lt) {
+                    out = over(out, c, a);
+                }
+            }
+            for ay in [-11.5f32, 12.2] {
+                if (ry - ay).abs() <= 1.5 && x.abs() <= 17.5 {
+                    let a = smoothstep(1.5, 0.9, (ry - ay).abs());
+                    let ny = (ry - ay) / 1.5;
+                    out = over(out, sample_iron(x, ry, 0.0, ny, 0.85, lt, 0.55), a);
+                }
+            }
+        }
 
-    // Iron-banded spoon cup + textured granite boulder
-    fill_c(p, 0.0, arm_tip_y + recoil_y, 5.6, &outline, t);
-    fill_c(p, 0.0, arm_tip_y + recoil_y, 4.6, &iron, t);
-    fill_c(p, 0.0, arm_tip_y + recoil_y, 3.6, &oak_dark, t);
-    if has_stone_in_cup {
-        fill_c(p, 0.0, arm_tip_y + recoil_y, 3.5, &stone_dark, t);
-        fill_c(p, -1.0, arm_tip_y - 1.0 + recoil_y, 1.9, &stone_hi, t);
-    }
-    if let Some(sy) = flying_stone_y {
-        fill_c(p, 0.0, sy, 4.5, &stone_dark, t);
-        fill_c(p, -1.2, sy - 1.2, 2.2, &stone_hi, t);
-    }
-    if dust_burst {
-        let dust = make_paint(232, 214, 174, 155);
-        fill_c(p, -7.0, -12.0, 4.2, &dust, t);
-        fill_c(p, 7.0, -12.0, 4.2, &dust, t);
-        fill_c(p, 0.0, -16.0, 3.5, &dust, t);
-    }
+        // 2. Dark recessed under-chassis cross-bracing
+        if x.abs() <= 11.5 && ry >= -15.5 && ry <= 16.5 {
+            let d1 = (x * 0.78 - ry * 0.62).abs();
+            let d2 = (x * 0.78 + ry * 0.62).abs();
+            if d1 < 1.9 || d2 < 1.9 {
+                let d = d1.min(d2);
+                let a = smoothstep(1.9, 1.2, d);
+                let o = sample_oak(x, ry, true, 0.56, 7);
+                out = over(out, o, a);
+            }
+        }
+
+        // 3. Main heavy longitudinal oak side beams + front & rear crossbeams
+        for &(sx0, sx1, seed) in &[(-14.2f32, -8.8f32, 11), (8.8, 14.2, 23)] {
+            if let Some((c, a)) = eval_beam(x, ry, sx0, -19.2, sx1, 19.6, false, 0.96, seed, lt) {
+                out = over(out, c, a);
+            }
+        }
+        for &(by0, by1, seed) in &[(-19.2f32, -14.2f32, 31), (14.4, 19.4, 43)] {
+            if let Some((c, a)) = eval_beam(x, ry, -14.2, by0, 14.2, by1, true, 0.90, seed, lt) {
+                out = over(out, c, a);
+            }
+        }
+
+        // 4. Subtle weathered heraldic dyed cloth trim wrapped on side rails
+        if ry >= -3.5 && ry <= 5.5 && ((x >= -13.9 && x <= -11.4) || (x >= 11.4 && x <= 13.9)) {
+            let weave = 0.86 + 0.20 * vnoise(x * 2.5, ry * 2.5, 709);
+            let (diff, _) = lt.shade(if x < 0.0 { -0.25 } else { 0.25 }, 0.0, 0.95, 6.0, 0.05);
+            out = over(out, [liv[0] * weave * diff, liv[1] * weave * diff, liv[2] * weave * diff], 0.92);
+        }
+
+        // 5. Forged iron corner plates & dome rivets
+        for &(bx, by) in &[(-14.2f32, -19.2f32), (9.8, -19.2), (-14.2, 15.0), (9.8, 15.0)] {
+            if x >= bx && x <= bx + 4.4 && ry >= by && ry <= by + 4.4 {
+                let rdx = x - (bx + 2.2);
+                let rdy = ry - (by + 2.2);
+                let rd = (rdx * rdx + rdy * rdy).sqrt();
+                let (nx, ny, br) = if rd < 1.1 { (rdx, rdy, 1.35) } else { (0.0, 0.0, 0.72) };
+                out = over(out, sample_iron(x, ry, nx, ny, 0.9, lt, br), 1.0);
+            }
+        }
+
+        // 6. Thick 3D braided hemp torsion rope skein stretched across chassis
+        if x.abs() <= 9.6 && ry >= -5.2 && ry <= 1.2 {
+            let cy_r = -2.0f32;
+            let ry_n = ((ry - cy_r) / 3.2).clamp(-1.0, 1.0);
+            let a = smoothstep(1.0, 0.85, ry_n.abs()) * smoothstep(9.6, 8.8, x.abs());
+            // Helical diagonal rope twists
+            let strand = (x * 1.45 - ry * 1.25).sin();
+            let sub = (x * 4.5 + ry * 3.8).sin() * 0.25;
+            let nx = strand * 0.55;
+            let ny = ry_n * 0.72 - strand * 0.32;
+            let nz = (1.0 - (ry_n * 0.72).powi(2)).max(0.25).sqrt();
+            let (diff, _) = lt.shade(nx, ny, nz, 6.0, 0.04);
+            let groove = 0.74 + 0.26 * (strand * 0.5 + 0.5) + sub * 0.08;
+            let hemp = [174.0 * groove * diff, 144.0 * groove * diff, 96.0 * groove * diff];
+            out = over(out, hemp, a);
+        }
+
+        // 7. Forward padded oak catching crossbar (with leather bumper pad)
+        if let Some((c, a)) = eval_beam(x, ry, -13.6, -13.0, 13.6, -8.4, true, 1.04, 59, lt) {
+            out = over(out, c, a);
+        }
+        if x.abs() <= 4.8 && ry >= -13.2 && ry <= -8.2 {
+            let ea = art_pack::earth().sample_u8((x * 4.0) as i32, (ry * 4.0) as i32);
+            let (diff, _) = lt.shade(0.0, (ry + 10.7) * 0.2, 0.95, 8.0, 0.05);
+            let pad = [f32::from(ea[0]) * 0.72 * diff, f32::from(ea[1]) * 0.56 * diff, f32::from(ea[2]) * 0.42 * diff];
+            out = over(out, pad, 0.95);
+        }
+
+        // 8. Rear iron windlass roller & crank
+        if x.abs() <= 9.2 && ry >= 10.8 && ry <= 13.8 {
+            let ny = (ry - 12.3) / 1.5;
+            let a = smoothstep(1.0, 0.75, ny.abs());
+            out = over(out, sample_iron(x, ry, 0.0, ny, 0.8, lt, 0.92), a);
+        }
+
+        // 9. Tapered oak throwing arm + leather sling cup + 3D granite boulder
+        let ay0 = -2.0f32.min(arm_tip_y);
+        let ay1 = -2.0f32.max(arm_tip_y);
+        if ry >= ay0 - 1.0 && ry <= ay1 + 1.0 && x.abs() <= 3.0 {
+            let hw = 2.05f32;
+            let a = smoothstep(hw + 0.5, hw - 0.1, x.abs())
+                * smoothstep(ay0 - 0.5, ay0 + 0.2, ry)
+                * smoothstep(ay1 + 0.5, ay1 - 0.2, ry);
+            let nx = (x / hw).clamp(-1.0, 1.0) * 0.78;
+            let nz = (1.0 - nx * nx * 0.6).max(0.3).sqrt();
+            let (diff, spec) = lt.shade(nx, 0.0, nz, 12.0, 0.10);
+            let o = sample_oak(x, ry, false, 1.08, 71);
+            out = over(out, [o[0] * diff + spec * 40.0, o[1] * diff + spec * 34.0, o[2] * diff + spec * 24.0], a);
+        }
+        // Iron-rimmed wooden spoon cup
+        let cd = (x * x + (ry - arm_tip_y).powi(2)).sqrt();
+        if cd <= 5.2 {
+            let a = smoothstep(5.2, 4.4, cd);
+            let nx = x / 5.2;
+            let ny = (ry - arm_tip_y) / 5.2;
+            let col = if cd > 3.6 {
+                sample_iron(x, ry, nx, ny, 0.75, lt, 0.85)
+            } else {
+                // Dark concave spoon bowl
+                let o = sample_oak(x, ry, false, 0.52, 83);
+                [o[0], o[1], o[2]]
+            };
+            out = over(out, col, a);
+        }
+        // 3D sphere-normal-mapped speckled granite boulder (in cup OR flying forward!)
+        let stone_center = if has_stone_in_cup { Some((arm_tip_y, 3.6f32)) } else { flying_stone_y.map(|sy| (sy - recoil_y, 4.4f32)) };
+        if let Some((sy, sr)) = stone_center {
+            let bdx = x;
+            let bdy = ry - sy;
+            let bd = (bdx * bdx + bdy * bdy).sqrt();
+            let rough = 1.0 + 0.07 * (bdy.atan2(bdx) * 5.0).sin();
+            if bd <= sr * rough + 0.4 {
+                let a = smoothstep(sr * rough + 0.4, sr * rough - 0.3, bd);
+                let nx = (bdx / sr).clamp(-1.0, 1.0);
+                let ny = (bdy / sr).clamp(-1.0, 1.0);
+                let nz = (1.0 - (nx * nx + ny * ny).min(0.95)).sqrt();
+                let (diff, spec) = lt.shade(nx, ny, nz, 12.0, 0.14);
+                let rk = art_pack::rock().sample_u8((bdx * 6.0) as i32 + 91, (bdy * 6.0) as i32 + 37);
+                let col = [
+                    (f32::from(rk[0]) * 1.15 * diff + spec * 65.0).clamp(24.0, 236.0),
+                    (f32::from(rk[1]) * 1.14 * diff + spec * 62.0).clamp(24.0, 232.0),
+                    (f32::from(rk[2]) * 1.10 * diff + spec * 58.0).clamp(24.0, 224.0),
+                ];
+                out = over(out, col, a);
+            }
+        }
+        // Subtle launch dust puff
+        if dust_burst {
+            for &(dx_c, dy_c, rad) in &[(-6.5f32, -12.0f32, 4.5f32), (6.5, -12.0, 4.5), (0.0, -15.5, 4.0)] {
+                let dd = ((x - dx_c).powi(2) + (ry - dy_c).powi(2)).sqrt();
+                if dd < rad {
+                    let da = (1.0 - dd / rad).powi(2) * 0.45 * (0.6 + 0.4 * vnoise(x * 0.9, ry * 0.9, 911));
+                    out = over(out, [206.0, 192.0, 162.0], da);
+                }
+            }
+        }
+        out
+    });
 }
 
-/// 2) SIEGE TOWER (Strict top-down medieval belfry matching `orig_engines.png`):
-/// Overlapping weathered grey slate-shingle pitched roof (sunlit NW slope, shaded SE slope),
-/// 6 iron-rimmed wheels along the sides, rear wooden slats & assault ladder, iron draw-chains,
-/// and hinged wooden draw-ramp extending forward onto the castle wall!
+// ---------------------------------------------------------------------------
+// 2) SIEGE TOWER (Weathered grey-blue slate-shingle pitched roof + timber belfry)
+// ---------------------------------------------------------------------------
+
 fn paint_siege_tower(
     p: &mut Pixmap,
     cx: f32,
@@ -467,114 +687,146 @@ fn paint_siege_tower(
     facing: u8,
     motion: u8,
     step: u8,
-    liv: [u8; 3],
+    liv: [f32; 3],
 ) {
-    let rumble = if motion == 1 { ((step as f32 * 0.78).sin()) * 1.0 } else { 0.0 };
-    ground_shadow(p, cx + 2.0, cy + 2.0, 26.0, 28.0);
-
-    let deg = facing_deg(facing);
-    let t = world_t(cx + rumble, cy, deg);
-
-    let outline = make_paint(24, 18, 14, 255);
-    let oak_dark = make_paint(74, 48, 26, 255);
-    let oak_mid = make_paint(132, 90, 48, 255);
-    let oak_hi = make_paint(184, 138, 82, 255);
-    let slate_lit = make_paint(156, 154, 150, 255);
-    let slate_mid = make_paint(112, 110, 108, 255);
-    let slate_shd = make_paint(72, 70, 72, 255);
-    let slate_line = make_paint(44, 42, 44, 255);
-    let liv_paint = make_paint(liv[0], liv[1], liv[2], 255);
+    let rumble = if motion == 1 { ((step as f32 * 0.78).sin()) * 0.85 } else { 0.0 };
     let spin = if motion == 1 { step as f32 / 8.0 } else { 0.0 };
+    let lt = LocalLight::from_facing(facing);
+    let deg = (facing & 7) as f32 * 45.0;
 
-    // 6 massive timber wheels (3 per side, like orig_engines.png!)
-    for (wx, wy) in [
-        (-19.5, -13.0), (19.5, -13.0),
-        (-19.5, 0.0),   (19.5, 0.0),
-        (-19.5, 13.0),  (19.5, 13.0),
-    ] {
-        draw_heavy_wheel(p, wx, wy, 5.2, 9.5, spin, t);
-    }
-
-    // Hinged iron-bound wooden draw-ramp projecting forward (-Y) onto the castle battlements!
     let ramp_len = match (motion, step) {
-        (3, 0) => 7.0,
+        (3, 0) => 7.0f32,
         (3, 1) => 13.0,
         (3, 2) => 19.0,
         (3, 3) => 24.0,
         (3, 4) | (3, 5) => 26.0,
-        _ => 4.5,
+        _ => 4.2,
     };
-    if ramp_len > 4.0 {
-        let ry0 = -17.5 - ramp_len;
-        fill_r(p, -11.5, ry0 - 0.8, 23.0, ramp_len + 2.5, &outline, t);
-        fill_r(p, -10.5, ry0, 21.0, ramp_len + 1.0, &oak_mid, t);
-        fill_r(p, -9.8, ry0 + 0.6, 19.6, ramp_len, &oak_hi, t);
-        let mut py = -19.5;
-        while py > ry0 + 2.0 {
-            fill_r(p, -10.0, py, 20.0, 1.4, &oak_dark, t);
-            py -= 3.6;
-        }
-        draw_chain(p, -10.5, -17.0, -10.5, ry0 + 3.0, t);
-        draw_chain(p, 10.5, -17.0, 10.5, ry0 + 3.0, t);
-        if motion == 3 && (step == 3 || step == 4) {
-            let dust = make_paint(232, 214, 174, 170);
-            fill_c(p, -8.5, ry0, 4.5, &dust, t);
-            fill_c(p, 8.5, ry0, 4.5, &dust, t);
-        }
-    }
 
-    // Main timber tower chassis & rear exposed plank wall + boarding ladder
-    fill_r(p, -17.5, -18.5, 35.0, 39.0, &outline, t);
-    fill_r(p, -16.5, -17.5, 33.0, 37.0, &oak_dark, t);
-    // Rear timber slats visible behind the pitched shingle roof (bottom edge +Y)
-    fill_r(p, -15.0, 10.0, 30.0, 8.5, &oak_mid, t);
-    for by in [11.8, 14.2, 16.6] {
-        fill_r(p, -15.0, by, 30.0, 1.0, &oak_dark, t);
-    }
-    // Rear assault ladder rungs
-    fill_r(p, -5.5, 11.0, 1.6, 8.0, &oak_hi, t);
-    fill_r(p, 3.9, 11.0, 1.6, 8.0, &oak_hi, t);
-    for ly in [12.5, 15.0, 17.5] {
-        fill_r(p, -4.2, ly, 8.4, 1.1, &oak_hi, t);
-    }
+    render_engine_pixels(p, cx + rumble, cy, deg, 25.0, 27.5, |x, y| {
+        let mut out = [0.0f32; 4];
 
-    // Top-down pitched grey slate-shingle roof (left sunlit slope, right shaded slope — iconic Lords II!)
-    fill_r(p, -17.0, -17.0, 34.0, 28.5, &outline, t);
-    fill_r(p, -16.0, -16.0, 16.0, 26.5, &slate_lit, t);
-    fill_r(p, 0.0, -16.0, 16.0, 26.5, &slate_shd, t);
-
-    // Individual overlapping weathered stone-slate shingle courses on both slopes
-    for row in 0..6 {
-        let sy = -15.2 + row as f32 * 4.3;
-        fill_r(p, -16.0, sy + 3.4, 32.0, 0.9, &slate_line, t);
-        let shift = (row & 1) as f32 * 2.5;
-        for col in 0..4 {
-            let lx = -15.5 + col as f32 * 4.0 + (shift * 0.5);
-            if lx < -1.5 {
-                let p_var = if (row + col) % 3 == 0 { &slate_mid } else { &slate_lit };
-                fill_r(p, lx, sy, 3.3, 3.3, p_var, t);
-            }
-            let rx = 1.0 + col as f32 * 3.8 + (shift * 0.4);
-            if rx + 3.0 <= 16.0 {
-                let p_var = if (row + col) % 2 == 0 { &slate_shd } else { &slate_mid };
-                fill_r(p, rx, sy, 3.1, 3.3, p_var, t);
+        // 1. 6 heavy iron-rimmed wheels along both sides
+        for &(wx, wy) in &[
+            (-19.0f32, -12.5f32), (19.0, -12.5),
+            (-19.0, 0.0), (19.0, 0.0),
+            (-19.0, 12.5), (19.0, 12.5),
+        ] {
+            if let Some((c, a)) = eval_wheel(x, y, wx, wy, 2.5, 4.7, spin, lt) {
+                out = over(out, c, a);
             }
         }
-    }
 
-    // Timber roof ridge beam & front iron draw-chain cross-bar
-    fill_r(p, -1.8, -16.5, 3.6, 27.5, &oak_dark, t);
-    fill_r(p, -1.1, -16.0, 1.6, 26.5, &oak_hi, t);
-    draw_chain(p, -12.0, -17.5, 12.0, -17.5, t);
+        // 2. Hinged wooden assault draw-ramp projecting forward (-Y) + forged draw-chains
+        if ramp_len > 3.8 {
+            let ry0 = -17.2 - ramp_len;
+            if x.abs() <= 11.2 && y >= ry0 - 0.6 && y <= -16.2 {
+                if let Some((mut c, a)) = eval_beam(x, y, -10.8, ry0, 10.8, -16.4, true, 1.05, 101, lt) {
+                    // Transverse assault cleats & plank seams
+                    let pmod = (y - ry0).rem_euclid(3.6);
+                    if pmod < 0.65 {
+                        c[0] *= 0.60; c[1] *= 0.60; c[2] *= 0.60;
+                    } else if pmod < 1.15 {
+                        c[0] *= 1.12; c[1] *= 1.12; c[2] *= 1.10;
+                    }
+                    out = over(out, c, a);
+                }
+            }
+            for sx in [-10.0f32, 10.0] {
+                if let Some((c, a)) = eval_chain(x, y, sx, -16.5, sx, ry0 + 2.5, lt) {
+                    out = over(out, c, a);
+                }
+            }
+        }
 
-    // Faction heraldic banners/stripes mounted cleanly along left & right eaves
-    fill_r(p, -17.4, -8.0, 2.8, 12.0, &liv_paint, t);
-    fill_r(p, 14.6, -8.0, 2.8, 12.0, &liv_paint, t);
+        // 3. Heavy timber chassis & rear boarding deck + ladder
+        if let Some((c, a)) = eval_beam(x, y, -16.8, -17.5, 16.8, 19.2, true, 0.72, 113, lt) {
+            out = over(out, c, a);
+        }
+        if x.abs() <= 15.2 && y >= 10.2 && y <= 18.6 {
+            let seam = (y - 10.2).rem_euclid(2.7) < 0.55;
+            let mut o = sample_oak(x, y, true, 0.88, 127);
+            let (diff, _) = lt.shade(0.0, 0.15, 0.96, 6.0, 0.04);
+            let k = diff * if seam { 0.58 } else { 1.0 };
+            o[0] *= k; o[1] *= k; o[2] *= k;
+            out = over(out, o, 1.0);
+            // Boarding ladder rails & rungs
+            let rail = (x + 4.8).abs() < 0.9 || (x - 4.8).abs() < 0.9;
+            let rung = x.abs() <= 4.8 && (y - 11.4).rem_euclid(2.5) < 0.85;
+            if rail || rung {
+                let lo = sample_oak(x, y, !rail, 1.18, 131);
+                out = over(out, [lo[0] * diff, lo[1] * diff, lo[2] * diff], 1.0);
+            }
+        }
+
+        // 4. Pitched weathered grey-blue slate-shingle roof (real per-shingle 3D normals!)
+        if x.abs() <= 17.2 && y >= -16.8 && y <= 11.2 {
+            let edge_a = smoothstep(17.2, 16.4, x.abs())
+                * smoothstep(-16.8, -16.0, y)
+                * smoothstep(11.2, 10.4, y);
+            // Pitched roof plane normal: left slope faces (-0.52, 0, 0.85), right faces (+0.52, 0, 0.85)
+            let slope_nx = if x < 0.0 { -0.54 } else { 0.54 };
+            // Overlapping shingle courses stepping outward from ridge (x == 0) down both slopes
+            let dist_ridge = x.abs();
+            let col_w = 3.8f32;
+            let row_h = 4.4f32;
+            let col = (dist_ridge / col_w).floor() as i32;
+            let shift = (col & 1) as f32 * (row_h * 0.5);
+            let row = ((y + 18.0 + shift) / row_h).floor() as i32;
+            let cu = (dist_ridge / col_w).fract(); // 0 at upper tuck, 1 at lower overlap lip
+            let rv = ((y + 18.0 + shift) / row_h).fract();
+
+            // Per-shingle stone hue & roughness from `art_pack::rock()` + `ui_stone()`
+            let h1 = hash_f32(col * (if x < 0.0 { -1 } else { 1 }), row, 601);
+            let h2 = hash_f32(col + 17, row + 31, 613);
+            let rk = art_pack::rock().sample_u8((x * 4.5) as i32 + col * 11, (y * 4.5) as i32 + row * 13);
+            let rk_l = (f32::from(rk[0]) * 0.35 + f32::from(rk[1]) * 0.45 + f32::from(rk[2]) * 0.20) / 128.0;
+
+            // Shingle overlap shadow under lip (`cu < 0.16`) + vertical seam (`rv < 0.10`)
+            let overlap_sh = if cu < 0.16 { 0.58 + 0.42 * (cu / 0.16) } else if cu > 0.90 { 1.08 } else { 1.0 };
+            let seam_sh = if rv < 0.09 { 0.68 } else { 1.0 };
+            let tilt_nx = slope_nx + (cu - 0.5) * 0.14 * x.signum();
+            let (diff, spec) = lt.shade(tilt_nx, (rv - 0.5) * 0.08, 0.84, 14.0, 0.12);
+
+            let base_v = (104.0 + 34.0 * h1) * (0.76 + 0.28 * rk_l) * overlap_sh * seam_sh * diff;
+            // Subtle cool slate-blue / warm weathered grey variation + rare faint moss tint
+            let mut rgb = [
+                base_v * (0.94 + 0.08 * h2) + spec * 70.0,
+                base_v * (0.97 + 0.04 * h2) + spec * 72.0,
+                base_v * (1.04 - 0.06 * h2) + spec * 78.0,
+            ];
+            if h2 < 0.16 {
+                rgb[0] *= 0.92; rgb[1] *= 1.00; rgb[2] *= 0.88;
+            }
+            // Shadow under ridge beam
+            if dist_ridge < 3.2 {
+                let ao = 0.66 + 0.34 * smoothstep(1.5, 3.2, dist_ridge);
+                rgb[0] *= ao; rgb[1] *= ao; rgb[2] *= ao;
+            }
+            out = over(out, rgb, edge_a);
+        }
+
+        // 5. Heavy timber roof ridge beam & front iron draw-chain cross-bar
+        if let Some((c, a)) = eval_beam(x, y, -1.75, -16.8, 1.75, 11.2, false, 0.94, 149, lt) {
+            out = over(out, c, a);
+        }
+        // Subtle weathered faction heraldic shield/cloth panels bolted along side eaves
+        if y >= -7.5 && y <= 3.5 && ((x >= -17.5 && x <= -15.2) || (x >= 15.2 && x <= 17.5)) {
+            let weave = 0.86 + 0.18 * vnoise(x * 2.5, y * 2.5, 733);
+            let (diff, _) = lt.shade(if x < 0.0 { -0.5 } else { 0.5 }, 0.0, 0.86, 6.0, 0.05);
+            out = over(out, [liv[0] * weave * diff, liv[1] * weave * diff, liv[2] * weave * diff], 0.94);
+        }
+        if let Some((c, a)) = eval_chain(x, y, -11.5, -17.2, 11.5, -17.2, lt) {
+            out = over(out, c, a);
+        }
+        out
+    });
 }
 
-/// 3) BATTERING RAM (Strict top-down patchwork oxhide testudo matching `orig_engines.png`):
-/// Stitched fireproof cowhide canopy draped over a pitched timber frame, 4 heavy wheels,
-/// and a chain-suspended forged-iron pointed ram head protruding forward with impact sparks!
+// ---------------------------------------------------------------------------
+// 3) BATTERING RAM (Stitched patchwork oxhide testudo + forged-iron ram head)
+// ---------------------------------------------------------------------------
+
 fn paint_battering_ram(
     p: &mut Pixmap,
     cx: f32,
@@ -582,116 +834,158 @@ fn paint_battering_ram(
     facing: u8,
     motion: u8,
     step: u8,
-    liv: [u8; 3],
+    liv: [f32; 3],
 ) {
-    let rumble = if motion == 1 { ((step as f32 * 0.8).sin()) * 0.9 } else { 0.0 };
-    ground_shadow(p, cx, cy, 22.0, 26.0);
-
-    let deg = facing_deg(facing);
-    let t = world_t(cx, cy + rumble, deg);
-
-    let outline = make_paint(26, 18, 12, 255);
-    let oak_dark = make_paint(74, 46, 22, 255);
-    let oak_mid = make_paint(136, 92, 48, 255);
-    let oak_hi = make_paint(186, 140, 82, 255);
-    let hide_cream = make_paint(214, 188, 138, 255);
-    let hide_tan = make_paint(176, 134, 78, 255);
-    let hide_russet = make_paint(136, 86, 44, 255);
-    let hide_dark = make_paint(92, 60, 32, 255);
-    let iron = make_paint(78, 84, 94, 255);
-    let iron_hi = make_paint(194, 202, 214, 255);
-    let liv_paint = make_paint(liv[0], liv[1], liv[2], 255);
+    let rumble = if motion == 1 { ((step as f32 * 0.8).sin()) * 0.8 } else { 0.0 };
     let spin = if motion == 1 { step as f32 / 8.0 } else { 0.0 };
+    let lt = LocalLight::from_facing(facing);
+    let deg = (facing & 7) as f32 * 45.0;
 
-    // 4 heavy iron-rimmed wooden wheels peeking beneath the oxhide eaves
-    for (wx, wy) in [(-16.5, -10.0), (16.5, -10.0), (-16.5, 11.5), (16.5, 11.5)] {
-        draw_heavy_wheel(p, wx, wy, 5.2, 10.0, spin, t);
-    }
-
-    // Ram beam swing offset (-Y = slamming forward out the front!)
     let (ram_shift, impact_spark) = match (motion, step) {
-        (3, 0) => (5.5, false),
-        (3, 1) => (8.5, false),
-        (3, 2) => (-5.0, false),
-        (3, 3) => (-11.5, true),
-        (3, 4) => (-4.0, false),
+        (3, 0) => (5.0f32, false),
+        (3, 1) => (8.0, false),
+        (3, 2) => (-4.8, false),
+        (3, 3) => (-11.0, true),
+        (3, 4) => (-3.8, false),
         (3, 5) => (1.0, false),
-        (1, s) => (((s as f32 * 0.78).sin()) * 2.0, false),
+        (1, s) => (((s as f32 * 0.78).sin()) * 1.8, false),
         _ => (0.0, false),
     };
+    let jolt = if impact_spark { 1.1 } else { 0.0 };
 
-    // Suspended oak ram log + pointed forged-iron arrowhead ram cap + front chains (like orig_engines.png!)
-    fill_r(p, -3.6, -21.0 + ram_shift, 7.2, 39.0, &outline, t);
-    fill_r(p, -2.6, -20.5 + ram_shift, 5.2, 38.0, &oak_mid, t);
-    fill_r(p, -2.2, -20.5 + ram_shift, 1.8, 38.0, &oak_hi, t);
+    render_engine_pixels(p, cx, cy + rumble, deg, 21.5, 25.5, |x, y| {
+        let mut out = [0.0f32; 4];
 
-    // Pointed iron ram head (arrowhead silhouette matching orig_engines.png!)
-    let mut head = PathBuilder::new();
-    head.move_to(0.0, -29.5 + ram_shift);
-    head.line_to(5.8, -20.5 + ram_shift);
-    head.line_to(3.8, -18.5 + ram_shift);
-    head.line_to(-3.8, -18.5 + ram_shift);
-    head.line_to(-5.8, -20.5 + ram_shift);
-    head.close();
-    if let Some(hp) = head.finish() {
-        p.fill_path(&hp, &iron, FillRule::Winding, t, None);
-    }
-    let mut hlit = PathBuilder::new();
-    hlit.move_to(0.0, -28.5 + ram_shift);
-    hlit.line_to(-0.2, -19.2 + ram_shift);
-    hlit.line_to(-4.6, -20.5 + ram_shift);
-    hlit.close();
-    if let Some(hp) = hlit.finish() {
-        p.fill_path(&hp, &iron_hi, FillRule::Winding, t, None);
-    }
-    draw_chain(p, -9.0, -17.5, -3.8, -21.0 + ram_shift * 0.65, t);
-    draw_chain(p, 9.0, -17.5, 3.8, -21.0 + ram_shift * 0.65, t);
-
-    if impact_spark {
-        let flash = make_paint(255, 240, 168, 240);
-        let spark = make_paint(255, 166, 48, 225);
-        fill_c(p, 0.0, -30.5 + ram_shift, 6.2, &spark, t);
-        fill_c(p, 0.0, -30.5 + ram_shift, 3.4, &flash, t);
-        for (dx, dy) in [(-7.5, -34.0), (7.5, -34.0), (-9.0, -26.5), (9.0, -26.5)] {
-            stroke_line(p, 0.0, -29.5 + ram_shift, dx, dy + ram_shift, 1.8, &flash, t);
+        // 1. 4 heavy wheels peeking out under the oxhide eaves
+        for &(wx, wy) in &[(-16.0f32, -10.0f32), (16.0, -10.0), (-16.0, 11.2), (16.0, 11.2)] {
+            if let Some((c, a)) = eval_wheel(x, y, wx, wy, 2.5, 4.9, spin, lt) {
+                out = over(out, c, a);
+            }
         }
-    }
 
-    // Pitched timber frame draped in stitched patchwork fireproof cowhides (like orig_engines.png!)
-    let jolt = if impact_spark { 1.3 } else { 0.0 };
-    fill_r(p, -15.5, -17.5 + jolt, 31.0, 35.0, &outline, t);
-    fill_r(p, -14.5, -16.5 + jolt, 14.5, 33.0, &hide_tan, t);
-    fill_r(p, 0.0, -16.5 + jolt, 14.5, 33.0, &hide_russet, t);
+        // 2. Peeled oak battering log + chamfered forged blackened-iron ram head protruding forward
+        let ly_ram = y - ram_shift;
+        if ly_ram >= -20.5 && ly_ram <= 17.5 && x.abs() <= 3.1 {
+            let hw = 2.65f32;
+            let a = smoothstep(hw + 0.45, hw - 0.15, x.abs());
+            let nx = (x / hw).clamp(-1.0, 1.0) * 0.82;
+            let nz = (1.0 - nx * nx * 0.65).max(0.25).sqrt();
+            let (diff, spec) = lt.shade(nx, 0.0, nz, 10.0, 0.08);
+            let o = sample_oak(x, ly_ram, false, 1.02, 163);
+            out = over(out, [o[0] * diff + spec * 35.0, o[1] * diff + spec * 30.0, o[2] * diff + spec * 20.0], a);
+        }
+        // Forged iron collar bands + arrowhead ram cap (`ly_ram in -29.5 .. -18.0`)
+        if ly_ram >= -29.5 && ly_ram <= -17.5 && x.abs() <= 6.0 {
+            let half_w = if ly_ram < -20.5 {
+                // Tapered spearhead point from -29.5 down to -20.5
+                ((ly_ram + 29.5) / 9.0) * 5.2
+            } else {
+                // Collar neck from -20.5 down to -17.5
+                5.2 - ((ly_ram + 20.5) / 3.0) * 1.6
+            };
+            if half_w > 0.0 && x.abs() <= half_w + 0.55 {
+                let a = smoothstep(half_w + 0.55, half_w - 0.15, x.abs());
+                // Crisp beveled 2-facet forged steel ridge down centerline (x == 0)
+                let nx = if x < 0.0 { -0.58 } else { 0.58 };
+                let ny = -0.28;
+                let col = sample_iron(x, ly_ram, nx, ny, 0.76, lt, 1.15);
+                out = over(out, col, a);
+            }
+        }
+        // Suspension chains anchoring ram log to the testudo frame
+        if let Some((c, a)) = eval_chain(x, y, -8.5, -17.0, -3.5, -20.5 + ram_shift * 0.65, lt) {
+            out = over(out, c, a);
+        }
+        if let Some((c, a)) = eval_chain(x, y, 8.5, -17.0, 3.5, -20.5 + ram_shift * 0.65, lt) {
+            out = over(out, c, a);
+        }
 
-    // Organic cowhide patchwork blotches (cream, warm tan, dark brown) stitched across the roof
-    let patches: &[(f32, f32, f32, f32, &Paint)] = &[
-        (-13.5, -15.5, 11.0, 9.5, &hide_cream),
-        (-12.0, -2.5, 10.5, 10.0, &hide_russet),
-        (-13.8, 8.0, 11.5, 7.5, &hide_cream),
-        (1.2, -15.5, 11.8, 10.5, &hide_dark),
-        (2.0, -4.0, 11.2, 9.0, &hide_tan),
-        (1.0, 6.5, 12.2, 9.0, &hide_dark),
-    ];
-    for &(px, py, pw, ph, pt) in patches {
-        fill_r(p, px, py + jolt, pw, ph, pt, t);
-    }
-    // Stitched leather seam lines & central oak ridge pole
-    for sy in [-5.5, 5.5] {
-        stroke_line(p, -14.2, sy + jolt, 14.2, sy + jolt, 1.3, &oak_dark, t);
-    }
-    fill_r(p, -1.6, -17.0 + jolt, 3.2, 34.0, &oak_dark, t);
-    fill_r(p, -1.0, -16.5 + jolt, 1.4, 33.0, &oak_hi, t);
+        // Impact sparks when ram strikes the gate
+        if impact_spark {
+            let sd = (x * x + (ly_ram + 29.5).powi(2)).sqrt();
+            if sd < 6.5 {
+                let glow = (1.0 - sd / 6.5).powi(2);
+                out = over(out, [252.0, 210.0 + glow * 35.0, 108.0 + glow * 85.0], glow * 0.85);
+            }
+        }
 
-    // Faction heraldic shields / livery trim bolted on both eaves
-    for sy in [-9.0, 3.5] {
-        fill_r(p, -15.8, sy + jolt, 3.0, 7.0, &liv_paint, t);
-        fill_r(p, 12.8, sy + jolt, 3.0, 7.0, &liv_paint, t);
-    }
+        // 3. Pitched timber testudo roof draped in organic stitched fireproof cowhides!
+        let ry = y - jolt;
+        if x.abs() <= 15.2 && ry >= -17.2 && ry <= 17.2 {
+            // Slight organic sagging/draped leather edge along eaves
+            let sag = (ry * 0.45).sin() * 0.35;
+            let hw = 14.8 + sag;
+            let a = smoothstep(hw + 0.5, hw - 0.25, x.abs())
+                * smoothstep(-17.2, -16.4, ry)
+                * smoothstep(17.2, 16.4, ry);
+            if a > 0.01 {
+                // Organic Voronoi-like hide pelt patches (3x2 curved overlapping hides, NOT rectangles!)
+                let pelt_w = fbm2(x * 0.18 + 3.1, ry * 0.18 - 2.4, 809);
+                let px_w = x + (pelt_w - 0.5) * 3.8;
+                let py_w = ry + (fbm2(x * 0.18 - 4.7, ry * 0.18 + 1.9, 821) - 0.5) * 3.8;
+                let side_id = if x < 0.0 { 0i32 } else { 1 };
+                let row_id = ((py_w + 18.0) / 11.8).floor() as i32;
+                let seam_y = ((py_w + 18.0) / 11.8).fract();
+                let is_seam = seam_y < 0.075 || seam_y > 0.945;
+
+                // Natural cowhide pelts with organic dapple spots (tan, cream, russet, umber)
+                let pelt_base: [f32; 3] = match (side_id, row_id.rem_euclid(3)) {
+                    (0, 0) => [174.0, 138.0, 92.0],  // warm weathered tan
+                    (0, 1) => [138.0, 90.0, 52.0],   // rich russet hide
+                    (0, 2) => [188.0, 162.0, 118.0], // pale parchment hide
+                    (1, 0) => [112.0, 74.0, 44.0],   // dark chestnut hide
+                    (1, 1) => [164.0, 124.0, 78.0],  // ochre rawhide
+                    _ => [102.0, 68.0, 42.0],        // umber oxhide
+                };
+                // Organic mottled cowhide dappling + leather pore grain from `earth` + `parchment`
+                let dapple = fbm2(px_w * 0.26, py_w * 0.26, 839 + (side_id * 7 + row_id) as u32);
+                let dark_spot = smoothstep(0.56, 0.72, dapple);
+                let hide_col = lerp3(pelt_base, [72.0, 46.0, 28.0], dark_spot * 0.55);
+
+                let ea = art_pack::earth().sample_u8((x * 4.0) as i32, (ry * 4.0) as i32);
+                let pa = art_pack::ui_parchment().sample_u8((x * 3.0) as i32, (ry * 3.0) as i32);
+                let grain = (f32::from(ea[0]) * 0.4 + f32::from(pa[0]) * 0.6) / 155.0;
+
+                // Subtle 3D stretched-leather undulations over internal timber roof rafters!
+                let rib_wave = ((ry + 16.0) * 0.56).cos() * 0.14;
+                let slope_nx = if x < 0.0 { -0.52 } else { 0.52 };
+                let (diff, spec) = lt.shade(slope_nx, rib_wave, 0.84, 10.0, 0.08);
+                let seam_k = if is_seam { 0.58 } else { 1.0 };
+                let stitch = if is_seam && ((x * 1.4).fract().abs() < 0.35) { 1.28 } else { 1.0 };
+                let k = (0.76 + 0.28 * grain) * diff * seam_k * stitch;
+                let mut col = [
+                    (hide_col[0] * k + spec * 36.0).clamp(16.0, 232.0),
+                    (hide_col[1] * k + spec * 30.0).clamp(12.0, 214.0),
+                    (hide_col[2] * k + spec * 22.0).clamp(10.0, 184.0),
+                ];
+                // Subtle shadow hugging oak ridge pole
+                if x.abs() < 3.0 {
+                    let ao = 0.68 + 0.32 * smoothstep(1.4, 3.0, x.abs());
+                    col[0] *= ao; col[1] *= ao; col[2] *= ao;
+                }
+                out = over(out, col, a);
+            }
+        }
+
+        // 4. Oak ridge beam + subtle iron-mounted faction heraldic plates on eaves
+        if let Some((c, a)) = eval_beam(x, ry, -1.65, -17.2, 1.65, 17.2, false, 0.90, 173, lt) {
+            out = over(out, c, a);
+        }
+        for sy0 in [-9.0f32, 3.0] {
+            if ry >= sy0 && ry <= sy0 + 6.2 && ((x >= -15.3 && x <= -13.0) || (x >= 13.0 && x <= 15.3)) {
+                let weave = 0.86 + 0.18 * vnoise(x * 2.5, ry * 2.5, 757);
+                let (diff, _) = lt.shade(if x < 0.0 { -0.5 } else { 0.5 }, 0.0, 0.86, 6.0, 0.05);
+                out = over(out, [liv[0] * weave * diff, liv[1] * weave * diff, liv[2] * weave * diff], 0.92);
+            }
+        }
+        out
+    });
 }
 
-/// 4) BOILING OIL CAULDRON (Strict top-down hammered cast-iron pot matching `orig_engines.png`):
-/// Thick round black-iron cauldron seen from straight above, filled with bubbling incandescent
-/// molten amber-gold oil when idle, tipping along `facing` to pour a blazing oil deluge when attacking!
+// ---------------------------------------------------------------------------
+// 4) BOILING OIL CAULDRON (Hammered cast iron + dark viscous heated pitch/oil)
+// ---------------------------------------------------------------------------
+
 fn paint_boiling_oil(
     p: &mut Pixmap,
     cx: f32,
@@ -699,106 +993,206 @@ fn paint_boiling_oil(
     facing: u8,
     motion: u8,
     step: u8,
-    liv: [u8; 3],
+    liv: [f32; 3],
 ) {
-    ground_shadow(p, cx, cy, 16.5, 16.5);
-    let deg = facing_deg(facing);
-    let t_dir = world_t(cx, cy, deg);
-
-    let outline = make_paint(16, 16, 18, 255);
-    let iron_dark = make_paint(38, 40, 46, 255);
-    let iron_mid = make_paint(76, 80, 90, 255);
-    let iron_hi = make_paint(156, 162, 174, 255);
-    let oil_deep = make_paint(194, 82, 16, 255);
-    let oil_hot = make_paint(244, 148, 28, 255);
-    let oil_core = make_paint(255, 224, 98, 255);
-    let liv_paint = make_paint(liv[0], liv[1], liv[2], 255);
-
-    let flicker = ((step as f32 * 1.6).sin()) * 1.5;
+    let lt = LocalLight::from_facing(facing);
+    let deg = (facing & 7) as f32 * 45.0;
     let pouring = motion == 3 && (step == 1 || step == 2 || step == 3);
+    let tilt_y = if pouring { -3.2f32 } else { 0.0 };
+    let phase = step as f32 * 1.15;
 
-    // Blazing liquid boiling oil cascade pouring over the parapet when attacking!
-    if pouring {
-        let pour_len = if step == 1 { 15.0 } else if step == 2 { 27.0 } else { 31.0 };
-        let pour_w = if step == 1 { 8.0 } else { 12.0 };
-        fill_r(p, -pour_w * 0.5, -10.0 - pour_len, pour_w, pour_len, &oil_deep, t_dir);
-        fill_r(p, -pour_w * 0.36, -10.0 - pour_len * 0.94, pour_w * 0.72, pour_len * 0.90, &oil_hot, t_dir);
-        fill_r(p, -pour_w * 0.18, -10.0 - pour_len * 0.86, pour_w * 0.36, pour_len * 0.80, &oil_core, t_dir);
-        // Fiery splash puddle at impact tip
-        fill_c(p, 0.0, -10.0 - pour_len, 8.5, &oil_deep, t_dir);
-        fill_c(p, -2.5, -11.0 - pour_len, 5.8, &oil_hot, t_dir);
-        fill_c(p, 2.0, -10.0 - pour_len, 4.2, &oil_core, t_dir);
-        if step == 3 {
-            let smoke = make_paint(54, 50, 48, 145);
-            fill_c(p, -5.0, -15.0 - pour_len, 6.0, &smoke, t_dir);
-            fill_c(p, 5.0, -13.0 - pour_len, 5.4, &smoke, t_dir);
+    render_engine_pixels(p, cx, cy, deg, 16.0, 16.0, |x, y| {
+        let mut out = [0.0f32; 4];
+
+        // 1. Realistic blazing pitch/oil cascade pouring over the wall when attacking
+        if pouring {
+            let pour_len = if step == 1 { 15.0 } else if step == 2 { 26.0 } else { 30.0 };
+            let py_tip = -9.0 - pour_len;
+            if y <= -8.0 && y >= py_tip - 8.0 {
+                let t = ((-8.0 - y) / pour_len).clamp(0.0, 1.0);
+                let wobble = (y * 0.45 + phase).sin() * 1.1;
+                let half_w = (3.4 + t * 2.8) * (1.0 + 0.18 * (y * 0.7 - phase).cos());
+                let dx_s = (x - wobble).abs();
+                let splash_d = ((x - wobble).powi(2) + (y - py_tip).powi(2)).sqrt();
+                let in_stream = y >= py_tip && dx_s <= half_w;
+                let in_splash = splash_d <= 7.8;
+                if in_stream || in_splash {
+                    let core = if in_splash {
+                        (1.0 - splash_d / 7.8).clamp(0.0, 1.0)
+                    } else {
+                        (1.0 - dx_s / half_w).clamp(0.0, 1.0)
+                    };
+                    let turb = fbm2(x * 0.35 + phase, y * 0.35 - phase * 1.4, 907);
+                    let heat = (core * 0.85 + turb * 0.45).clamp(0.0, 1.0);
+                    // Realistic dark scorching pitch rim -> hot burnt amber -> incandescent core
+                    let col = if heat > 0.76 {
+                        lerp3([228.0, 118.0, 26.0], [250.0, 198.0, 88.0], (heat - 0.76) / 0.24)
+                    } else if heat > 0.40 {
+                        lerp3([84.0, 30.0, 12.0], [228.0, 118.0, 26.0], (heat - 0.40) / 0.36)
+                    } else {
+                        lerp3([32.0, 18.0, 14.0], [84.0, 30.0, 12.0], heat / 0.40)
+                    };
+                    let a = smoothstep(0.02, 0.26, core);
+                    out = over(out, col, a);
+                }
+            }
         }
-    }
 
-    // Iron side carrying handles + subtle faction band
-    fill_r(p, -17.5, -2.5, 35.0, 5.0, &outline, t_dir);
-    fill_r(p, -16.8, -1.8, 33.6, 3.6, &iron_mid, t_dir);
+        // 2. Forged iron hearth tripod feet & subtle glowing hearth coals beneath cauldron
+        let cy_pot = y - tilt_y;
+        let d = (x * x + cy_pot * cy_pot).sqrt();
+        let ang = cy_pot.atan2(x);
+        if d >= 11.5 && d <= 16.4 {
+            // 3 heavy riveted tripod feet at 120 deg intervals
+            let foot_ang = (ang + std::f32::consts::FRAC_PI_6).rem_euclid(std::f32::consts::TAU / 3.0);
+            let dist_foot = (foot_ang - std::f32::consts::TAU / 6.0).abs();
+            if dist_foot < 0.22 {
+                let a = smoothstep(16.4, 15.2, d) * smoothstep(0.22, 0.14, dist_foot);
+                out = over(out, sample_iron(x, cy_pot, x / d, cy_pot / d, 0.7, lt, 0.58), a);
+            } else if d < 15.0 {
+                // Faint dark-orange glowing brazier embers peeking under the pot belly
+                let ember = fbm2(x * 0.45 + phase * 0.4, cy_pot * 0.45, 929);
+                if ember > 0.54 {
+                    let g = smoothstep(0.54, 0.84, ember) * smoothstep(15.0, 13.0, d);
+                    out = over(out, [186.0, 62.0, 16.0], g * 0.65);
+                }
+            }
+        }
 
-    // Heavy round top-down cast-iron cauldron body (tilted slightly forward when pouring!)
-    let tilt_y = if pouring { -3.5 } else { 0.0 };
-    fill_c(p, 0.0, tilt_y, 15.0, &outline, t_dir);
-    fill_c(p, 0.0, tilt_y, 13.8, &iron_dark, t_dir);
-    // NW specular metallic bevel on the thick rolled cast-iron rim
-    fill_c(p, -1.2, tilt_y - 1.2, 12.2, &iron_mid, t_dir);
-    fill_c(p, -2.2, tilt_y - 2.2, 10.6, &iron_hi, t_dir);
-    fill_c(p, 0.0, tilt_y, 10.4, &iron_dark, t_dir);
+        // 3. Forged cast-iron side pouring handles / lugs
+        if cy_pot.abs() <= 2.3 && x.abs() >= 12.0 && x.abs() <= 17.2 {
+            let a = smoothstep(2.3, 1.6, cy_pot.abs()) * smoothstep(17.2, 16.2, x.abs());
+            let ny = cy_pot / 2.3;
+            out = over(out, sample_iron(x, cy_pot, 0.0, ny, 0.8, lt, 0.85), a);
+        }
 
-    // Bubbling molten golden-amber oil interior (or dark tilted kettle belly when tipped over!)
-    let oil_y = if pouring { tilt_y - 3.0 } else { tilt_y };
-    fill_c(p, 0.0, oil_y, 9.2, &oil_deep, t_dir);
-    fill_c(p, -0.8 + flicker * 0.4, oil_y - 0.6, 7.4, &oil_hot, t_dir);
-    fill_c(p, -1.6 + flicker * 0.6, oil_y - 1.4, 4.2, &oil_core, t_dir);
-    fill_c(p, 3.2 - flicker * 0.5, oil_y + 2.4, 2.2, &oil_core, t_dir);
+        // 4. Heavy hammered cast-iron cauldron body & 3D torus rolled rim (`d <= 14.0`)
+        if d <= 14.2 {
+            let rim_outer = 13.8f32;
+            let rim_inner = 9.8f32;
+            let rim_mid = (rim_outer + rim_inner) * 0.5;
+            let rim_half = (rim_outer - rim_inner) * 0.5;
+            let a = smoothstep(rim_outer + 0.45, rim_outer - 0.25, d);
 
-    // Small team badge rivet on rear rim so owner is identifiable without breaking realism
-    fill_c(p, 0.0, tilt_y + 11.8, 2.8, &outline, t_dir);
-    fill_c(p, 0.0, tilt_y + 11.8, 2.0, &liv_paint, t_dir);
+            if d >= rim_inner {
+                // Genuine 3D torus surface normal along the thick rolled cast-iron rim
+                let u_rim = ((d - rim_mid) / rim_half).clamp(-1.0, 1.0);
+                let inv_d = 1.0 / d.max(0.5);
+                let nx = (x * inv_d) * u_rim * 0.88;
+                let ny = (cy_pot * inv_d) * u_rim * 0.88;
+                let nz = (1.0 - (u_rim * 0.88).powi(2)).max(0.22).sqrt();
+                let mut iron = sample_iron(x, cy_pot, nx, ny, nz, lt, 0.90);
+                // Subtle riveted iron studs every 60 degrees around the rim
+                let rivet_a = ang.rem_euclid(std::f32::consts::FRAC_PI_3);
+                if (rivet_a - std::f32::consts::FRAC_PI_6).abs() < 0.08 && u_rim.abs() < 0.45 {
+                    iron[0] *= 1.24; iron[1] *= 1.24; iron[2] *= 1.25;
+                }
+                // Small muted heraldic cloth tie / marker on rear lug (never a bright neon circle!)
+                if cy_pot > 10.6 && x.abs() < 2.6 {
+                    let la = smoothstep(2.6, 1.8, x.abs());
+                    iron = lerp3(iron, [liv[0] * 0.82, liv[1] * 0.82, liv[2] * 0.82], la * 0.85);
+                }
+                out = over(out, iron, a);
+            } else {
+                // 5. Realistic dark viscous heated boiling oil / pitch inside the cauldron!
+                // Deep obsidian-mahogany around the iron wall, swirling with glossy hot burnt-amber
+                // convection ripples and subtle oil-surface specular sheen (NEVER cartoon bullseye!)
+                let nr = (d / rim_inner).clamp(0.0, 1.0);
+                let wx = x * 0.34 + fbm2(x * 0.28 + phase * 0.5, cy_pot * 0.28, 941) * 1.4;
+                let wy = cy_pot * 0.34 + fbm2(x * 0.28 - 3.1, cy_pot * 0.28 + phase * 0.5, 953) * 1.4;
+                let swirl = fbm2(wx, wy, 967);
+                let swirl_dx = fbm2(wx + 0.14, wy, 967) - swirl;
+                let swirl_dy = fbm2(wx, wy + 0.14, 967) - swirl;
+                let (diff, spec) = lt.shade(-swirl_dx * 3.8, -swirl_dy * 3.8, 0.85, 28.0, 0.72);
+
+                // Heat intensity stronger in interior convection eddies, cooler/darker at iron wall
+                let wall_ao = smoothstep(1.0, 0.70, nr);
+                let heat = (swirl * 0.82 + (1.0 - nr * nr) * 0.32).clamp(0.0, 1.0) * wall_ao;
+                let mut oil = if heat > 0.68 {
+                    lerp3([158.0, 62.0, 16.0], [226.0, 128.0, 38.0], (heat - 0.68) / 0.32)
+                } else if heat > 0.36 {
+                    lerp3([54.0, 22.0, 10.0], [158.0, 62.0, 16.0], (heat - 0.36) / 0.32)
+                } else {
+                    lerp3([20.0, 12.0, 10.0], [54.0, 22.0, 10.0], heat / 0.36)
+                };
+                // Glossy viscous hot-oil specular highlights
+                let sp = spec * 155.0 * wall_ao;
+                oil[0] = (oil[0] * (0.82 + 0.28 * diff) + sp).clamp(12.0, 250.0);
+                oil[1] = (oil[1] * (0.82 + 0.28 * diff) + sp * 0.78).clamp(8.0, 214.0);
+                oil[2] = (oil[2] * (0.82 + 0.28 * diff) + sp * 0.42).clamp(6.0, 148.0);
+                out = over(out, oil, 1.0);
+            }
+        }
+        out
+    });
 }
+
+// ---------------------------------------------------------------------------
+// 5) DESTROYED ENGINE WRECKAGE (Splintered charred timber, broken iron & rising smoke)
+// ---------------------------------------------------------------------------
 
 fn paint_destroyed_engine(
     p: &mut Pixmap,
     cx: f32,
     cy: f32,
     kind: u8,
-    liv: [u8; 3],
+    liv: [f32; 3],
     step: u8,
 ) {
-    ground_shadow(p, cx, cy + 2.0, 21.0, 16.0);
-    let t = Transform::from_translate(cx, cy).post_scale(SCALE as f32, SCALE as f32);
-    let outline = make_paint(26, 20, 16, 255);
-    let charred = make_paint(54, 40, 28, 255);
-    let wood = make_paint(124, 84, 44, 255);
-    let iron = make_paint(74, 78, 86, 255);
-    let slate = make_paint(112, 110, 108, 255);
-    let liv_paint = make_paint(liv[0], liv[1], liv[2], 215);
+    let lt = LocalLight::from_facing(0);
+    render_engine_pixels(p, cx, cy, 0.0, 20.0, 16.0, |x, y| {
+        let mut out = [0.0f32; 4];
 
-    // Splintered charred timbers & scattered wreckage debris
-    stroke_line(p, -17.0, 5.0, 15.0, -6.0, 5.0, &outline, t);
-    stroke_line(p, -17.0, 5.0, 15.0, -6.0, 3.6, &charred, t);
-    stroke_line(p, -13.0, -9.0, 16.0, 9.0, 4.4, &outline, t);
-    stroke_line(p, -13.0, -9.0, 16.0, 9.0, 3.2, &wood, t);
-    if kind == 3 {
-        // Cracked overturned black-iron cauldron + spilled oil scorch
-        fill_c(p, 0.0, 2.0, 11.5, &outline, t);
-        fill_c(p, -1.0, 1.0, 9.6, &iron, t);
-    } else {
-        // Broken wheel & scattered shingles/hides
-        fill_c(p, -12.0, 9.0, 6.2, &outline, t);
-        fill_c(p, -12.0, 9.0, 4.8, &wood, t);
-        fill_r(p, 5.0, -4.0, 7.5, 5.0, &slate, t);
-        fill_r(p, 3.5, 3.5, 7.0, 4.5, &liv_paint, t);
-    }
-    if step < 4 {
-        let flame = make_paint(244, 128, 30, 215 - step * 35);
-        fill_c(p, -2.0, -2.0, 5.8 - step as f32 * 0.6, &flame, t);
-    }
-    let smoke = make_paint(60, 56, 52, 150u8.saturating_sub(step * 18));
-    fill_c(p, 2.0, -8.0 - step as f32 * 2.5, 6.2 + step as f32 * 0.8, &smoke, t);
+        // Splintered charred oak beams crossed diagonally
+        let u1 = x * 0.94 - y * 0.34;
+        let v1 = x * 0.34 + y * 0.94;
+        if let Some((c, a)) = eval_beam(u1, v1, -16.5, -2.0, 15.5, 2.0, true, 0.42, 211, lt) {
+            out = over(out, c, a);
+        }
+        let u2 = x * 0.80 + y * 0.60;
+        let v2 = -x * 0.60 + y * 0.80;
+        if let Some((c, a)) = eval_beam(u2, v2, -14.5, -1.6, 15.5, 1.6, true, 0.64, 223, lt) {
+            out = over(out, c, a);
+        }
+
+        if kind == 3 {
+            // Cracked overturned cast-iron cauldron + dark oil scorch mark
+            let d = (x * x + (y - 1.5).powi(2)).sqrt();
+            if d < 12.0 {
+                let a = smoothstep(12.0, 10.6, d);
+                out = over(out, sample_iron(x, y, x / 12.0, (y - 1.5) / 12.0, 0.72, lt, 0.55), a);
+            }
+        } else {
+            // Broken wheel + torn muted livery rag
+            if let Some((c, a)) = eval_wheel(x, y, -10.5, 8.5, 4.2, 4.2, 0.2, lt) {
+                out = over(out, c, a);
+            }
+            if x >= 3.0 && x <= 10.0 && y >= 2.5 && y <= 7.0 {
+                let n = fbm2(x * 0.6, y * 0.6, 877);
+                if n > 0.32 {
+                    out = over(out, [liv[0] * 0.62, liv[1] * 0.62, liv[2] * 0.62], 0.85);
+                }
+            }
+        }
+
+        // Dying embers & drifting realistic charcoal smoke plume
+        if step < 4 {
+            let fd = ((x + 2.0).powi(2) + (y + 1.5).powi(2)).sqrt();
+            let fr = 5.4 - step as f32 * 0.7;
+            if fd < fr {
+                let g = (1.0 - fd / fr).powi(2) * (0.55 + 0.45 * fbm2(x * 0.5, y * 0.5, 977));
+                out = over(out, [224.0, 106.0, 24.0], g * 0.85);
+            }
+        }
+        let sd = ((x - 2.0).powi(2) + (y + 7.5 + step as f32 * 2.2).powi(2)).sqrt();
+        let sr = 6.2 + step as f32 * 0.9;
+        if sd < sr {
+            let sa = (1.0 - sd / sr).powi(2) * (0.52 - step as f32 * 0.06).max(0.08)
+                * (0.5 + 0.5 * fbm2(x * 0.4, y * 0.4, 983));
+            out = over(out, [52.0, 48.0, 46.0], sa);
+        }
+        out
+    });
 }
 
 #[cfg(test)]
@@ -814,8 +1208,8 @@ mod tests {
             (Troop::Oil, "boiling_oil"),
         ];
         let dump_dir = std::env::var("L2_DUMP_ENGINES").ok();
-        let cell_w = W * SCALE;
-        let cell_h = H * SCALE;
+        let cell_w = PW;
+        let cell_h = PH;
         let cols = 7usize; // idle, walk0, op0..op3, dead
         let rows = engines.len();
         let mut sheet = vec![28u8; cols * cell_w * rows * cell_h * 4];
@@ -877,7 +1271,7 @@ mod tests {
             for px in sheet.chunks_exact(4) {
                 out.extend_from_slice(&px[..3]);
             }
-            std::fs::write(std::path::PathBuf::from(dir).join("siege_engines_sheet.ppm"), out).unwrap();
+            std::fs::write(std::path::PathBuf::from(&dir).join("siege_engines_sheet.ppm"), out).unwrap();
         }
     }
 }

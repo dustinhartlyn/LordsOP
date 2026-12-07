@@ -101,13 +101,13 @@ impl BattleRunner {
             }
         }
         let sub_steps = self.missiles.get(slot).sub_steps;
-        for _ in 0..sub_steps.max(0) {
+        for sub in 0..sub_steps.max(0) {
             self.missiles.get_mut(slot).sub_step();
             if self.missiles.get(slot).off_map() {
                 self.missiles.free(slot);
                 return false;
             }
-            if !self.missile_cell_tests(slot) {
+            if !self.missile_cell_tests(slot, sub == 0) {
                 return false;
             }
         }
@@ -135,7 +135,7 @@ impl BattleRunner {
         }
     }
 
-    pub(crate) fn missile_cell_tests(&mut self, slot: usize) -> bool {
+    pub(crate) fn missile_cell_tests(&mut self, slot: usize, count_blocked_tick: bool) -> bool {
         if self.missiles.get(slot).ttl != 0 {
             return true;
         }
@@ -143,7 +143,8 @@ impl BattleRunner {
             let m = self.missiles.get(slot);
             m.cell_y as usize * DIM + m.cell_x as usize
         };
-        let elevation = self.field.cells[cell].elevation;
+        let cell_data = self.field.cells[cell];
+        let elevation = cell_data.elevation;
 
         // **A missile over a bridge sets it alight.** `Missile_Step`, inside
         // the `+0x3C == 0` gate, for every class: `if (surface == 7) { +0x3C =
@@ -151,7 +152,7 @@ impl BattleRunner {
         // stream of oil. The gate is read once for the sub-step, so the tests
         // below still run for this one; after it the missile is spent and
         // retires eight frames later.
-        if self.field.cells[cell].surface == fire::SURFACE_BRIDGE {
+        if cell_data.surface == fire::SURFACE_BRIDGE {
             self.missiles.get_mut(slot).ttl = fire::MISSILE_ON_BRIDGE_TTL;
             let m = *self.missiles.get(slot);
             self.bridge_fire_at(m.cell_x as i32, m.cell_y as i32);
@@ -162,15 +163,31 @@ impl BattleRunner {
             if (m.launch_elevation as i32) + 1 < elevation as i32 {
                 m.blocked = true;
             }
-        }
-        if self.blocked[cell] {
-            self.missiles.get_mut(slot).blocked = true;
+            // Open moat water never stops arrows in flight, and a castle
+            // parapet/battlement at or below the archer's own rampart height
+            // never blocks shots fired outward from the wall.
+            let is_moat = cell_data.surface == crate::siege::SURFACE_WATER;
+            let is_own_parapet = self.siege.is_siege
+                && matches!(
+                    cell_data.surface,
+                    crate::siege::SURFACE_RAMPART_WALK
+                        | crate::siege::SURFACE_WALL
+                        | crate::siege::SURFACE_KEEP
+                        | crate::siege::SURFACE_DRAWBRIDGE
+                        | 7
+                )
+                && elevation <= m.launch_elevation;
+            if self.blocked[cell] && !is_moat && !is_own_parapet {
+                m.blocked = true;
+            }
         }
         {
             let m = self.missiles.get_mut(slot);
             let weapon_class = m.class < 3;
             if m.blocked && weapon_class {
-                m.blocked_ticks = m.blocked_ticks.saturating_add(1);
+                if count_blocked_tick {
+                    m.blocked_ticks = m.blocked_ticks.saturating_add(1);
+                }
                 if m.blocked_ticks > missile::BLOCKED_LIMIT || m.launch_elevation == elevation {
                     // `:1247` and `:1253`, a shot the ground stopped.
                     self.shots_wasted(slot, crate::unit::SHOTS_WASTED_BLOCKED);

@@ -334,14 +334,36 @@ fn castle_layout(i: usize) -> [Grid; 2] {
     let gate_cx = (bp.gate_l + bp.gate_r) / 2;
     let south = bp.wy1;
 
-    // Place all 12 defender deployment spots cleanly inside guaranteed-passable bailey cells.
+    // Require interior garrison slots to stay clear of the outer field, moat, and drawbridge so
+    // defenders never spawn outside the castle walls or inside a narrow barbican tunnel.
+    let safe_interior = |x: i32, y: i32, margin: i32| -> bool {
+        for dy in -margin..=margin {
+            for dx in -margin..=margin {
+                let nx = (x + dx).clamp(0, MAP - 1) as usize;
+                let ny = (y + dy).clamp(0, MAP - 1) as usize;
+                let c = classified.at(nx, ny);
+                if c.surface == l2_sim::siege::SURFACE_FIELD
+                    || c.surface == l2_sim::siege::SURFACE_WATER
+                    || c.flags & l2_sim::siege::FLAG_DRAWBRIDGE != 0
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+
+    // Place all 12 defender deployment spots cleanly inside guaranteed-passable interior cells.
+    let court_target_y = (keep_y + 4).min(south - 8).max(bp.wy0 + 4);
     bailey_cells.sort_by_key(|&(x, y)| {
-        let row_odd = (y - south).rem_euclid(2);
+        let unsafe_3 = i32::from(!safe_interior(x, y, 3));
+        let unsafe_2 = i32::from(!safe_interior(x, y, 2));
+        let row_odd = (y - court_target_y).rem_euclid(2);
         let col_phase = (x - gate_cx - row_odd * 2).rem_euclid(4);
         let aligned = i32::from(col_phase != 0);
-        let dy = (y - (south - 5)).abs();
+        let dy = (y - court_target_y).abs();
         let dx = (x - gate_cx).abs();
-        (aligned, dy * 2 + dx, y, x)
+        (unsafe_3, unsafe_2, aligned, dy * 2 + dx, y, x)
     });
     let mut def_placed = 0usize;
     for &(bx, by) in &bailey_cells {
@@ -349,7 +371,24 @@ fn castle_layout(i: usize) -> [Grid; 2] {
             break;
         }
         let far_keep = (bx - keep_x).abs() + (by - keep_y).abs() >= 2;
-        if far_keep && deploy(MARKER_SIDE0, def_placed, bx, by, &mut used) {
+        if far_keep && safe_interior(bx, by, 2) && deploy(MARKER_SIDE0, def_placed, bx, by, &mut used) {
+            def_placed += 1;
+        }
+    }
+    let keep_center_y = (keep_y + 5).min(south - 5);
+    elevated_def_cells.sort_by_key(|&(x, y)| {
+        let unsafe_edge = i32::from(!safe_interior(x, y, 2));
+        let row_odd = (y - keep_center_y).rem_euclid(2);
+        let col_phase = (x - gate_cx - row_odd * 2).rem_euclid(4);
+        let aligned = i32::from(col_phase != 0);
+        let dist = (y - keep_center_y).abs() * 2 + (x - gate_cx).abs();
+        (unsafe_edge, aligned, dist, y, x)
+    });
+    for &(ex, ey) in &elevated_def_cells {
+        if def_placed >= 12 {
+            break;
+        }
+        if safe_interior(ex, ey, 2) && deploy(MARKER_SIDE0, def_placed, ex, ey, &mut used) {
             def_placed += 1;
         }
     }
@@ -361,31 +400,6 @@ fn castle_layout(i: usize) -> [Grid; 2] {
             def_placed += 1;
         }
     }
-    // For compact keeps (like Stone Keep), place remaining garrison slots cleanly near the
-    // interior center of the Keep deck / ramparts — never hugging the outer north parapet so
-    // unit formations and boiling oil cauldrons never spill outside the castle walls.
-    let safe_interior = |x: i32, y: i32| -> bool {
-        for dy in -2..=2 {
-            for dx in -2..=2 {
-                let nx = (x + dx).clamp(0, MAP - 1) as usize;
-                let ny = (y + dy).clamp(0, MAP - 1) as usize;
-                let s = classified.at(nx, ny).surface;
-                if s == l2_sim::siege::SURFACE_FIELD || s == l2_sim::siege::SURFACE_WATER {
-                    return false;
-                }
-            }
-        }
-        true
-    };
-    let keep_center_y = (keep_y + 5).min(south - 3);
-    elevated_def_cells.sort_by_key(|&(x, y)| {
-        let unsafe_edge = i32::from(!safe_interior(x, y));
-        let row_odd = (y - keep_center_y).rem_euclid(2);
-        let col_phase = (x - gate_cx - row_odd * 2).rem_euclid(4);
-        let aligned = i32::from(col_phase != 0);
-        let dist = (y - keep_center_y).abs() * 2 + (x - gate_cx).abs();
-        (unsafe_edge, aligned, dist, y, x)
-    });
     for &(ex, ey) in &elevated_def_cells {
         if def_placed >= 12 {
             break;
@@ -430,38 +444,53 @@ fn castle_layout(i: usize) -> [Grid; 2] {
         true
     };
 
-    let hw = ((bp.wx1 - bp.wx0) / 2).max(5);
+    // Place wall-slot markers ONLY on guaranteed interior rampart/elevated/bailey cells (never
+    // outside the castle walls!) so boiling oil and defending wall archers always stay inside.
+    let interior_wall_cells: Vec<(i32, i32)> = walk_cells
+        .iter()
+        .copied()
+        .filter(|&(wx, wy)| {
+            let c = classified.at(wx as usize, wy as usize);
+            !c.impassable()
+                && matches!(
+                    c.surface,
+                    l2_sim::siege::SURFACE_RAMPART_WALK
+                        | l2_sim::siege::SURFACE_BAILEY
+                        | l2_sim::siege::SURFACE_KEEP
+                )
+        })
+        .collect();
+    let fallback_cells: Vec<(i32, i32)> = elevated_def_cells
+        .iter()
+        .copied()
+        .chain(bailey_cells.iter().copied())
+        .collect();
+    let _ = cx;
     for (g_idx, kind) in [0x40u8, 0x41, 0x44, 0x47].into_iter().enumerate() {
+        // Group 1 (`0x41`) is used directly by `Deploy_SlotForUnitSiege` for boiling oil and by
+        // wall archers (`siege_def_missile`); prioritize southern/front rampart walks for it.
+        let mut group_pool: Vec<(i32, i32)> = interior_wall_cells.clone();
+        if g_idx == 1 {
+            group_pool.sort_by_key(|&(wx, wy)| (-(wy), (wx - gate_cx).abs()));
+        }
         for slot in 0..16 {
-            if !walk_cells.is_empty() && g_idx < 3 {
-                let start = (slot * walk_cells.len() / 16 + g_idx * 3) % walk_cells.len();
-                let mut placed = false;
-                for off in 0..walk_cells.len() {
-                    let (wx, wy) = walk_cells[(start + off) % walk_cells.len()];
+            let mut placed = false;
+            if !group_pool.is_empty() {
+                let start = (slot * group_pool.len() / 16 + g_idx * 3) % group_pool.len();
+                for off in 0..group_pool.len() {
+                    let (wx, wy) = group_pool[(start + off) % group_pool.len()];
                     if mark(MARKER_SIDE0, kind, slot, 4, wx, wy, &mut used) {
                         placed = true;
                         break;
                     }
                 }
-                if placed {
-                    continue;
-                }
             }
-            let (base_x, base_y) = {
-                let spread = hw + 4;
-                let x = (cx + if slot % 2 == 0 { -spread } else { spread }).clamp(4, 75);
-                let y = (bp.wy0 + 2 + (slot / 2) as i32 * 2).min(south - 2);
-                (x, y)
-            };
-            'search: for rad in 0..=8i32 {
-                for dy in -rad..=rad {
-                    for dx in -rad..=rad {
-                        if dx.abs().max(dy.abs()) != rad {
-                            continue;
-                        }
-                        if mark(MARKER_SIDE0, kind, slot, 4, base_x + dx, base_y + dy, &mut used) {
-                            break 'search;
-                        }
+            if !placed && !fallback_cells.is_empty() {
+                let start = (slot * fallback_cells.len() / 16 + g_idx * 5) % fallback_cells.len();
+                for off in 0..fallback_cells.len() {
+                    let (fx, fy) = fallback_cells[(start + off) % fallback_cells.len()];
+                    if mark(MARKER_SIDE0, kind, slot, 4, fx, fy, &mut used) {
+                        break;
                     }
                 }
             }
@@ -736,6 +765,147 @@ mod tests {
                     ac.surface
                 );
             }
+            for g in 0..4 {
+                for slot in 0..16 {
+                    let (wx, wy) = tables.wall_slot[g][slot];
+                    if (wx, wy) == (0, 0) {
+                        continue;
+                    }
+                    let wc = field.at(wx as usize, wy as usize);
+                    assert!(
+                        matches!(
+                            wc.surface,
+                            l2_sim::siege::SURFACE_BAILEY
+                                | l2_sim::siege::SURFACE_RAMPART_WALK
+                                | l2_sim::siege::SURFACE_KEEP
+                        ),
+                        "castle {lvl} wall_slot[{g}][{slot}] at ({wx},{wy}) escaped outside castle (surface={})",
+                        wc.surface
+                    );
+                }
+            }
         }
+    }
+
+    #[test]
+    fn royal_castle_siege_keeps_defenders_inside_arrows_cross_moat_and_catapult_hits_gate() {
+        let bytes = asset("stnfield.pl8").unwrap();
+        let sheets = l2_sim::CastleSheets::parse(&bytes).unwrap();
+        let atk = [
+            (Troop::Peasants, 80u32),
+            (Troop::Archers, 80),
+            (Troop::Swordsmen, 80),
+            (Troop::Catapults, 2),
+        ];
+        let def = [
+            (Troop::Oil, 4u32),
+            (Troop::Archers, 120),
+            (Troop::Crossbowmen, 80),
+            (Troop::Swordsmen, 120),
+            (Troop::Pikemen, 80),
+            (Troop::Knights, 40),
+        ];
+        // 1. Verify ZERO defenders spawn outside the castle walls on all 5 campaign castles!
+        for lvl in 0..5u8 {
+            let sheet = sheets.get(lvl).unwrap();
+            let field = l2_sim::castle::build(lvl, sheet);
+            let tables = l2_sim::castle::tables(sheet);
+            let r = BattleRunner::deploy_siege_on_sheet(
+                field,
+                &tables,
+                0xCAFE_0000 + lvl as u64,
+                l2_sim::Muster { troops: &atk, owner: 1, human: true, mercenaries: None },
+                l2_sim::Muster { troops: &def, owner: 2, human: false, mercenaries: None },
+                lvl,
+            );
+            for f in &r.fighters {
+                if f.side == l2_sim::SIDE_A {
+                    let c = r.field.at(f.x as usize, f.y as usize);
+                    assert!(
+                        matches!(
+                            c.surface,
+                            l2_sim::siege::SURFACE_BAILEY
+                                | l2_sim::siege::SURFACE_RAMPART_WALK
+                                | l2_sim::siege::SURFACE_KEEP
+                        ) && c.flags & l2_sim::siege::FLAG_DRAWBRIDGE == 0,
+                        "castle {lvl}: defender {:?} spawned outside castle at ({},{}) surface={} flags={}",
+                        f.troop, f.x, f.y, c.surface, c.flags
+                    );
+                }
+            }
+        }
+
+        // 2. Royal Castle: arrows from south wall cross the moat & hit attackers, arrows from
+        //    outside cross the moat & hit wall defenders, and catapult hits the drawbridge gate!
+        let sheet = sheets.get(4).unwrap();
+        let mut field = l2_sim::castle::build(4, sheet);
+        let tables = l2_sim::castle::tables(sheet);
+        let (col, wall_y, field_y) = (15..65usize)
+            .find_map(|x| {
+                let wy = (35..56usize).rev().find(|&y| {
+                    let c = field.at(x, y);
+                    c.surface == l2_sim::siege::SURFACE_RAMPART_WALK && c.elevation >= 2 && !c.impassable()
+                })?;
+                let has_moat = (wy + 1..(wy + 12).min(78))
+                    .any(|y| field.at(x, y).surface == l2_sim::siege::SURFACE_WATER);
+                let fy = ((wy + 4)..(wy + 13).min(78)).find(|&y| {
+                    let c = field.at(x, y);
+                    c.surface == l2_sim::siege::SURFACE_FIELD
+                        && !c.impassable()
+                        && (wy + 1..y).any(|my| field.at(x, my).surface == l2_sim::siege::SURFACE_WATER)
+                })?;
+                has_moat.then_some((x as u8, wy as u8, fy as u8))
+            })
+            .expect("Royal Castle has south rampart overlooking moat and field");
+        let gate_cell = field
+            .cells
+            .iter()
+            .position(|c| c.flags & l2_sim::siege::FLAG_DRAWBRIDGE != 0)
+            .expect("Royal Castle has a drawbridge gate");
+        let (gx, gy) = ((gate_cell % 80) as u8, (gate_cell / 80) as u8);
+
+        // Place first defender archer unit on the south rampart, attacker archer across the moat,
+        // and catapult facing the drawbridge gate.
+        field.deploy_side0[1] = (col, wall_y);
+        field.deploy_side4[0] = (col, field_y);
+        field.deploy_side4[1] = (gx, gy + 12);
+        let mut r = BattleRunner::deploy_siege_on_sheet(
+            field,
+            &tables,
+            0xBEEF_0004,
+            l2_sim::Muster {
+                troops: &[(Troop::Archers, 12), (Troop::Catapults, 1)],
+                owner: 1,
+                human: true,
+                mercenaries: None,
+            },
+            l2_sim::Muster {
+                troops: &[(Troop::Archers, 12)],
+                owner: 2,
+                human: true,
+                mercenaries: None,
+            },
+            4,
+        );
+        let cat = r.fighters.iter().position(|f| f.troop == Troop::Catapults).unwrap();
+        let cat_u = r.unit_of(cat);
+        r.order_unit(cat_u, gx, gy);
+
+        let def_start = r.men_of_side(l2_sim::SIDE_A);
+        let atk_start = r.men_of_side(l2_sim::SIDE_B);
+        let gate_start_terrain = r.field.cells[gate_cell].terrain;
+
+        r.run(500);
+
+        let def_damaged = r.men_of_side(l2_sim::SIDE_A) < def_start
+            || r.sim.figures.iter().any(|f| f.side == l2_sim::SIDE_A && f.hits > 0);
+        let atk_damaged = r.men_of_side(l2_sim::SIDE_B) < atk_start
+            || r.sim.figures.iter().any(|f| f.side == l2_sim::SIDE_B && f.hits > 0);
+        assert!(atk_damaged, "Royal Castle defender archer arrows should cross the moat and hit attackers!");
+        assert!(def_damaged, "Attacker archer outside Royal Castle should shoot across the moat and hit wall defenders!");
+        assert!(
+            r.field.cells[gate_cell].terrain > gate_start_terrain || r.siege.gate_breached,
+            "Catapult ordered onto Royal Castle drawbridge gate ({gx},{gy}) must strike & damage it instead of flying past!"
+        );
     }
 }

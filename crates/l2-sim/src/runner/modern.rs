@@ -273,7 +273,7 @@ impl BattleRunner {
     /// `Melee_ChooseChaseTarget` `0x004954DD`).
     fn engage(&mut self, unit: usize) {
         let u = *self.units.get(unit);
-        let missile = u.category == 1;
+        let missile = matches!(u.category, 1 | 9 | 10);
         // Radius: the AI's charge radius, 8 (foot) / 9 (melee), `Enemy_NearestUnit(unit, 8|9, 3)`
         // 00480000.c:4407, :4498 [V]. A bow's is `range - 2`, state 17's in-range test
         // `range >> 3 < Dist_Chebyshev + 2` (`docs/battle.md` §14.2a, `closing.rs:72`): an idle Modern bow
