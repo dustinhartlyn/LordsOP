@@ -125,6 +125,41 @@ pub fn update_all_units(
     reform
 }
 
+/// Per-frame unit recentering, strength-advantage updates, and formation-reform
+/// countdowns without dispatching the legacy 1996 script-counter AI handlers
+/// (used when the modern Adaptive Tactical Commander drives non-human sides).
+pub fn update_all_units_housekeeping(
+    units: &mut Units,
+    figures: &mut [Figure],
+    positions: &[(u8, u8)],
+    ai: &mut Ai,
+) -> Vec<usize> {
+    ai.advantage_timer += 1;
+    if ai.advantage_timer > ADVANTAGE_INTERVAL - 1 {
+        ai.update_strength_advantage(figures);
+        ai.advantage_timer = 0;
+    }
+
+    let mut reform = Vec::new();
+    for cur in 1..=MAX_UNITS {
+        if !units.get(cur).is_live() {
+            continue;
+        }
+        units.recentre(cur, figures, positions);
+        ai.record(cur, Action::NoThink);
+
+        let u = units.get_mut(cur);
+        u.reform -= 1;
+        if u.reform < 1 {
+            u.reform = REFORM_INTERVAL;
+            if needs_reform(units.get(cur)) {
+                reform.push(cur);
+            }
+        }
+    }
+    reform
+}
+
 /// `BattleUnit_NeedsReform` (`0x00489654`): false for an empty unit, false for
 /// one that has been ordered to charge, and false for a **human-controlled**
 /// unit of fewer than four figures.

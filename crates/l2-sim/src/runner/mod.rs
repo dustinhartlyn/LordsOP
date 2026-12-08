@@ -55,6 +55,7 @@ mod stop_short;
 pub use stop_short::*;
 mod combat;
 mod movement;
+mod tactical_ai;
 mod tests;
 
 use crate::ai::{self, Ai, AiField};
@@ -301,6 +302,8 @@ pub struct BattleRunner {
     pub tick: u32,
     /// Modern battle controls' per-unit state (C272). Empty until a Modern seat commands.
     pub modern: Modern,
+    /// When true, non-human sides are commanded by the Adaptive Tactical Commander (`tactical_ai.rs`).
+    pub tactical_ai: bool,
 }
 
 const MEN_PER_FIGURE: u16 = 4;

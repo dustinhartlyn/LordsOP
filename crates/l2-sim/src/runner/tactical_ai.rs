@@ -1,0 +1,1448 @@
+//! Adaptive Tactical Commander AI for sieges and field battles.
+//!
+//! Replaces the sluggish 1996 script-counter AI (`THINK_INTERVAL = 200`, corner
+//! idling, single-digger bottlenecks, passive garrison slots) with a fast
+//! (40-tick), army-coordinated, 100% deterministic tactical commander that:
+//!
+//! - **Siege Assault:** Evaluates castle defenses, picks the weakest assault
+//!   axis (and pivots flanks if the player stacks oil & archers to stall the
+//!   primary lane), coordinates **parallel multi-unit moat digging** across a
+//!   wide crossing, advances trebuchets immediately into range of destructible
+//!   walls (`0 < elevation < 4`), protects diggers & engines against player
+//!   sallies, focus-fires boiling oil and wall archers, and exploits breaches
+//!   decisively to storm the Keep.
+//! - **Castle Defense:** Dynamically shifts ALL garrison archers/crossbowmen
+//!   (including previously idle wall slots) along ramparts overlooking the
+//!   player's active attack vector, prioritizes shooting moat diggers and siege
+//!   engines, reacts rapidly with boiling oil, plugs collapsed walls and broken
+//!   gates immediately, and launches opportunistic counter-sallies against
+//!   unguarded siege engines.
+//! - **Field Battles:** Executes combined-arms counter-play — Pikemen screen
+//!   against enemy Knights, Knights flank around pikes into exposed enemy
+//!   archers, Archers focus-fire priority threats and kite closing melee, and
+//!   heavy infantry advance as a cohesive battle line reacting live to player
+//!   flanks and charges.
+
+use super::*;
+use crate::siege::{
+    FLAG_DRAWBRIDGE, FLAG_KEEP, FLAG_WALL, SURFACE_BAILEY, SURFACE_COLLAPSED, SURFACE_DRAWBRIDGE,
+    SURFACE_KEEP, SURFACE_RAMPART_WALK, SURFACE_WALL, SURFACE_WATER,
+};
+
+/// Army-wide tactical evaluation cadence in simulation ticks (~0.64 s at 62.5 FPS).
+const TACTICAL_CADENCE: u32 = 40;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Ranged,
+    AntiCav,
+    HeavyMelee,
+    Peasant,
+    Cavalry,
+    Catapult,
+    Ram,
+    Tower,
+    Oil,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct UnitInfo {
+    id: usize,
+    side: Side,
+    role: Role,
+    troop: Troop,
+    x: i32,
+    y: i32,
+    figures: u8,
+    in_melee: bool,
+    digging: bool,
+    target: (i16, i16),
+}
+
+impl BattleRunner {
+    /// Enable or disable the Adaptive Tactical Commander for non-human sides.
+    pub fn set_tactical_ai(&mut self, enabled: bool) {
+        self.tactical_ai = enabled;
+    }
+
+    /// Returns whether the given side is AI-controlled (has live non-human units).
+    pub(crate) fn side_is_ai(&self, side: Side) -> bool {
+        (1..=MAX_UNITS).any(|u| {
+            let unit = self.units.get(u);
+            unit.is_live() && unit.side == side && !unit.human
+        })
+    }
+
+    /// Run one deterministic tick of the Adaptive Tactical Commander.
+    pub(crate) fn tactical_ai_step(&mut self) {
+        if !self.tactical_ai {
+            return;
+        }
+        // Act immediately near battle start (tick 10) and every TACTICAL_CADENCE ticks thereafter.
+        if self.tick != 10 && (self.tick == 0 || self.tick % TACTICAL_CADENCE != 0) {
+            return;
+        }
+        for side in [SIDE_A, SIDE_B] {
+            if !self.side_is_ai(side) {
+                continue;
+            }
+            if self.siege.is_siege {
+                if side == SIDE_B {
+                    self.tactical_siege_attack(side);
+                } else {
+                    self.tactical_siege_defend(side);
+                }
+            } else {
+                self.tactical_field_battle(side);
+            }
+        }
+    }
+
+    fn classify_unit(&self, u: usize) -> Option<UnitInfo> {
+        let unit = self.units.get(u);
+        if !unit.is_live() {
+            return None;
+        }
+        let mut counts = [0u16; 11];
+        let mut digging = false;
+        let mut sum_x = 0i32;
+        let mut sum_y = 0i32;
+        let mut live_n = 0i32;
+        let first = unit.first as usize;
+        let last = (unit.last as usize).min(self.fighters.len().saturating_sub(1));
+        for fi in first..=last {
+            let f = &self.fighters[fi];
+            let sf = &self.sim.figures[f.sim];
+            if !sf.is_alive() || sf.unit as usize != u {
+                continue;
+            }
+            counts[f.troop.index()] += 1;
+            sum_x += f.x as i32;
+            sum_y += f.y as i32;
+            live_n += 1;
+            if sf.state == State::FillingMoat && f.moat_cell.is_some() {
+                if let Some(mc) = f.moat_cell {
+                    if self.field.cells[mc as usize].surface == SURFACE_WATER {
+                        digging = true;
+                    }
+                }
+            }
+        }
+        if live_n == 0 {
+            return None;
+        }
+        let mut best_troop = Troop::Peasants;
+        let mut best_c = 0u16;
+        for fi in first..=last {
+            let f = &self.fighters[fi];
+            let sf = &self.sim.figures[f.sim];
+            if !sf.is_alive() || sf.unit as usize != u {
+                continue;
+            }
+            let c = counts[f.troop.index()];
+            if c > best_c {
+                best_c = c;
+                best_troop = f.troop;
+            }
+        }
+        let troop = best_troop;
+        let role = match troop {
+            Troop::Archers | Troop::Crossbowmen => Role::Ranged,
+            Troop::Pikemen => Role::AntiCav,
+            Troop::Swordsmen | Troop::Macemen => Role::HeavyMelee,
+            Troop::Peasants => Role::Peasant,
+            Troop::Knights => Role::Cavalry,
+            Troop::Catapults => Role::Catapult,
+            Troop::BatteringRams => Role::Ram,
+            Troop::SiegeTowers => Role::Tower,
+            Troop::Oil => Role::Oil,
+        };
+        Some(UnitInfo {
+            id: u,
+            side: unit.side,
+            role,
+            troop,
+            x: sum_x / live_n,
+            y: sum_y / live_n,
+            figures: unit.figures,
+            in_melee: unit.in_melee,
+            digging,
+            target: (unit.target_x, unit.target_y),
+        })
+    }
+
+    fn collect_units(&self, my_side: Side) -> (Vec<UnitInfo>, Vec<UnitInfo>) {
+        let mut friends = Vec::new();
+        let mut enemies = Vec::new();
+        for u in 1..=MAX_UNITS {
+            if let Some(info) = self.classify_unit(u) {
+                if info.side == my_side {
+                    friends.push(info);
+                } else {
+                    enemies.push(info);
+                }
+            }
+        }
+        (friends, enemies)
+    }
+
+    fn keep_cell(&self) -> (i32, i32) {
+        let mut sx = 0i32;
+        let mut sy = 0i32;
+        let mut n = 0i32;
+        for (i, c) in self.field.cells.iter().enumerate() {
+            if c.flags & FLAG_KEEP != 0 {
+                sx += (i % DIM) as i32;
+                sy += (i / DIM) as i32;
+                n += 1;
+            }
+        }
+        if n > 0 {
+            return (sx / n, sy / n);
+        }
+        let obj = self.ai_field.castle_objective[0];
+        if obj > 0 && obj < DIM * DIM {
+            ((obj % DIM) as i32, (obj / DIM) as i32)
+        } else {
+            (40, 24)
+        }
+    }
+
+    /// Issue a clean movement order only when the unit's current destination differs
+    /// meaningfully (prevents jitter/reform thrashing while remaining snappy!).
+    fn issue_move(&mut self, unit: usize, tx: i32, ty: i32, min_delta: i32) {
+        let tx = tx.clamp(2, DIM as i32 - 3) as u8;
+        let ty = ty.clamp(2, DIM as i32 - 3) as u8;
+        let u = self.units.get(unit);
+        let dx = (u.target_x as i32 - tx as i32).abs();
+        let dy = (u.target_y as i32 - ty as i32).abs();
+        // Also check if unit members are stuck idle far from destination
+        let members_idle = self.members(unit).iter().all(|&m| {
+            let sf = &self.sim.figures[self.fighters[m].sim];
+            sf.state == State::Idle && self.fighters[m].path.is_empty()
+        });
+        let dist_now = (u.x as i32 - tx as i32).abs().max((u.y as i32 - ty as i32).abs());
+        if dx.max(dy) >= min_delta || (members_idle && dist_now > 2) {
+            self.units.get_mut(unit).halted = false;
+            self.order_unit(unit, tx, ty);
+        }
+    }
+
+    /// Fan out EVERY non-latched figure of a digging unit shoulder-to-shoulder across
+    /// distinct adjacent moat water cells (`water_cells`) so an entire regiment digs in
+    /// parallel instead of queuing behind one single man! Never interrupts figures already
+    /// latched onto a live water cell.
+    fn issue_dig_spread(&mut self, unit: usize, water_cells: &[(i32, i32)], slot_offset: usize) {
+        if water_cells.is_empty() {
+            return;
+        }
+        let anchor = water_cells[slot_offset % water_cells.len()];
+        let members = self.members(unit);
+        if members.is_empty() {
+            return;
+        }
+        let already_filling = members
+            .iter()
+            .filter(|&&m| self.sim.figures[self.fighters[m].sim].state == State::FillingMoat)
+            .count();
+        if already_filling * 2 < members.len() {
+            // Put the whole unit cleanly into moat-filling mode aimed at the anchor water cell
+            self.units.get_mut(unit).halted = false;
+            self.order_unit(
+                unit,
+                anchor.0.clamp(1, DIM as i32 - 2) as u8,
+                anchor.1.clamp(1, DIM as i32 - 2) as u8,
+            );
+        }
+        // Now spread every UNLATCHED figure across distinct water cells along the bridgehead
+        // so all figures step up to the bank side-by-side and shovel simultaneously!
+        for (k, &m) in members.iter().enumerate() {
+            let sim = self.fighters[m].sim;
+            let latched_on_water = self.fighters[m].moat_cell.is_some_and(|mc| {
+                self.field.cells[mc as usize].surface == SURFACE_WATER
+            });
+            if latched_on_water {
+                continue;
+            }
+            let (wx, wy) = water_cells[(slot_offset + k) % water_cells.len()];
+            let tgt = (wx.clamp(1, DIM as i32 - 2) as u8, wy.clamp(1, DIM as i32 - 2) as u8);
+            self.sim.figures[sim].state = State::FillingMoat;
+            if self.fighters[m].target != tgt {
+                self.fighters[m].target = tgt;
+                self.fighters[m].path.clear();
+                self.fighters[m].barred = 0;
+            }
+        }
+    }
+
+    /// Focus-fire a ranged unit onto a priority target unit (or any in-range enemy
+    /// if the priority unit is dead/out of range), without interrupting mid-draw shots!
+    fn issue_focus_fire(&mut self, unit: usize, target_unit: usize, max_range: i32) -> bool {
+        let members = self.members(unit);
+        if members.is_empty() {
+            return false;
+        }
+        let my_owner = self.units.get(unit).owner;
+        let mut target_figs: Vec<usize> = Vec::new();
+        for (fi, f) in self.fighters.iter().enumerate() {
+            let sf = &self.sim.figures[f.sim];
+            if sf.is_alive() && sf.owner != my_owner && sf.owner != 0 {
+                if target_unit == 0 || sf.unit as usize == target_unit {
+                    target_figs.push(fi);
+                }
+            }
+        }
+        if target_figs.is_empty() {
+            return false;
+        }
+
+        // Check if most archers in this unit are already firing at a live enemy in range
+        let already_shooting_live = members
+            .iter()
+            .filter(|&&m| {
+                let sf = &self.sim.figures[self.fighters[m].sim];
+                if sf.state != State::Shooting {
+                    return false;
+                }
+                sf.target.is_some_and(|t| {
+                    self.sim.figures.get(t).is_some_and(|tf| {
+                        tf.is_alive() && (target_unit == 0 || tf.unit as usize == target_unit)
+                    })
+                })
+            })
+            .count();
+        if already_shooting_live * 2 >= members.len() {
+            return true;
+        }
+
+        let mut assigned = 0usize;
+        for &m in &members {
+            let fx = self.fighters[m].x as i32;
+            let fy = self.fighters[m].y as i32;
+            let mut best: Option<(i32, usize)> = None;
+            for &tfi in &target_figs {
+                let tx = self.fighters[tfi].x as i32;
+                let ty = self.fighters[tfi].y as i32;
+                let d = (tx - fx).abs().max((ty - fy).abs());
+                if d <= max_range && best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, self.fighters[tfi].sim));
+                }
+            }
+            if let Some((_, tsim)) = best {
+                let sim = self.fighters[m].sim;
+                let here_s = self.field.at(fx as usize, fy as usize).surface;
+                let tf = &self.fighters[tsim];
+                let there_s = self.field.at(tf.x as usize, tf.y as usize).surface;
+                if !(here_s == 1 && there_s == 5) {
+                    self.sim.figures[sim].state = State::Shooting;
+                    self.sim.figures[sim].target = Some(tsim);
+                    assigned += 1;
+                }
+            }
+        }
+        assigned > 0
+    }
+
+    /// Order a melee unit to charge freely into combat.
+    fn issue_charge(&mut self, unit: usize) {
+        self.units.get_mut(unit).withdrawing = false;
+        self.units.get_mut(unit).halted = true;
+        for m in self.members(unit) {
+            let sim = self.fighters[m].sim;
+            if self.sim.figures[sim].state != State::Melee {
+                self.sim.figures[sim].state = State::Chasing;
+                self.sim.figures[sim].target = None;
+            }
+        }
+    }
+
+    /// Order a melee unit directly onto a specific enemy unit (re-chasing live enemies).
+    fn issue_attack_unit(&mut self, unit: usize, enemy: &UnitInfo) {
+        let u = self.units.get(unit);
+        let dist = (u.x as i32 - enemy.x).abs().max((u.y as i32 - enemy.y).abs());
+        if dist <= 6 {
+            self.units.get_mut(unit).halted = true;
+            // Assign live figures from `enemy.id` as direct chase targets!
+            let enemy_sims: Vec<usize> = self
+                .fighters
+                .iter()
+                .filter(|f| {
+                    let sf = &self.sim.figures[f.sim];
+                    sf.is_alive() && sf.unit as usize == enemy.id
+                })
+                .map(|f| f.sim)
+                .collect();
+            if !enemy_sims.is_empty() {
+                for (k, m) in self.members(unit).into_iter().enumerate() {
+                    let sim = self.fighters[m].sim;
+                    if self.sim.figures[sim].state != State::Melee {
+                        self.sim.figures[sim].state = State::Chasing;
+                        self.sim.figures[sim].target = Some(enemy_sims[k % enemy_sims.len()]);
+                    }
+                }
+                return;
+            }
+        }
+        self.issue_move(unit, enemy.x, enemy.y, 2);
+    }
+
+    // =========================================================================
+    // 1. ADAPTIVE SIEGE ASSAULT COMMANDER (SIDE_B ATTACKING A CASTLE)
+    // =========================================================================
+    fn tactical_siege_attack(&mut self, my_side: Side) {
+        let (friends, enemies) = self.collect_units(my_side);
+        if friends.is_empty() {
+            return;
+        }
+
+        // Canonical Lords II withdrawal: force whose only fighting men are knights, facing an unbreached wall
+        let all_knights = self.ai.men_total > 0 && self.ai.men_total <= self.ai.men_knight;
+        let has_breach = self.siege.gate_breached
+            || self.ai.drawbridge_down
+            || self.siege.ramparts_breached > 0
+            || self.ai.breach_score > 0
+            || self.find_breach_cells().is_some();
+        if all_knights && !has_breach {
+            self.ai.withdrawal = Some(my_side);
+            self.withdrawn = Some(my_side);
+            return;
+        }
+
+        let keep = self.keep_cell();
+        let (army_cx, army_cy) = centroid(&friends);
+
+        // 1) Detect sallying enemy units outside the castle (threat to our diggers/trebuchets!)
+        let sallies: Vec<&UnitInfo> = enemies
+            .iter()
+            .filter(|e| {
+                let c = self.field.at(e.x.clamp(0, 79) as usize, e.y.clamp(0, 79) as usize);
+                c.surface != SURFACE_BAILEY
+                    && c.surface != SURFACE_RAMPART_WALK
+                    && c.surface != SURFACE_KEEP
+                    && c.elevation == 0
+                    && ((e.x - army_cx).abs().max((e.y - army_cy).abs()) <= 26)
+            })
+            .collect();
+
+        // 2) Locate castle structural landmarks:
+        //    - Intact gate / drawbridge cells
+        //    - Open breach / lowered gate cells
+        //    - Destructible outer walls (0 < elevation < 4)
+        let intact_gates = self.find_intact_gate_cells();
+        let breach_cells = self.find_all_breach_cells();
+        let has_open_entry = !breach_cells.is_empty() || self.siege.gate_breached || self.ai.drawbridge_down;
+
+        // 3) Choose ADAPTIVE ASSAULT AXIS:
+        //    Evaluate candidate wall/gate target sectors along the attacker-facing perimeter.
+        //    Score each candidate by:
+        //      - Lower defender archer + oil density near that sector (COUNTER-DEPLOYMENT!)
+        //      - Fewer remaining water moat cells blocking the approach
+        //      - Proximity to our army & trebuchets
+        //      - Dynamic flank rotation if primary lane is heavily defended after tick > 900 with no breach!
+        let primary_target = self.pick_adaptive_assault_target(
+            army_cx,
+            army_cy,
+            keep,
+            &intact_gates,
+            &breach_cells,
+            &enemies,
+        );
+
+        // 4) Find moat water cells directly blocking the corridor from attackers -> primary_target
+        let moat_cells = self.find_moat_corridor_cells(primary_target, (army_cx, army_cy));
+        let moat_blocking = !moat_cells.is_empty();
+
+        // Check if we have a dry crossing to the target or breach
+        let entry_point = if !breach_cells.is_empty() {
+            // Pick breach closest to our army with dry path (or closest overall)
+            *breach_cells
+                .iter()
+                .min_by_key(|&&(bx, by)| {
+                    let moat_pen = if self.moat_blocks_point(bx, by, army_cy) { 60 } else { 0 };
+                    (bx - army_cx).abs() + (by - army_cy).abs() + moat_pen
+                })
+                .unwrap()
+        } else {
+            primary_target
+        };
+
+        // 5) Count units by role so we allocate a coordinated combined-arms plan!
+        let mut sally_interceptors_needed = if sallies.is_empty() { 0 } else { sallies.len().min(2) };
+        let mut digger_slot = 0usize;
+        let has_peasants_or_pikes = friends
+            .iter()
+            .any(|u| matches!(u.role, Role::Peasant | Role::AntiCav));
+
+        // Sort friends deterministically by unit id
+        for f in &friends {
+            match f.role {
+                // --- TREBUCHETS: Roll immediately into range of destructible walls & batter them! ---
+                Role::Catapult => {
+                    let wall_target = self
+                        .best_destructible_wall_near(primary_target, keep, &intact_gates)
+                        .or_else(|| self.best_destructible_wall_near((f.x, f.y), keep, &intact_gates));
+                    if let Some((wx, wy)) = wall_target {
+                        let cur_t = (
+                            (f.target.0 as usize).min(DIM - 1),
+                            (f.target.1 as usize).min(DIM - 1),
+                        );
+                        let cur_cell = self.field.at(cur_t.0, cur_t.1);
+                        let cur_valid_wall = ((1..4).contains(&cur_cell.elevation)
+                            || cur_cell.flags & FLAG_DRAWBRIDGE != 0
+                            || cur_cell.surface == SURFACE_WALL)
+                            && cur_cell.surface != SURFACE_COLLAPSED;
+                        let dist_cur = (f.x - cur_t.0 as i32).abs().max((f.y - cur_t.1 as i32).abs());
+                        let moving_or_firing = self.members(f.id).iter().any(|&m| {
+                            let sf = &self.sim.figures[self.fighters[m].sim];
+                            !self.fighters[m].path.is_empty()
+                                || sf.state == State::Shooting
+                                || sf.firing > 0
+                        });
+                        // Do NOT interrupt a trebuchet already rolling toward or bombarding a valid low wall!
+                        if !(cur_valid_wall && (dist_cur <= 19 || moving_or_firing)) {
+                            self.units.get_mut(f.id).halted = false;
+                            self.order_unit(f.id, wx as u8, wy as u8);
+                        }
+                    } else if let Some(e) = nearest_enemy(f, &enemies) {
+                        // All outer low walls down — bombard defender clusters!
+                        let _ = self.issue_focus_fire(f.id, e.id, 20);
+                    }
+                }
+
+                // --- BATTERING RAMS: Wait safely until gate approach is dry, then SMASH the gate! ---
+                Role::Ram => {
+                    if let Some(&(gx, gy)) = intact_gates
+                        .iter()
+                        .min_by_key(|&&(gx, gy)| (gx - f.x).abs() + (gy - f.y).abs())
+                    {
+                        let gate_moat = self.find_moat_corridor_cells((gx, gy), (f.x, f.y));
+                        if gate_moat.is_empty() {
+                            self.issue_move(f.id, gx, gy, 1);
+                        } else {
+                            // Stage 5 cells outside the moat edge so archers/oil don't waste the ram
+                            let stand_y = (gy + 8).min(DIM as i32 - 4);
+                            self.issue_move(f.id, gx, stand_y, 2);
+                        }
+                    } else if has_open_entry {
+                        // Outer gate breached — push toward keep / any inner gate
+                        self.issue_move(f.id, keep.0, keep.1, 3);
+                    }
+                }
+
+                // --- SIEGE TOWERS: Roll up to a destructible outer rampart once moat is crossed! ---
+                Role::Tower => {
+                    if !moat_blocking {
+                        if let Some((wx, wy)) = self.best_rampart_dock_near(primary_target, &enemies) {
+                            self.issue_move(f.id, wx, wy, 1);
+                        }
+                    } else {
+                        let stand_y = (primary_target.1 + 9).min(DIM as i32 - 4);
+                        self.issue_move(f.id, primary_target.0, stand_y, 2);
+                    }
+                }
+
+                // --- ARCHERS & CROSSBOWMEN: Covering fire! Kill Oil -> Wall Archers -> Sallies! ---
+                Role::Ranged => {
+                    let range = if f.troop == Troop::Archers { 16 } else { 14 };
+                    // Priority target scoring for siege attacker archers
+                    let best_e = enemies.iter().max_by_key(|e| {
+                        let d = (e.x - f.x).abs().max((e.y - f.y).abs());
+                        let mut score = 100 - d * 3;
+                        if d <= range {
+                            score += 120;
+                        }
+                        match e.role {
+                            Role::Oil => score += 90,
+                            Role::Ranged => score += 65,
+                            Role::Cavalry => score += 45,
+                            _ => {}
+                        }
+                        // Prioritize enemies threatening our assault axis or sallying outside!
+                        let near_axis = (e.x - primary_target.0).abs().max((e.y - primary_target.1).abs());
+                        if near_axis <= 12 {
+                            score += 40;
+                        }
+                        if sallies.iter().any(|s| s.id == e.id) {
+                            score += 75;
+                        }
+                        score
+                    });
+
+                    // Kite back if enemy melee rushed right onto our archers outside the walls
+                    let close_melee = enemies.iter().find(|e| {
+                        !matches!(e.role, Role::Ranged | Role::Oil)
+                            && (e.x - f.x).abs().max((e.y - f.y).abs()) <= 4
+                            && self.field.at(e.x.clamp(0, 79) as usize, e.y.clamp(0, 79) as usize).elevation == 0
+                    });
+                    if let Some(threat) = close_melee {
+                        let kx = (f.x + (f.x - threat.x).signum() * 5).clamp(4, DIM as i32 - 5);
+                        let ky = (f.y + (f.y - threat.y).signum() * 5).clamp(4, DIM as i32 - 5);
+                        self.issue_move(f.id, kx, ky, 2);
+                        continue;
+                    }
+
+                    if let Some(target_e) = best_e {
+                        let d = (target_e.x - f.x).abs().max((target_e.y - f.y).abs());
+                        if d <= range {
+                            let _ = self.issue_focus_fire(f.id, target_e.id, range);
+                        } else if has_open_entry && !moat_blocking {
+                            // Advance toward breach / target to get clear shots into bailey
+                            let (ax, ay) = step_toward((f.x, f.y), (target_e.x, target_e.y), (d - range + 3).max(4));
+                            self.issue_move(f.id, ax, ay, 3);
+                        } else {
+                            // Advance to optimal firing arc (11-12 cells south of assault axis)
+                            let desired_y = (primary_target.1 + 11).min(DIM as i32 - 5);
+                            let desired_x = (primary_target.0 + ((f.id as i32 % 3) - 1) * 4).clamp(5, DIM as i32 - 6);
+                            self.issue_move(f.id, desired_x, desired_y, 2);
+                        }
+                    } else if has_open_entry {
+                        self.issue_move(f.id, keep.0, keep.1, 3);
+                    }
+                }
+
+                // --- KNIGHTS: Counter-sally protectors, then exploit open breach/gate straight to Keep! ---
+                Role::Cavalry => {
+                    if let Some(sally) = sallies.first() {
+                        self.issue_attack_unit(f.id, sally);
+                    } else if has_open_entry && !moat_blocking {
+                        // Breach is open & dry — charge through the breach straight into defenders / Keep!
+                        let dist_entry = (f.x - entry_point.0).abs().max((f.y - entry_point.1).abs());
+                        let inside = self.is_inside_castle(f.x, f.y);
+                        if inside {
+                            if let Some(e) = nearest_enemy_inside(f, &enemies, self) {
+                                if (e.x - f.x).abs().max((e.y - f.y).abs()) <= 8 {
+                                    self.issue_attack_unit(f.id, e);
+                                } else {
+                                    self.issue_move(f.id, keep.0, keep.1, 2);
+                                }
+                            } else {
+                                self.issue_move(f.id, keep.0, keep.1, 2);
+                            }
+                        } else if dist_entry > 4 {
+                            self.issue_move(f.id, entry_point.0, entry_point.1, 2);
+                        } else {
+                            self.issue_move(f.id, keep.0, keep.1, 2);
+                        }
+                    } else {
+                        // Stage on the flank ready to intercept any defender sally and rush the breach!
+                        let stage_x = (primary_target.0 + 7).clamp(5, DIM as i32 - 6);
+                        let stage_y = (primary_target.1 + 12).min(DIM as i32 - 5);
+                        self.issue_move(f.id, stage_x, stage_y, 3);
+                    }
+                }
+
+                // --- INFANTRY (Peasants, Pikemen, Swordsmen, Macemen):
+                //     COORDINATED PARALLEL MOAT DIGGING + COUNTER-SALLY + BREACH STORM! ---
+                Role::Peasant | Role::AntiCav | Role::HeavyMelee => {
+                    // 1. Intercept any enemy sallying out to kill our diggers/engines!
+                    if sally_interceptors_needed > 0 && f.role != Role::Peasant {
+                        if let Some(sally) = sallies.first() {
+                            sally_interceptors_needed -= 1;
+                            self.issue_attack_unit(f.id, sally);
+                            continue;
+                        }
+                    }
+
+                    // 2. If already fighting in melee, stay committed!
+                    if f.in_melee {
+                        continue;
+                    }
+
+                    // 3. If a moat blocks the assault corridor, COORDINATE PARALLEL MULTI-UNIT DIGGING!
+                    //    Fan ALL available digging infantry out shoulder-to-shoulder across the
+                    //    wide water bridgehead so an entire assault wave fills the moat rapidly!
+                    let should_dig = moat_blocking
+                        && (matches!(f.role, Role::Peasant | Role::AntiCav)
+                            || !has_peasants_or_pikes
+                            || digger_slot < 4);
+                    if should_dig {
+                        self.issue_dig_spread(f.id, &moat_cells, digger_slot * 2);
+                        digger_slot += 1;
+                        continue;
+                    }
+
+                    // Drop shovels immediately once the moat is crossed!
+                    if !moat_blocking && f.digging {
+                        self.units.get_mut(f.id).reform_gate = true;
+                        for m in self.members(f.id) {
+                            let sim = self.fighters[m].sim;
+                            if self.sim.figures[sim].state == State::FillingMoat {
+                                self.sim.figures[sim].state = State::Idle;
+                                self.fighters[m].moat_cell = None;
+                                self.fighters[m].moat_load = 0;
+                            }
+                        }
+                    }
+
+                    // 4. If breach/gate is open and dry, FLOOD THROUGH THE BREACH AND TAKE THE KEEP!
+                    if has_open_entry && !moat_blocking {
+                        let inside = self.is_inside_castle(f.x, f.y);
+                        if inside {
+                            // Clear close defending blockers, otherwise rush the Keep flag!
+                            if let Some(e) = nearest_enemy_inside(f, &enemies, self) {
+                                let d = (e.x - f.x).abs().max((e.y - f.y).abs());
+                                if d <= 6 {
+                                    self.issue_attack_unit(f.id, e);
+                                } else {
+                                    self.issue_move(f.id, keep.0, keep.1, 2);
+                                }
+                            } else {
+                                self.issue_move(f.id, keep.0, keep.1, 2);
+                            }
+                        } else {
+                            // Drive straight through the breach entry cell into the bailey
+                            let dist_entry = (f.x - entry_point.0).abs().max((f.y - entry_point.1).abs());
+                            if dist_entry > 3 {
+                                self.issue_move(f.id, entry_point.0, entry_point.1, 2);
+                            } else {
+                                self.issue_move(f.id, keep.0, keep.1, 2);
+                            }
+                        }
+                    } else if !moat_blocking && !intact_gates.is_empty() {
+                        // Dry castle with intact wooden gate & no ram: hack/press right up to gate
+                        let &(gx, gy) = intact_gates
+                            .iter()
+                            .min_by_key(|&&(gx, gy)| (gx - f.x).abs() + (gy - f.y).abs())
+                            .unwrap();
+                        self.issue_move(f.id, gx, (gy + 2).min(DIM as i32 - 3), 2);
+                    } else {
+                        // Reserve shock infantry staging tight behind the digging bridgehead (ready to surge!)
+                        let offset = ((f.id as i32 % 3) - 1) * 3;
+                        let sx = (primary_target.0 + offset).clamp(4, DIM as i32 - 5);
+                        let sy = (primary_target.1 + 9).min(DIM as i32 - 5);
+                        self.issue_move(f.id, sx, sy, 2);
+                    }
+                }
+
+                Role::Oil => {}
+            }
+        }
+    }
+
+    // =========================================================================
+    // 2. ADAPTIVE CASTLE DEFENSE COMMANDER (SIDE_A DEFENDING A CASTLE)
+    // =========================================================================
+    fn tactical_siege_defend(&mut self, my_side: Side) {
+        let (friends, enemies) = self.collect_units(my_side);
+        if friends.is_empty() || enemies.is_empty() {
+            return;
+        }
+
+        let keep = self.keep_cell();
+        let (threat_x, threat_y) = self.attacker_threat_centroid(&enemies);
+        let breach_cells = self.find_all_breach_cells();
+
+        // Detect attackers who have already penetrated inside the castle or onto the ramparts!
+        let intruders: Vec<&UnitInfo> = enemies
+            .iter()
+            .filter(|e| self.is_inside_castle(e.x, e.y))
+            .collect();
+
+        // Detect attackers dangerously close to the Keep!
+        let keep_threat = intruders
+            .iter()
+            .copied()
+            .min_by_key(|e| (e.x - keep.0).abs() + (e.y - keep.1).abs())
+            .filter(|e| (e.x - keep.0).abs().max((e.y - keep.1).abs()) <= 12);
+
+        // Precompute best passable rampart cells overlooking the player's active attack vector
+        let wall_vantages = self.best_rampart_vantages((threat_x, threat_y), 8);
+        let mut vantage_cursor = 0usize;
+
+        // Check opportunistic counter-sally: open gate/drawbridge + strong defender surplus + exposed engine/archer outside
+        let gate_open = self.siege.gate_breached || self.ai.drawbridge_down;
+        let can_sally = gate_open
+            && intruders.is_empty()
+            && self.ai.strength_advantage > 35
+            && enemies.iter().any(|e| matches!(e.role, Role::Catapult | Role::Ranged));
+        let mut sally_sent = false;
+
+        for f in &friends {
+            match f.role {
+                // --- BOILING OIL: Rapidly intercept densest attacker clusters right at walls/gate! ---
+                Role::Oil => {
+                    if let Some((ox, oy)) = self.find_best_oil_pour_cell(&enemies) {
+                        self.issue_move(f.id, ox, oy, 1);
+                    } else if let Some(&(vx, vy)) = wall_vantages.first() {
+                        self.issue_move(f.id, vx, vy, 2);
+                    }
+                }
+
+                // --- GARRISON ARCHERS & CROSSBOWMEN: Dynamically shift along walls & snipe diggers/rams! ---
+                Role::Ranged => {
+                    let range = if f.troop == Troop::Archers { 17 } else { 15 };
+                    // Priority focus-fire:
+                    //   1) Intruders near keep
+                    //   2) Active moat diggers (`digging == true`)
+                    //   3) Battering Rams / Siege Towers / Trebuchets
+                    //   4) Closest attackers in range
+                    let best_e = enemies.iter().max_by_key(|e| {
+                        let d = (e.x - f.x).abs().max((e.y - f.y).abs());
+                        let mut score = 120 - d * 3;
+                        if d <= range {
+                            score += 130;
+                        }
+                        if e.digging {
+                            score += 110;
+                        }
+                        if self.is_inside_castle(e.x, e.y) {
+                            score += 95;
+                        }
+                        match e.role {
+                            Role::Ram | Role::Tower => score += 85,
+                            Role::Catapult => score += 70,
+                            Role::Ranged => score += 45,
+                            _ => {}
+                        }
+                        score
+                    });
+
+                    // Reposition onto a rampart cell overlooking the live attack if currently out of range
+                    let in_range_now = best_e
+                        .is_some_and(|e| (e.x - f.x).abs().max((e.y - f.y).abs()) <= range);
+                    if !in_range_now && !wall_vantages.is_empty() {
+                        let (vx, vy) = wall_vantages[vantage_cursor % wall_vantages.len()];
+                        vantage_cursor += 1;
+                        self.issue_move(f.id, vx, vy, 2);
+                    } else if let Some(target_e) = best_e {
+                        let _ = self.issue_focus_fire(f.id, target_e.id, range);
+                    }
+                }
+
+                // --- GARRISON MELEE & KNIGHTS: Plug breaches, crush intruders, guard Keep! ---
+                Role::HeavyMelee | Role::AntiCav | Role::Peasant | Role::Cavalry => {
+                    if f.in_melee {
+                        continue;
+                    }
+                    // 1. Keep emergency: immediately intercept anyone threatening the Keep!
+                    if let Some(kt) = keep_threat {
+                        self.issue_attack_unit(f.id, kt);
+                        continue;
+                    }
+                    // 2. Crush any attackers who broke inside the castle!
+                    if !intruders.is_empty() {
+                        let target = *intruders
+                            .iter()
+                            .min_by_key(|e| (e.x - f.x).abs() + (e.y - f.y).abs())
+                            .unwrap();
+                        self.issue_attack_unit(f.id, target);
+                        continue;
+                    }
+                    // 3. Opportunistic counter-sally by cavalry/heavy melee against exposed siege engines!
+                    if can_sally && !sally_sent && matches!(f.role, Role::Cavalry | Role::HeavyMelee) {
+                        if let Some(e) = enemies
+                            .iter()
+                            .filter(|e| matches!(e.role, Role::Catapult | Role::Ranged))
+                            .min_by_key(|e| (e.x - f.x).abs() + (e.y - f.y).abs())
+                        {
+                            sally_sent = true;
+                            self.issue_attack_unit(f.id, e);
+                            continue;
+                        }
+                    }
+                    // 4. Plug any newly collapsed wall or smashed gate choke point from the inside!
+                    if !breach_cells.is_empty() {
+                        let &(bx, by) = breach_cells
+                            .iter()
+                            .min_by_key(|&&(bx, by)| (bx - threat_x).abs() + (by - threat_y).abs())
+                            .unwrap();
+                        if let Some((px, py)) = self.nearest_interior_cell(bx, by) {
+                            self.issue_move(f.id, px, py, 2);
+                            continue;
+                        }
+                    }
+                    // 5. Hold ready inside the bailey directly behind the player's active attack sector!
+                    let ideal_x = (keep.0 + threat_x) / 2;
+                    let ideal_y = (keep.1 + threat_y) / 2;
+                    if let Some((px, py)) = self.nearest_interior_cell(ideal_x, ideal_y) {
+                        self.issue_move(f.id, px, py, 3);
+                    }
+                }
+
+                Role::Catapult | Role::Ram | Role::Tower => {}
+            }
+        }
+    }
+
+    // =========================================================================
+    // 3. ADAPTIVE COMBINED-ARMS FIELD BATTLE COMMANDER
+    // =========================================================================
+    fn tactical_field_battle(&mut self, my_side: Side) {
+        let (friends, enemies) = self.collect_units(my_side);
+        if friends.is_empty() || enemies.is_empty() {
+            return;
+        }
+
+        let (my_cx, my_cy) = centroid(&friends);
+        let (en_cx, en_cy) = centroid(&enemies);
+
+        // Identify key friendly & enemy assets for live counter-matching
+        let my_ranged: Vec<&UnitInfo> = friends.iter().filter(|u| u.role == Role::Ranged).collect();
+        let en_cavalry: Vec<&UnitInfo> = enemies.iter().filter(|u| u.role == Role::Cavalry).collect();
+        let en_ranged: Vec<&UnitInfo> = enemies.iter().filter(|u| u.role == Role::Ranged).collect();
+        let en_pikes: Vec<&UnitInfo> = enemies.iter().filter(|u| u.role == Role::AntiCav).collect();
+
+        // Perpendicular flank vector from our center toward enemy center
+        let dx = en_cx - my_cx;
+        let dy = en_cy - my_cy;
+        let len = ((dx * dx + dy * dy) as f32).sqrt().max(1.0);
+        let perp_x = (-dy as f32 / len * 13.0).round() as i32;
+        let perp_y = (dx as f32 / len * 13.0).round() as i32;
+
+        for f in &friends {
+            match f.role {
+                // --- ARCHERS & CROSSBOWMEN: Focus-fire high-value targets & kite closing melee! ---
+                Role::Ranged => {
+                    let range = if f.troop == Troop::Archers { 16 } else { 14 };
+                    // If enemy melee or cavalry is closing right on top of us, KITE BACK toward our melee!
+                    let urgent_threat = enemies
+                        .iter()
+                        .filter(|e| !matches!(e.role, Role::Ranged | Role::Catapult))
+                        .min_by_key(|e| (e.x - f.x).abs().max((e.y - f.y).abs()))
+                        .filter(|e| (e.x - f.x).abs().max((e.y - f.y).abs()) <= 5);
+                    if let Some(threat) = urgent_threat {
+                        let rx = (f.x + (f.x - threat.x).signum() * 6).clamp(4, DIM as i32 - 5);
+                        let ry = (f.y + (f.y - threat.y).signum() * 6).clamp(4, DIM as i32 - 5);
+                        self.issue_move(f.id, rx, ry, 2);
+                        continue;
+                    }
+
+                    // Priority focus-fire: Enemy Ranged -> Enemy Cavalry -> Enemy Heavy Melee -> Nearest
+                    let best_e = enemies.iter().max_by_key(|e| {
+                        let d = (e.x - f.x).abs().max((e.y - f.y).abs());
+                        let mut score = 120 - d * 3;
+                        if d <= range {
+                            score += 120;
+                        }
+                        match e.role {
+                            Role::Ranged => score += 70,
+                            Role::Cavalry => score += 60,
+                            Role::HeavyMelee => score += 35,
+                            _ => {}
+                        }
+                        score
+                    });
+                    if let Some(target_e) = best_e {
+                        let d = (target_e.x - f.x).abs().max((target_e.y - f.y).abs());
+                        if d <= range {
+                            let _ = self.issue_focus_fire(f.id, target_e.id, range);
+                        } else {
+                            // Advance smoothly just into firing range (keep behind melee front!)
+                            let (ax, ay) = step_toward((f.x, f.y), (target_e.x, target_e.y), (d - range + 3).max(4));
+                            self.issue_move(f.id, ax, ay, 3);
+                        }
+                    }
+                }
+
+                // --- PIKEMEN: Actively screen our archers & intercept enemy Knights! ---
+                Role::AntiCav => {
+                    if f.in_melee {
+                        continue;
+                    }
+                    // 1. If enemy Knights are on the field, intercept them (especially if near our archers!)
+                    if let Some(cav) = en_cavalry
+                        .iter()
+                        .copied()
+                        .min_by_key(|c| (c.x - f.x).abs() + (c.y - f.y).abs())
+                    {
+                        let d = (cav.x - f.x).abs().max((cav.y - f.y).abs());
+                        if d <= 22 {
+                            self.issue_attack_unit(f.id, cav);
+                            continue;
+                        }
+                    }
+                    // 2. Otherwise screen any friendly archer threatened by melee
+                    if let Some(threat) = enemy_threatening_archers(&my_ranged, &enemies) {
+                        self.issue_attack_unit(f.id, threat);
+                        continue;
+                    }
+                    // 3. Otherwise advance with the main battle line
+                    if let Some(e) = nearest_enemy(f, &enemies) {
+                        let d = (e.x - f.x).abs().max((e.y - f.y).abs());
+                        if d <= 9 {
+                            self.issue_charge(f.id);
+                        } else {
+                            self.issue_move(f.id, e.x, e.y, 3);
+                        }
+                    }
+                }
+
+                // --- KNIGHTS: Flank wide around Pikemen to crush exposed enemy Archers/Peasants! ---
+                Role::Cavalry => {
+                    if f.in_melee {
+                        continue;
+                    }
+                    // 1. Protect our own archers if enemy cavalry dives them
+                    if let Some(threat) = enemy_threatening_archers(&my_ranged, &enemies) {
+                        if threat.role != Role::AntiCav {
+                            self.issue_attack_unit(f.id, threat);
+                            continue;
+                        }
+                    }
+                    // 2. Pick juicy soft target (enemy Ranged > Peasants > HeavyMelee, avoiding Pikemen!)
+                    let best_target = en_ranged
+                        .iter()
+                        .copied()
+                        .min_by_key(|e| (e.x - f.x).abs() + (e.y - f.y).abs())
+                        .or_else(|| {
+                            enemies
+                                .iter()
+                                .filter(|e| e.role != Role::AntiCav)
+                                .min_by_key(|e| (e.x - f.x).abs() + (e.y - f.y).abs())
+                        })
+                        .or_else(|| nearest_enemy(f, &enemies));
+                    if let Some(target) = best_target {
+                        let d = (target.x - f.x).abs().max((target.y - f.y).abs());
+                        // Check if enemy Pikemen sit directly between our Knights and the target
+                        let pikes_in_way = en_pikes.iter().any(|p| {
+                            let mid_x = (f.x + target.x) / 2;
+                            let mid_y = (f.y + target.y) / 2;
+                            (p.x - mid_x).abs().max((p.y - mid_y).abs()) <= 7
+                        });
+                        if pikes_in_way && d > 10 {
+                            // Swing wide around the flank!
+                            let sign = if f.id % 2 == 0 { 1 } else { -1 };
+                            let fx = ((f.x + target.x) / 2 + perp_x * sign).clamp(4, DIM as i32 - 5);
+                            let fy = ((f.y + target.y) / 2 + perp_y * sign).clamp(4, DIM as i32 - 5);
+                            self.issue_move(f.id, fx, fy, 3);
+                        } else {
+                            self.issue_attack_unit(f.id, target);
+                        }
+                    }
+                }
+
+                // --- HEAVY MELEE & PEASANTS: Cohesive frontline advance, peel flankers, decisive charge! ---
+                Role::HeavyMelee | Role::Peasant => {
+                    if f.in_melee {
+                        continue;
+                    }
+                    // Peel enemies diving our archers
+                    if let Some(threat) = enemy_threatening_archers(&my_ranged, &enemies) {
+                        if (threat.x - f.x).abs().max((threat.y - f.y).abs()) <= 16 {
+                            self.issue_attack_unit(f.id, threat);
+                            continue;
+                        }
+                    }
+                    if let Some(e) = nearest_enemy(f, &enemies) {
+                        let d = (e.x - f.x).abs().max((e.y - f.y).abs());
+                        if d <= 9 {
+                            self.issue_charge(f.id);
+                        } else {
+                            self.issue_move(f.id, e.x, e.y, 3);
+                        }
+                    }
+                }
+
+                Role::Catapult => {
+                    if let Some(e) = nearest_enemy(f, &enemies) {
+                        let _ = self.issue_focus_fire(f.id, e.id, 20);
+                    }
+                }
+                Role::Ram | Role::Tower | Role::Oil => {}
+            }
+        }
+    }
+
+    // =========================================================================
+    // SPATIAL & TACTICAL GEOMETRY HELPERS (100% DETERMINISTIC)
+    // =========================================================================
+
+    fn is_inside_castle(&self, x: i32, y: i32) -> bool {
+        let c = self.field.at(x.clamp(0, 79) as usize, y.clamp(0, 79) as usize);
+        matches!(c.surface, SURFACE_BAILEY | SURFACE_RAMPART_WALK | SURFACE_KEEP)
+            || c.elevation >= 2
+    }
+
+    fn find_intact_gate_cells(&self) -> Vec<(i32, i32)> {
+        let mut out = Vec::new();
+        for y in 2..DIM - 2 {
+            for x in 2..DIM - 2 {
+                let c = self.field.at(x, y);
+                let is_gate = (c.flags & (FLAG_WALL | FLAG_DRAWBRIDGE) != 0
+                    || c.surface == SURFACE_WALL
+                    || c.surface == SURFACE_DRAWBRIDGE)
+                    && c.surface != SURFACE_COLLAPSED
+                    && c.surface != SURFACE_BAILEY;
+                if is_gate {
+                    out.push((x as i32, y as i32));
+                }
+            }
+        }
+        out
+    }
+
+    fn find_breach_cells(&self) -> Option<(i32, i32)> {
+        self.find_all_breach_cells().into_iter().next()
+    }
+
+    fn find_all_breach_cells(&self) -> Vec<(i32, i32)> {
+        let mut out = Vec::new();
+        for y in 2..DIM - 2 {
+            for x in 2..DIM - 2 {
+                let c = self.field.at(x, y);
+                if c.surface == SURFACE_COLLAPSED {
+                    out.push((x as i32, y as i32));
+                }
+            }
+        }
+        // If gate was smashed or drawbridge lowered, include the gate entrance corridor!
+        if self.siege.gate_breached || self.ai.drawbridge_down {
+            // Find passable bailey/drawbridge tiles bordering open field on the south side
+            let keep = self.keep_cell();
+            for y in (keep.1 as usize + 2)..(DIM - 3) {
+                for x in 4..DIM - 4 {
+                    let c = self.field.at(x, y);
+                    if !c.impassable() && (c.surface == SURFACE_BAILEY || c.flags & FLAG_DRAWBRIDGE != 0) {
+                        let south = self.field.at(x, y + 1);
+                        if !south.impassable() && south.surface != SURFACE_BAILEY && south.surface != SURFACE_WATER {
+                            out.push((x as i32, y as i32));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Pick an adaptive assault target cell along the castle's outer perimeter.
+    /// Avoids sectors stacked with enemy archers/oil and pivots flanks over time if stalled!
+    fn pick_adaptive_assault_target(
+        &self,
+        army_cx: i32,
+        army_cy: i32,
+        keep: (i32, i32),
+        intact_gates: &[(i32, i32)],
+        breach_cells: &[(i32, i32)],
+        enemies: &[UnitInfo],
+    ) -> (i32, i32) {
+        if !breach_cells.is_empty() {
+            return *breach_cells
+                .iter()
+                .min_by_key(|&&(bx, by)| (bx - army_cx).abs() + (by - army_cy).abs())
+                .unwrap();
+        }
+
+        // Gather candidate targets: gate center + outer destructible walls facing attackers
+        let mut candidates: Vec<(i32, i32)> = Vec::new();
+        if !intact_gates.is_empty() {
+            let gx = intact_gates.iter().map(|&(x, _)| x).sum::<i32>() / intact_gates.len() as i32;
+            let gy = intact_gates.iter().map(|&(_, y)| y).sum::<i32>() / intact_gates.len() as i32;
+            candidates.push((gx, gy));
+        }
+
+        // Sample outer destructible walls every 4 cells along the castle's south/west/east outer walls
+        for y in (keep.1 as usize).min(DIM - 5)..(DIM - 4) {
+            for x in (4..DIM - 4).step_by(4) {
+                let c = self.field.at(x, y);
+                if (1..4).contains(&c.elevation) && c.surface == SURFACE_RAMPART_WALK {
+                    // Must face exterior (grass or water within 2 cells south/east/west)
+                    let outer = self.field.at(x, (y + 1).min(DIM - 1)).elevation == 0
+                        || self.field.at(x, (y + 2).min(DIM - 1)).elevation == 0;
+                    if outer {
+                        candidates.push((x as i32, y as i32));
+                    }
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return (keep.0, (keep.1 + 10).min(DIM as i32 - 5));
+        }
+
+        // Adaptive flank pivot: if battle is past tick 1000 with zero breach, bias toward alternate flank!
+        let pivot_phase = (self.tick / 1000) % 3;
+
+        *candidates
+            .iter()
+            .min_by_key(|&&(cx, cy)| {
+                let dist = (cx - army_cx).abs() + (cy - army_cy).abs();
+                // Count defender archer & oil threat covering this candidate
+                let mut def_threat = 0i32;
+                for e in enemies {
+                    let ed = (e.x - cx).abs().max((e.y - cy).abs());
+                    if e.role == Role::Oil && ed <= 6 {
+                        def_threat += 45;
+                    } else if e.role == Role::Ranged && ed <= 14 {
+                        def_threat += 18;
+                    }
+                }
+                // Count water depth directly south of candidate
+                let mut water_depth = 0i32;
+                for dy in 1..=8 {
+                    let sy = (cy + dy).min(DIM as i32 - 1) as usize;
+                    if self.field.at(cx as usize, sy).surface == SURFACE_WATER {
+                        water_depth += 5;
+                    }
+                }
+                // Prefer intact gate when we have rams or low threat, otherwise allow flank pivot
+                let pivot_bias = match pivot_phase {
+                    1 => (cx - (keep.0 - 12)).abs(),
+                    2 => (cx - (keep.0 + 12)).abs(),
+                    _ => 0,
+                };
+                dist + def_threat + water_depth + pivot_bias
+            })
+            .unwrap()
+    }
+
+    /// Find outermost moat water cells blocking the corridor between attackers and `target`,
+    /// returning a 4-wide parallel bridgehead sorted outermost-row-first so multiple units dig side-by-side!
+    fn find_moat_corridor_cells(&self, target: (i32, i32), from: (i32, i32)) -> Vec<(i32, i32)> {
+        let (tx, ty) = target;
+        let step_y = if from.1 >= ty { 1i32 } else { -1i32 };
+        let mut cells: Vec<(i32, i32, i32)> = Vec::new();
+
+        // Check a 7-tile wide corridor `[tx - 3 ..= tx + 3]` extending up to 20 cells toward attackers
+        let mut dry_columns = 0i32;
+        for dx in -3..=3i32 {
+            let cx = (tx + dx).clamp(2, DIM as i32 - 3);
+            let mut col_water: Option<(i32, i32, i32)> = None;
+            for step in 1..=20i32 {
+                let cy = (ty + step * step_y).clamp(2, DIM as i32 - 3);
+                if self.field.at(cx as usize, cy as usize).surface == SURFACE_WATER {
+                    // Keep the OUTERMOST water cell in this column (largest `step`, closest to attackers!)
+                    col_water = Some((cx, cy, step));
+                }
+            }
+            if let Some(w) = col_water {
+                cells.push(w);
+            } else {
+                dry_columns += 1;
+            }
+        }
+        // If a dry crossing at least 2 tiles wide already exists right to the target, moat is crossed!
+        if dry_columns >= 2 {
+            return Vec::new();
+        }
+        // Sort outermost first (largest `step`), then closest to center column `tx`
+        cells.sort_by_key(|&(cx, _cy, step)| (-step, (cx - tx).abs()));
+        cells.into_iter().map(|(x, y, _)| (x, y)).collect()
+    }
+
+    fn moat_blocks_point(&self, bx: i32, by: i32, army_cy: i32) -> bool {
+        !self.find_moat_corridor_cells((bx, by), (bx, army_cy)).is_empty()
+    }
+
+    /// Pick the best destructible outer wall or gate (`0 < elevation < 4`) near `anchor`.
+    fn best_destructible_wall_near(
+        &self,
+        anchor: (i32, i32),
+        keep: (i32, i32),
+        intact_gates: &[(i32, i32)],
+    ) -> Option<(i32, i32)> {
+        let mut best: Option<(i32, (i32, i32))> = None;
+        // Consider intact gates first (destroying the gate opens a 4-wide instant breach!)
+        for &(gx, gy) in intact_gates {
+            let c = self.field.at(gx as usize, gy as usize);
+            if c.elevation < 4 && c.surface != SURFACE_COLLAPSED {
+                let d = (gx - anchor.0).abs() + (gy - anchor.1).abs();
+                let score = d - 4; // slight preference for gate / drawbridge
+                if best.is_none_or(|(bs, _)| score < bs) {
+                    best = Some((score, (gx, gy)));
+                }
+            }
+        }
+        // Scan all destructible outer rampart walls (`0 < elevation < 4`)
+        for y in 2..DIM - 2 {
+            for x in 2..DIM - 2 {
+                let c = self.field.at(x, y);
+                if c.elevation == 0 || c.elevation >= 4 || c.surface == SURFACE_COLLAPSED {
+                    continue;
+                }
+                if c.surface != SURFACE_RAMPART_WALK && c.surface != SURFACE_WALL {
+                    continue;
+                }
+                // Must be on the outer perimeter (bordering low ground/water/collapsed)
+                let outer = [(-1i32, 0), (1, 0), (0, -1), (0, 1)].iter().any(|&(dx, dy)| {
+                    let nc = self.field.at((x as i32 + dx) as usize, (y as i32 + dy) as usize);
+                    nc.elevation == 0 && nc.surface != SURFACE_BAILEY
+                });
+                if !outer {
+                    continue;
+                }
+                let d = (x as i32 - anchor.0).abs() + (y as i32 - anchor.1).abs();
+                // Bonus for walls already partially damaged so trebuchets focus-fire until collapse!
+                let dmg_bonus = if c.terrain > 1 { -(c.terrain as i32) * 2 } else { 0 };
+                let keep_bias = ((y as i32 - keep.1).abs() < 2) as i32 * 6;
+                let score = d + dmg_bonus + keep_bias;
+                if best.is_none_or(|(bs, _)| score < bs) {
+                    best = Some((score, (x as i32, y as i32)));
+                }
+            }
+        }
+        best.map(|(_, p)| p)
+    }
+
+    fn best_rampart_dock_near(&self, anchor: (i32, i32), enemies: &[UnitInfo]) -> Option<(i32, i32)> {
+        let mut best: Option<(i32, (i32, i32))> = None;
+        for y in 2..DIM - 2 {
+            for x in 2..DIM - 2 {
+                let c = self.field.at(x, y);
+                if c.surface != SURFACE_RAMPART_WALK || c.elevation < 2 || c.elevation >= 4 {
+                    continue;
+                }
+                let d = (x as i32 - anchor.0).abs() + (y as i32 - anchor.1).abs();
+                let oil_pen: i32 = enemies
+                    .iter()
+                    .filter(|e| e.role == Role::Oil && (e.x - x as i32).abs().max((e.y - y as i32).abs()) <= 5)
+                    .count() as i32
+                    * 30;
+                let score = d + oil_pen;
+                if best.is_none_or(|(bs, _)| score < bs) {
+                    best = Some((score, (x as i32, y as i32)));
+                }
+            }
+        }
+        best.map(|(_, p)| p)
+    }
+
+    fn attacker_threat_centroid(&self, enemies: &[UnitInfo]) -> (i32, i32) {
+        let mut sx = 0i32;
+        let mut sy = 0i32;
+        let mut wsum = 0i32;
+        for e in enemies {
+            let w = if e.digging {
+                6
+            } else if matches!(e.role, Role::Ram | Role::Tower) {
+                5
+            } else if self.is_inside_castle(e.x, e.y) {
+                8
+            } else {
+                2
+            };
+            sx += e.x * w;
+            sy += e.y * w;
+            wsum += w;
+        }
+        if wsum > 0 {
+            (sx / wsum, sy / wsum)
+        } else {
+            (40, 60)
+        }
+    }
+
+    /// Find passable elevated rampart cells (`elevation >= 2 && !impassable`) closest to `threat`,
+    /// spaced out slightly so multiple defender archer units spread nicely along the threatened wall!
+    fn best_rampart_vantages(&self, threat: (i32, i32), max_count: usize) -> Vec<(i32, i32)> {
+        let mut cand: Vec<(i32, (i32, i32))> = Vec::new();
+        for y in 2..DIM - 2 {
+            for x in 2..DIM - 2 {
+                let c = self.field.at(x, y);
+                if c.elevation >= 2 && !c.impassable() && c.surface == SURFACE_RAMPART_WALK {
+                    let d = (x as i32 - threat.0).abs() + (y as i32 - threat.1).abs();
+                    cand.push((d, (x as i32, y as i32)));
+                }
+            }
+        }
+        cand.sort_by_key(|&(d, p)| (d, p.0, p.1));
+        let mut chosen: Vec<(i32, i32)> = Vec::new();
+        for (_, p) in cand {
+            if chosen.iter().all(|&(cx, cy)| (cx - p.0).abs().max((cy - p.1).abs()) >= 3) {
+                chosen.push(p);
+                if chosen.len() >= max_count {
+                    break;
+                }
+            }
+        }
+        chosen
+    }
+
+    /// Find the high-wall cell (`elevation >= 2 && !impassable`) with the densest enemy cluster
+    /// directly below it (within 5 cells) for immediate Boiling Oil pouring!
+    fn find_best_oil_pour_cell(&self, enemies: &[UnitInfo]) -> Option<(i32, i32)> {
+        let mut best: Option<(i32, (i32, i32))> = None;
+        for y in 2..DIM - 2 {
+            for x in 2..DIM - 2 {
+                let c = self.field.at(x, y);
+                if c.elevation < 2 || c.impassable() || c.surface != SURFACE_RAMPART_WALK {
+                    continue;
+                }
+                let mut near_enemies = 0i32;
+                for e in enemies {
+                    let d = (e.x - x as i32).abs().max((e.y - y as i32).abs());
+                    if d <= 5 {
+                        near_enemies += e.figures as i32 + if matches!(e.role, Role::Ram | Role::Tower) { 10 } else { 0 };
+                    }
+                }
+                if near_enemies >= 2 && best.is_none_or(|(bn, _)| near_enemies > bn) {
+                    best = Some((near_enemies, (x as i32, y as i32)));
+                }
+            }
+        }
+        best.map(|(_, p)| p)
+    }
+
+    fn nearest_interior_cell(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+        let mut best: Option<(i32, (i32, i32))> = None;
+        for r in 0..16i32 {
+            for cy in (y - r).max(2)..=(y + r).min(DIM as i32 - 3) {
+                for cx in (x - r).max(2)..=(x + r).min(DIM as i32 - 3) {
+                    let c = self.field.at(cx as usize, cy as usize);
+                    if !c.impassable() && (c.surface == SURFACE_BAILEY || c.surface == SURFACE_KEEP) {
+                        let d = (cx - x).abs() + (cy - y).abs();
+                        if best.is_none_or(|(bd, _)| d < bd) {
+                            best = Some((d, (cx, cy)));
+                        }
+                    }
+                }
+            }
+            if best.is_some() {
+                break;
+            }
+        }
+        best.map(|(_, p)| p)
+    }
+}
+
+fn centroid(units: &[UnitInfo]) -> (i32, i32) {
+    if units.is_empty() {
+        return (40, 40);
+    }
+    let sx: i32 = units.iter().map(|u| u.x).sum();
+    let sy: i32 = units.iter().map(|u| u.y).sum();
+    (sx / units.len() as i32, sy / units.len() as i32)
+}
+
+fn nearest_enemy<'a>(me: &UnitInfo, enemies: &'a [UnitInfo]) -> Option<&'a UnitInfo> {
+    enemies
+        .iter()
+        .min_by_key(|e| (e.x - me.x).abs() + (e.y - me.y).abs())
+}
+
+fn nearest_enemy_inside<'a>(
+    me: &UnitInfo,
+    enemies: &'a [UnitInfo],
+    runner: &BattleRunner,
+) -> Option<&'a UnitInfo> {
+    enemies
+        .iter()
+        .filter(|e| runner.is_inside_castle(e.x, e.y))
+        .min_by_key(|e| (e.x - me.x).abs() + (e.y - me.y).abs())
+}
+
+fn enemy_threatening_archers<'a>(
+    my_ranged: &[&UnitInfo],
+    enemies: &'a [UnitInfo],
+) -> Option<&'a UnitInfo> {
+    let mut best: Option<(i32, &'a UnitInfo)> = None;
+    for &r in my_ranged {
+        for e in enemies {
+            if matches!(e.role, Role::Ranged | Role::Catapult) {
+                continue;
+            }
+            let d = (e.x - r.x).abs().max((e.y - r.y).abs());
+            if d <= 9 && best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, e));
+            }
+        }
+    }
+    best.map(|(_, e)| e)
+}
+
+fn step_toward(from: (i32, i32), to: (i32, i32), dist: i32) -> (i32, i32) {
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let len = ((dx * dx + dy * dy) as f32).sqrt().max(1.0);
+    let sx = (from.0 as f32 + dx as f32 / len * dist as f32).round() as i32;
+    let sy = (from.1 as f32 + dy as f32 / len * dist as f32).round() as i32;
+    (sx.clamp(3, DIM as i32 - 4), sy.clamp(3, DIM as i32 - 4))
+}

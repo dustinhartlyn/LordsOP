@@ -71,7 +71,9 @@ impl BattleRunner {
         castle_level: Option<u8>,
         session: Session,
     ) -> Self {
-        Self::deploy_prepared(field, seed, army_a, army_b, castle_level, tables, session, |_| {})
+        let mut r = Self::deploy_prepared(field, seed, army_a, army_b, castle_level, tables, session, |_| {});
+        r.tactical_ai = true;
+        r
     }
 
     /// What `Battle_Start` (`0x004778A0`) left in `g_battleApproachLane` and
@@ -188,6 +190,7 @@ impl BattleRunner {
             humans_in_woods: 0,
             modern: Modern::default(),
             tick: 0,
+            tactical_ai: false,
         }
     }
 

@@ -20,8 +20,9 @@ use crate::unit::Units;
 /// the length check below are this format's and not the game's.
 const NO_OCCUPANT: u16 = u16::MAX;
 
-/// `size_class` is 0 … 9; the high bit of its byte is [`Modern`]'s presence flag.
+/// `size_class` is 0 … 9; bit 7 is [`Modern`]'s presence flag, bit 6 is Adaptive Tactical AI.
 const MODERN_BIT: u8 = 0x80;
+const TACTICAL_AI_BIT: u8 = 0x40;
 
 #[cfg(test)]
 mod tests {
@@ -183,7 +184,11 @@ impl Encode for BattleRunner {
         // [D] ours, C272: bit 7 says a Modern block follows `tick`. No Classic battle sets it, so
         // Classic's bytes, digest and older saves are unchanged.
         let modern = !self.modern.is_default();
-        out.u8(self.size_class | if modern { MODERN_BIT } else { 0 });
+        out.u8(
+            self.size_class
+                | if modern { MODERN_BIT } else { 0 }
+                | if self.tactical_ai { TACTICAL_AI_BIT } else { 0 },
+        );
         out.bool(self.wood_fire);
         // `humans_in_woods` is **not** here: `DAT_005530E8` is in no save block
         // (225 blocks, `node tools/kingdom/savedump.js layout`) because
@@ -253,11 +258,12 @@ impl Decode for BattleRunner {
             wall_missile_latch,
             withdrawn,
             men_per_figure,
-            size_class: size_byte & !MODERN_BIT,
+            size_class: size_byte & !(MODERN_BIT | TACTICAL_AI_BIT),
             wood_fire,
             humans_in_woods: 0,
             tick,
             modern,
+            tactical_ai: size_byte & TACTICAL_AI_BIT != 0,
         })
     }
 }

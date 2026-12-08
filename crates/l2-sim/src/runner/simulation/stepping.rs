@@ -15,7 +15,10 @@ impl BattleRunner {
             self.assault_repulsed();
         }
 
-        let reform = {
+        let reform = if self.tactical_ai {
+            let BattleRunner { units, sim, positions, ai, .. } = self;
+            ai::update_all_units_housekeeping(units, &mut sim.figures, positions, ai)
+        } else {
             let BattleRunner { units, sim, positions, ai_field, ai, .. } = self;
             ai::update_all_units(units, &mut sim.figures, positions, ai_field, ai)
         };
@@ -30,6 +33,7 @@ impl BattleRunner {
         for u in reform {
             self.reform_unit(u);
         }
+        self.tactical_ai_step();
         self.modern_sweep(); // C272, after the units pass of `Battle_UpdateAllUnits` 0x00489401
 
         // `Battle_UpdateAllMen` (`0x004822ED`): `targeted` `:893-894` and
