@@ -15,7 +15,7 @@ const STAMP: usize = 56;
 const HALF: f32 = STAMP as f32 * 0.5;
 
 /// Render one live battlefield missile at full 3x native detail resolution.
-pub(crate) fn draw_missile(canvas: &mut Canvas, m: &Missile, sx: i32, sy: i32) {
+pub(crate) fn draw_missile(canvas: &mut Canvas, m: &Missile, sx: i32, sy: i32, is_wood_impact: bool) {
     if !canvas.has_detail() {
         return;
     }
@@ -46,13 +46,14 @@ pub(crate) fn draw_missile(canvas: &mut Canvas, m: &Missile, sx: i32, sy: i32) {
     match m.class {
         1 => draw_arrow(&mut pix, t, vx, vy, arc, m.fire_arrow != 0, m.ticks_flown),
         2 => draw_bolt(&mut pix, t, vx, vy, arc, m.fire_arrow != 0, m.ticks_flown),
-        3 => draw_boulder(&mut pix, t, vx, vy, arc, m.ticks_flown),
+        3 => draw_boulder(&mut pix, vx, vy, arc, m.ticks_flown),
         CLASS_DEBRIS => draw_debris(
             &mut pix,
             t,
             m.ticks_flown,
             m.ttl,
             (m.x as i32).wrapping_mul(31) ^ (m.y as i32).wrapping_mul(17),
+            is_wood_impact,
         ),
         CLASS_FIRE => draw_fire(&mut pix, t, m.ticks_flown, m.x as i32 ^ m.y as i32),
         CLASS_OIL => draw_oil(&mut pix, t, m.ticks_flown, m.x as i32 ^ m.y as i32),
@@ -66,6 +67,13 @@ pub(crate) fn draw_missile(canvas: &mut Canvas, m: &Missile, sx: i32, sy: i32) {
         sy - (STAMP as i32) / 2,
         FIELD_CLIP,
     );
+}
+
+pub(crate) fn is_wood_impact_cell(field: &l2_sim::Battlefield, cx: usize, cy: usize) -> bool {
+    let c = field.at(cx, cy);
+    c.flags & (l2_sim::siege::FLAG_WALL | l2_sim::siege::FLAG_DRAWBRIDGE) != 0
+        || c.surface == l2_sim::siege::SURFACE_WALL
+        || c.surface == l2_sim::siege::SURFACE_DRAWBRIDGE
 }
 
 fn draw_arrow(
@@ -234,59 +242,113 @@ fn draw_bolt(
     }
 }
 
-fn draw_boulder(pix: &mut Pixmap, t: Transform, vx: f32, vy: f32, arc: f32, tick: i16) {
-    let lift = arc * 22.0;
+/// Photorealistic per-pixel 3D normal-mapped granite trebuchet boulder slowly tumbling & rolling
+/// forward along its flight vector `(vx, vy)`, with altitude-scaled ground shadow below!
+fn draw_boulder(pix: &mut Pixmap, vx: f32, vy: f32, arc: f32, tick: i16) {
+    let pw = pix.width() as usize;
+    let ph = pix.height() as usize;
+    let inv_scale = 1.0 / SCALE as f32;
+
+    // Ground shadow sits directly beneath the parabolic arc (shrinking/softening at high altitude)
+    let lift = arc * 11.0;
     let cx = HALF;
     let cy = HALF - lift;
+    let sh_cx = HALF + 2.5 + arc * 4.5;
+    let sh_cy = HALF + 3.5 + arc * 2.5;
+    let sh_r = (5.4 - arc * 1.1).max(3.2);
 
-    // Ground shadow directly beneath the tumbling boulder (scales with altitude)
-    let sh_r = 4.6 + (1.0 - arc) * 2.4;
-    radial_glow(
-        pix,
-        t,
-        cx,
-        HALF + 3.0,
-        sh_r,
-        [18, 26, 16, (145.0 - arc * 65.0).clamp(48.0, 145.0) as u8],
-        [18, 26, 16, 0],
-    );
+    // Boulder radius grows slightly near peak altitude (closer to overhead camera!)
+    let rad = 5.4 + arc * 1.75;
+    // Slow forward tumbling rotation angle along flight axis `(vx, vy)`
+    let roll = tick as f32 * 0.24;
+    let px_axis = -vy;
+    let py_axis = vx;
+    let rock = super::art_pack::rock();
+    let data = pix.data_mut();
 
-    // Subtle stone dust trail behind the flying rock
-    for i in 1..=3 {
-        let d = i as f32 * 4.5;
-        radial_glow(
-            pix,
-            t,
-            cx - vx * d,
-            cy - vy * d,
-            3.2 + i as f32 * 0.7,
-            [178, 168, 146, (82 - i * 20).max(16) as u8],
-            [178, 168, 146, 0],
-        );
-    }
+    for py in 0..ph {
+        let ly = (py as f32 + 0.5) * inv_scale;
+        let row = py * pw;
+        for px in 0..pw {
+            let lx = (px as f32 + 0.5) * inv_scale;
 
-    // Faceted tumbling 3D limestone catapult boulder
-    let ang = tick as f32 * 0.34;
-    let rad = 5.4 + arc * 1.4;
-    let mut pb = PathBuilder::new();
-    for i in 0..8 {
-        let a = ang + i as f32 * (std::f32::consts::TAU / 8.0);
-        let r_var = rad * [1.0, 0.86, 1.05, 0.92, 0.98, 0.84, 1.04, 0.90][i];
-        let x = cx + a.cos() * r_var;
-        let y = cy + a.sin() * r_var;
-        if i == 0 { pb.move_to(x, y); } else { pb.line_to(x, y); }
-    }
-    pb.close();
-    if let Some(path) = pb.finish() {
-        fill_rgba(pix, t, &path, [132, 124, 108, 255]);
-        stroke_path(pix, t, &path, 0.9, [48, 44, 38, 245]);
-    }
-    // Sunlit upper-left stone facet + shaded lower-right underside
-    if let Some(hi) = PathBuilder::from_circle(cx - rad * 0.28, cy - rad * 0.28, rad * 0.48) {
-        fill_rgba(pix, t, &hi, [202, 194, 172, 225]);
-    }
-    if let Some(lo) = PathBuilder::from_circle(cx + rad * 0.25, cy + rad * 0.28, rad * 0.42) {
-        fill_rgba(pix, t, &lo, [78, 72, 62, 165]);
+            // 1. Soft altitude-scaled ground shadow on the battlefield
+            let sdx = lx - sh_cx;
+            let sdy = (ly - sh_cy) * 1.25;
+            let sd = (sdx * sdx + sdy * sdy).sqrt();
+            let mut out = if sd < sh_r + 1.5 {
+                let t = ((sh_r + 1.5 - sd) / (sh_r + 1.5)).clamp(0.0, 1.0);
+                let sa = t * t * (0.36 - arc * 0.14).max(0.14);
+                [14.0, 14.0, 12.0, sa]
+            } else {
+                [0.0; 4]
+            };
+
+            // 2. Craggy 3D spherical rough granite boulder rolling forward!
+            let dx = lx - cx;
+            let dy = ly - cy;
+            let d = (dx * dx + dy * dy).sqrt();
+            if d <= rad + 1.6 {
+                // Local coordinates aligned with flight forward (`u_fwd`) and cross (`u_side`)
+                let u_fwd = dx * vx + dy * vy;
+                let u_side = dx * px_axis + dy * py_axis;
+                let ang = dy.atan2(dx);
+                // Natural craggy faceted rock silhouette subtly shifting as the boulder rolls forward
+                let crag = 1.0
+                    + 0.11 * (ang * 5.0 + roll * 0.45).sin()
+                    + 0.08 * (ang * 3.0 - roll * 0.30).cos()
+                    + 0.05 * (ang * 7.0 + 1.2).sin();
+                let eff_r = rad * crag;
+                if d <= eff_r + 0.55 {
+                    let a = ((eff_r + 0.55 - d) / 0.85).clamp(0.0, 1.0);
+                    let nx = (dx / eff_r).clamp(-1.0, 1.0);
+                    let ny = (dy / eff_r).clamp(-1.0, 1.0);
+                    let nz = (1.0 - (nx * nx + ny * ny).min(0.96)).sqrt();
+
+                    // Forward-rolling spherical texture projection: `theta` rolls forward along `vx, vy`!
+                    let sph_fwd = (u_fwd / eff_r).clamp(-1.0, 1.0).asin() - roll;
+                    let sph_side = (u_side / eff_r).clamp(-1.0, 1.0).asin();
+                    let tu = (sph_fwd * 42.0) as i32;
+                    let tv = (sph_side * 42.0) as i32;
+                    let c0 = rock.sample_u8(tu, tv);
+                    let cr = rock.sample_u8(tu + 2, tv);
+                    let cd = rock.sample_u8(tu, tv + 2);
+                    // Texture-derived micro-bump relief
+                    let lum0 = f32::from(c0[0]) * 0.30 + f32::from(c0[1]) * 0.59 + f32::from(c0[2]) * 0.11;
+                    let b_dx = (f32::from(cr[0]) - f32::from(c0[0])) * 0.008;
+                    let b_dy = (f32::from(cd[0]) - f32::from(c0[0])) * 0.008;
+                    let bx = nx + b_dx;
+                    let by = ny + b_dy;
+                    let inv_n = 1.0 / (bx * bx + by * by + nz * nz).sqrt().max(0.01);
+                    // NW -> SE sunlight directional shading matching terrain & siege engines
+                    let ndl = (-0.58 * bx * inv_n - 0.58 * by * inv_n + 0.57 * nz * inv_n).clamp(-0.3, 1.0);
+                    let light = 0.42 + 0.84 * (ndl * 0.5 + 0.5).powf(1.15);
+                    let r = ((f32::from(c0[0]) * 0.72 + lum0 * 0.28 + 18.0) * light).clamp(18.0, 232.0);
+                    let g = ((f32::from(c0[1]) * 0.72 + lum0 * 0.28 + 16.0) * light).clamp(18.0, 228.0);
+                    let b = ((f32::from(c0[2]) * 0.70 + lum0 * 0.30 + 14.0) * light).clamp(16.0, 218.0);
+
+                    let inv_a = 1.0 - a;
+                    let out_a = a + out[3] * inv_a;
+                    if out_a > 0.001 {
+                        out = [
+                            (r * a + out[0] * out[3] * inv_a) / out_a,
+                            (g * a + out[1] * out[3] * inv_a) / out_a,
+                            (b * a + out[2] * out[3] * inv_a) / out_a,
+                            out_a,
+                        ];
+                    }
+                }
+            }
+
+            if out[3] > 0.004 {
+                let a = out[3].clamp(0.0, 1.0);
+                let idx = (row + px) * 4;
+                data[idx] = (out[0].clamp(0.0, 255.0) * a) as u8;
+                data[idx + 1] = (out[1].clamp(0.0, 255.0) * a) as u8;
+                data[idx + 2] = (out[2].clamp(0.0, 255.0) * a) as u8;
+                data[idx + 3] = (a * 255.0).clamp(0.0, 255.0) as u8;
+            }
+        }
     }
 }
 
@@ -299,60 +361,78 @@ fn hash_f(n: i32, seed: i32) -> f32 {
     (h & 0xffff) as f32 * (1.0 / 65535.0)
 }
 
-/// Realistic catapult masonry impact: anchored dead-center on the impact point (NO drifting/floating
-/// smoke ball!), with a ground-level pulverized stone dust burst and angular rock/timber debris
-/// blasting radially outward in all directions from the impact center!
-fn draw_debris(pix: &mut Pixmap, t: Transform, _tick: i16, ttl: i16, seed: i32) {
+/// Dramatic, stationary shattering masonry / splintering timber impact destruction!
+/// Stays 100% anchored on the exact wall/gate impact point (NEVER floats away), blasting jagged
+/// torn stone blocks or splintered oak planks, fine chips, fracture lines, and shock dust outward!
+fn draw_debris(pix: &mut Pixmap, t: Transform, _tick: i16, ttl: i16, seed: i32, is_wood: bool) {
     let life = (f32::from(ttl) / 40.0).clamp(0.0, 1.0);
     let age = (1.0 - life).clamp(0.0, 1.0);
-    let expand = age.sqrt(); // sharp explosive initial blast that eases out
+    let expand = age.powf(0.45); // explosive initial shatter velocity!
     let dust_alpha = (1.0 - age * age).clamp(0.0, 1.0);
 
-    // 1. Anchored impact dust burst centered directly on `(HALF, HALF)` (expands radially, never floats away!)
-    if age < 0.55 {
-        let flash = (1.0 - age / 0.55).clamp(0.0, 1.0);
+    // 1. Sharp dark crater/fracture flash + radial tear lines right on impact (`age < 0.40`)
+    if age < 0.42 {
+        let f = (1.0 - age / 0.42).clamp(0.0, 1.0);
         radial_glow(
             pix,
             t,
             HALF,
             HALF,
-            5.0 + expand * 10.0,
-            [218, 208, 188, (175.0 * flash) as u8],
-            [168, 158, 138, 0],
+            4.5 + expand * 7.5,
+            if is_wood { [78, 50, 28, (180.0 * f) as u8] } else { [54, 50, 44, (170.0 * f) as u8] },
+            [40, 36, 32, 0],
         );
+        // Jagged impact crack/splinter rays tearing outward from center
+        for r in 0..7 {
+            let a = (r as f32 * 0.897) + (hash_f(r, seed + 5) - 0.5) * 0.4;
+            let len = (5.0 + hash_f(r, seed + 9) * 9.0) * expand;
+            stroke_line(
+                pix,
+                t,
+                (HALF + a.cos() * 2.0, HALF + a.sin() * 2.0),
+                (HALF + a.cos() * len, HALF + a.sin() * len),
+                1.1,
+                if is_wood { [186, 146, 92, (205.0 * f) as u8] } else { [224, 216, 198, (215.0 * f) as u8] },
+            );
+        }
     }
 
-    // 2. Symmetric ground-level dust shockwave plumes expanding radially around the impact center
-    for i in 0..8 {
-        let ang = (i as f32 * std::f32::consts::FRAC_PI_4) + (hash_f(i, seed + 11) - 0.5) * 0.45;
-        let reach = (1.5 + hash_f(i, seed + 23) * 6.5) * expand;
+    // 2. Ground-hugging pulverized limestone/wood dust burst anchored squarely on center
+    for i in 0..6 {
+        let ang = (i as f32 * 1.047) + (hash_f(i, seed + 11) - 0.5) * 0.45;
+        let reach = (1.2 + hash_f(i, seed + 23) * 5.2) * expand;
         let px = HALF + ang.cos() * reach;
         let py = HALF + ang.sin() * reach;
-        let rad = (3.8 + hash_f(i, seed + 41) * 3.0) * (0.55 + 0.65 * expand);
-        let shade = 0.78 + 0.22 * hash_f(i, seed + 59);
-        let r = ((188.0 - age * 52.0) * shade).clamp(76.0, 214.0) as u8;
-        let g = ((180.0 - age * 52.0) * shade).clamp(72.0, 206.0) as u8;
-        let b = ((162.0 - age * 48.0) * shade).clamp(64.0, 188.0) as u8;
-        let a = ((96.0 + hash_f(i, seed + 71) * 36.0) * dust_alpha).clamp(0.0, 150.0) as u8;
-        radial_glow(pix, t, px, py, rad, [r, g, b, a], [r, g, b, 0]);
+        let rad = (3.4 + hash_f(i, seed + 41) * 2.8) * (0.50 + 0.65 * expand);
+        let a = ((84.0 + hash_f(i, seed + 71) * 34.0) * dust_alpha).clamp(0.0, 128.0) as u8;
+        let col = if is_wood {
+            [148, 124, 92, a]
+        } else {
+            [198, 192, 178, a]
+        };
+        radial_glow(pix, t, px, py, rad, col, [col[0], col[1], col[2], 0]);
     }
 
-    // 3. 18 crisp angular limestone boulders, stone chips & splintered timber fragments blasting
-    //    radially outward from the exact impact center `(HALF, HALF)`!
-    let shard_alpha = (1.0 - (age * 1.05).powi(3)).clamp(0.0, 1.0);
-    for i in 0..18 {
-        let ang = (i as f32 * (std::f32::consts::TAU / 18.0)) + (hash_f(i, seed + 101) - 0.5) * 0.34;
-        let speed = 7.5 + hash_f(i, seed + 113) * 16.5;
+    // 3. 24 violent shattering rock boulders / torn oak plank shards blasting radially outward!
+    let shard_alpha = (1.0 - (age * 1.04).powi(3)).clamp(0.0, 1.0);
+    for i in 0..24 {
+        let ang = (i as f32 * (std::f32::consts::TAU / 24.0)) + (hash_f(i, seed + 101) - 0.5) * 0.30;
+        let speed = 6.0 + hash_f(i, seed + 113) * 19.5;
         let dist = speed * expand;
         let x = HALF + ang.cos() * dist;
         let y = HALF + ang.sin() * dist;
-        let sz = 1.25 + hash_f(i, seed + 139) * 2.1;
-        let tumble = hash_f(i, seed + 151) * std::f32::consts::TAU + age * (4.0 + hash_f(i, seed + 163) * 5.0);
-        let is_wood = i >= 13;
+        let sz = if i < 8 {
+            // Large heavy torn masonry chunks / thick snapped oak beams
+            2.4 + hash_f(i, seed + 139) * 2.2
+        } else {
+            // Sharp flying stone chips & jagged wood splinters
+            1.0 + hash_f(i, seed + 139) * 1.4
+        };
+        let tumble = hash_f(i, seed + 151) * std::f32::consts::TAU + age * (4.5 + hash_f(i, seed + 163) * 6.0);
 
-        // Subtle grounded shadow right beneath each flying chunk
-        if let Some(sh) = PathBuilder::from_circle(x + 1.4, y + 1.6, sz * 0.72) {
-            fill_rgba(pix, t, &sh, [24, 22, 18, (92.0 * shard_alpha) as u8]);
+        // Grounded contact shadow beneath each flying chunk
+        if let Some(sh) = PathBuilder::from_circle(x + 1.5, y + 1.7, sz * 0.72) {
+            fill_rgba(pix, t, &sh, [18, 16, 14, (112.0 * shard_alpha) as u8]);
         }
 
         let mut pb = PathBuilder::new();
@@ -360,9 +440,11 @@ fn draw_debris(pix: &mut Pixmap, t: Transform, _tick: i16, ttl: i16, seed: i32) 
         for v in 0..verts {
             let va = tumble + v as f32 * (std::f32::consts::TAU / verts as f32);
             let rx = if is_wood {
-                if v % 2 == 0 { sz * 2.1 } else { sz * 0.42 }
+                // Elongated jagged torn wooden plank splinters!
+                if v % 2 == 0 { sz * 2.45 } else { sz * 0.42 }
             } else {
-                sz * (0.62 + 0.58 * hash_f(i * 7 + v, seed + 173))
+                // Sharp angular fractured limestone chunks!
+                sz * (0.55 + 0.65 * hash_f(i * 7 + v, seed + 173))
             };
             let vx = x + va.cos() * rx;
             let vy = y + va.sin() * rx;
@@ -370,17 +452,25 @@ fn draw_debris(pix: &mut Pixmap, t: Transform, _tick: i16, ttl: i16, seed: i32) 
         }
         pb.close();
         if let Some(path) = pb.finish() {
-            let a = (248.0 * shard_alpha) as u8;
+            let a = (252.0 * shard_alpha) as u8;
             let col = if is_wood {
-                [92, 60, 34, a]
-            } else if i % 3 == 0 {
-                [186, 178, 162, a]
-            } else if i % 3 == 1 {
-                [136, 130, 118, a]
+                match i % 3 {
+                    0 => [164, 126, 78, a], // fresh pale splintered heartwood
+                    1 => [96, 64, 38, a],   // weathered dark oak beam
+                    _ => [58, 42, 32, a],   // charred/dark bark & iron shard
+                }
             } else {
-                [84, 78, 70, a]
+                match i % 4 {
+                    0 => [202, 196, 182, a], // freshly sheared sunlit limestone
+                    1 => [156, 150, 138, a], // medium grey ashlar block
+                    2 => [114, 108, 98, a],  // shaded rock chunk
+                    _ => [74, 70, 64, a],    // dark mortar & granite chip
+                }
             };
             fill_rgba(pix, t, &path, col);
+            if i < 8 {
+                stroke_path(pix, t, &path, 0.55, [34, 30, 26, (180.0 * shard_alpha) as u8]);
+            }
         }
     }
 }
@@ -450,11 +540,19 @@ fn draw_oil(pix: &mut Pixmap, t: Transform, tick: i16, seed: i32) {
 }
 
 #[cfg(test)]
-pub(crate) fn render_debris_preview(ttl: i16, seed: i32) -> Pixmap {
+pub(crate) fn render_debris_preview(ttl: i16, seed: i32, is_wood: bool) -> Pixmap {
     let pw = (STAMP * SCALE) as u32;
     let mut pix = Pixmap::new(pw, pw).unwrap();
     let t = Transform::from_scale(SCALE as f32, SCALE as f32);
-    draw_debris(&mut pix, t, 40 - ttl, ttl, seed);
+    draw_debris(&mut pix, t, 40 - ttl, ttl, seed, is_wood);
+    pix
+}
+
+#[cfg(test)]
+pub(crate) fn render_boulder_preview(arc: f32, tick: i16) -> Pixmap {
+    let pw = (STAMP * SCALE) as u32;
+    let mut pix = Pixmap::new(pw, pw).unwrap();
+    draw_boulder(&mut pix, 0.85, -0.52, arc, tick);
     pix
 }
 

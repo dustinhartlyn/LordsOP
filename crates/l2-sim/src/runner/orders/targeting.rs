@@ -71,7 +71,7 @@ impl BattleRunner {
         }
         let (tx, ty) = self.unit_dest(u);
         let cell = self.field.at(tx as usize, ty as usize);
-        if !crate::siege::shot_damages_wall(&cell) {
+        if !crate::siege::shot_damages_wall(&cell) || cell.elevation >= crate::missile::WALL_TOO_HIGH {
             return None;
         }
         let dx = (tx as i32 - self.fighters[i].x as i32).abs();

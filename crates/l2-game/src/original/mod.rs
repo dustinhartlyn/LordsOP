@@ -26,7 +26,7 @@ pub(crate) use siege_engines_detail::draw_siege_engine;
 pub(crate) use gateway_detail::{
     draw_gateway, draw_gateway_button, draw_gateway_mark, draw_menu_frame, draw_shield,
 };
-pub(crate) use missiles_detail::draw_missile;
+pub(crate) use missiles_detail::{draw_missile, is_wood_impact_cell};
 pub(crate) use siege_detail::draw_siege_detail;
 pub(crate) use skirmish_preview::{
     draw_count_button, draw_scroll_arrow, draw_siege_engine_badge, draw_skirmish_preview,

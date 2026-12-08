@@ -731,6 +731,248 @@ fn paint_battering_ram_photo(
     }
 }
 
+/// Render a photorealistic medieval counterweight TREBUCHET with animated swinging throwing arm,
+/// dropping iron-bound ballast counterweight box, braided hemp sling, and launching granite boulder!
+/// Uses `art_pack::prop_siege_trebuchet_base()` for the weathered dark oak wheeled A-frame trestle
+/// while preserving `art_pack::prop_siege_catapult()` safely in the repo.
+#[allow(clippy::too_many_arguments)]
+fn paint_trebuchet_photo(
+    p: &mut Pixmap,
+    base_img: &art_pack::RawImage,
+    cx: f32,
+    cy: f32,
+    facing: u8,
+    deg: f32,
+    span_px: f32,
+    walk_dx: f32,
+    walk_dy: f32,
+    motion: u8,
+    step: u8,
+    liv: [f32; 3],
+) {
+    let rad = deg.to_radians();
+    let (s, c) = rad.sin_cos();
+    let inv_scale = 1.0 / SCALE as f32;
+    let inv_span = 1.0 / span_px;
+    let lt = LocalLight::from_facing(facing);
+    let data = p.data_mut();
+
+    // Trebuchet mechanical animation state across the 6 throwing phases (`pivot_y = -9.5` in local space):
+    // `arm_tip_y`: projected top-down tip of the long throwing arm (+Y = rear cocked, -Y = swung forward!)
+    // `arm_elev`: height above pivot (0 = flat horizontal, 1 = vertical zenith overhead!) -> drives shadow & foreshortening
+    // `cw_y`: projected counterweight hopper position on short front arm
+    // `sling_tip_y`: braided hemp sling pouch position
+    // `rock_pos`: optional rough granite boulder sitting in sling or launching out the front
+    let pivot_y = -9.5f32;
+    let (arm_tip_y, arm_elev, cw_y, sling_tip_y, rock_pos, burst) = if motion == 3 {
+        match step % 6 {
+            0 => (23.0f32, 0.15f32, -21.5f32, 29.0f32, Some((0.0f32, 29.5f32, 3.9f32)), None),           // Cocked & loaded in trough
+            1 => (7.5, 0.72, -16.5, 19.0, Some((0.0, 20.0, 4.1)), None),                                   // Counterweight dropping, arm rising!
+            2 => (-15.0, 0.96, -12.0, -30.5, Some((0.0, -33.5, 4.5)), Some((0.0f32, -31.0f32, 1.0f32))),  // APEX RELEASE! sling whips rock out front!
+            3 => (-29.5, 0.35, -9.8, -37.0, None, Some((0.0, -34.0, 0.55))),                               // Full forward follow-through
+            4 => (-4.0, 0.85, -14.5, 4.5, None, None),                                                     // Pendulum swing back over pivot
+            _ => (18.5, 0.25, -19.8, 24.5, Some((0.0, 25.0, 3.8)), None),                                  // Winching back down & reloading
+        }
+    } else {
+        // Idle / Walking: cocked back holding boulder ready to fire
+        (22.5, 0.15, -21.0, 28.5, Some((0.0, 29.0, 3.8)), None)
+    };
+
+    // Counterweight box size slightly scales with elevation (larger when hoisted high at top!)
+    let cw_elev = (1.0 - (cw_y - pivot_y).abs() / 14.0).clamp(0.0, 1.0);
+    let cw_hw = 6.2 + (1.0 - cw_elev) * 0.9;
+    let cw_hh = 4.4 + (1.0 - cw_elev) * 0.6;
+    let rock_tex = art_pack::rock();
+
+    for py in 0..PH {
+        let wy = (py as f32 + 0.5) * inv_scale - cy;
+        let row = py * PW;
+        for px in 0..PW {
+            let wx = (px as f32 + 0.5) * inv_scale - cx;
+
+            // 1. Pixel-exact silhouette cast shadow of the wooden trebuchet trestle carriage
+            let swx = wx - 4.6;
+            let swy = wy - 4.8;
+            let slx = swx * c + swy * s - walk_dx;
+            let sly = -swx * s + swy * c - walk_dy;
+            let sh_a = sample_raw_sprite(base_img, slx * inv_span + 0.5, sly * inv_span + 0.5)[3];
+            let mut out = if sh_a > 0.02 {
+                [14.0, 16.0, 14.0, (sh_a * 0.44).clamp(0.0, 0.46)]
+            } else {
+                [0.0; 4]
+            };
+
+            // 2. Local trebuchet space (facing UP = -Y)
+            let lx = wx * c + wy * s - walk_dx;
+            let ly = -wx * s + wy * c - walk_dy;
+
+            // 3. Base weathered oak A-frame trestle carriage + 4 wheels + ropes
+            let fg = sample_raw_sprite(base_img, lx * inv_span + 0.5, ly * inv_span + 0.5);
+            if fg[3] > 0.004 {
+                out = over(out, [fg[0], fg[1], fg[2]], fg[3]);
+            }
+
+            // 4. Dynamic height-shifted cast shadow of the rising throwing arm & counterweight onto frame!
+            let arm_sh_off = 3.0 + arm_elev * 7.5;
+            let alx_s = lx - arm_sh_off * 0.72;
+            let aly_s = ly - arm_sh_off * 0.72;
+            let ay0 = cw_y.min(arm_tip_y);
+            let ay1 = cw_y.max(arm_tip_y);
+            if aly_s >= ay0 && aly_s <= ay1 && alx_s.abs() <= 2.4 {
+                out = over(out, [14.0, 14.0, 12.0], 0.34);
+            }
+
+            // 5. Heavy iron-bound oak COUNTERWEIGHT HOPPER BOX filled with ballast stones on short arm!
+            let cdx = lx;
+            let cdy = ly - cw_y;
+            if cdx.abs() <= cw_hw + 0.6 && cdy.abs() <= cw_hh + 0.6 {
+                let a = smoothstep(cw_hw + 0.6, cw_hw - 0.3, cdx.abs())
+                    * smoothstep(cw_hh + 0.6, cw_hh - 0.3, cdy.abs());
+                let on_rim = cdx.abs() > cw_hw - 1.5 || cdy.abs() > cw_hh - 1.4;
+                let on_strap = (cdx.abs() - cw_hw * 0.48).abs() < 0.85 || cdy.abs() < 0.75;
+                let col = if on_strap {
+                    sample_iron(lx, ly, cdx / cw_hw, cdy / cw_hh, 0.85, lt, 0.55)
+                } else if on_rim {
+                    let mut oak = sample_oak(lx, ly, cdy.abs() > cw_hh - 1.4, 0.84, 71);
+                    let (diff, _) = lt.shade(cdx / cw_hw * 0.5, cdy / cw_hh * 0.5, 0.85, 8.0, 0.0);
+                    oak[0] *= diff; oak[1] *= diff; oak[2] *= diff;
+                    oak
+                } else {
+                    // Packed rough grey ballast stones inside the open counterweight hopper!
+                    let rk = rock_tex.sample_u8((lx * 5.0) as i32 + 41, (ly * 5.0) as i32 + 23);
+                    let n = vnoise(lx * 0.9, ly * 0.9, 613);
+                    let k = 0.66 + 0.34 * n;
+                    [f32::from(rk[0]) * k, f32::from(rk[1]) * k, f32::from(rk[2]) * k]
+                };
+                out = over(out, col, a);
+            }
+
+            // 6. Heavy forged-iron horizontal pivot axle & A-frame trestle upright caps at `pivot_y`
+            if (ly - pivot_y).abs() <= 1.75 && lx.abs() <= 15.8 {
+                let a = smoothstep(1.75, 1.0, (ly - pivot_y).abs());
+                let ny = (ly - pivot_y) / 1.75;
+                out = over(out, sample_iron(lx, ly, 0.0, ny, 0.85, lt, 0.62), a);
+            }
+            for ux in [-12.5f32, 12.5f32] {
+                if let Some((c_b, a_b)) = eval_beam(lx, ly, ux - 2.2, pivot_y - 3.6, ux + 2.2, pivot_y + 3.6, false, 0.92, 41, lt) {
+                    out = over(out, c_b, a_b);
+                }
+            }
+
+            // 7. Braided hemp sling cords stretching from throwing arm tip to sling pouch!
+            {
+                let sy0 = arm_tip_y.min(sling_tip_y);
+                let sy1 = arm_tip_y.max(sling_tip_y);
+                if ly >= sy0 - 0.5 && ly <= sy1 + 0.5 && lx.abs() <= 3.6 {
+                    let frac = ((ly - arm_tip_y) / (sling_tip_y - arm_tip_y).abs().max(1.0)).abs().clamp(0.0, 1.0);
+                    let spread = 1.6 * (frac * (1.0 - frac) * 4.0).sqrt();
+                    let d_rope = (lx.abs() - spread).abs();
+                    if d_rope < 0.85 {
+                        let twist = 0.80 + 0.22 * ((ly * 2.2).sin() * 0.5 + 0.5);
+                        let a = smoothstep(0.85, 0.2, d_rope);
+                        out = over(out, [152.0 * twist, 130.0 * twist, 88.0 * twist], a);
+                    }
+                }
+            }
+
+            // 8. Tapered heavy weathered oak THROWING ARM sweeping smoothly from counterweight to tip!
+            if ly >= ay0 - 0.7 && ly <= ay1 + 0.7 && lx.abs() <= 3.5 {
+                let frac_arm = ((ly - cw_y) / (arm_tip_y - cw_y)).clamp(0.0, 1.0);
+                // Thickest at pivot/counterweight (`2.6px`), tapering smoothly to `1.45px` at throwing tip
+                let half_w = 2.55 - frac_arm * 1.10;
+                if lx.abs() <= half_w + 0.55 {
+                    let a = smoothstep(half_w + 0.55, half_w - 0.2, lx.abs());
+                    let nx = (lx / half_w.max(0.5)).clamp(-1.0, 1.0);
+                    let nz = (1.0 - nx * nx * 0.65).max(0.2).sqrt();
+                    // Brighten arm slightly when swung high toward the sun (`arm_elev`)
+                    let hi = 0.94 + arm_elev * 0.24;
+                    let on_band = ((ly - pivot_y).abs() < 1.3)
+                        || ((ly - (pivot_y + (arm_tip_y - pivot_y) * 0.45)).abs() < 0.85)
+                        || ((ly - arm_tip_y).abs() < 1.1);
+                    let col = if on_band {
+                        sample_iron(lx, ly, nx, 0.0, nz, lt, 0.65)
+                    } else {
+                        let (diff, _) = lt.shade(nx, 0.0, nz, 8.0, 0.0);
+                        let mut oak = sample_oak(lx, ly, false, 1.02 * hi, 53);
+                        oak[0] *= diff; oak[1] *= diff; oak[2] *= diff;
+                        oak
+                    };
+                    out = over(out, col, a);
+                }
+            }
+
+            // 9. Rough 3D granite boulder resting in the worn leather sling pouch / launching forward!
+            if let Some((rx, ry, r_rad)) = rock_pos {
+                let rdx = lx - rx;
+                let rdy = ly - ry;
+                let rd = (rdx * rdx + rdy * rdy).sqrt();
+                let ang = rdy.atan2(rdx);
+                let crag = 1.0 + 0.12 * (ang * 5.0 + 0.7).sin() + 0.08 * (ang * 3.0 - 1.1).cos();
+                let eff_r = r_rad * crag;
+                if rd <= eff_r + 0.5 {
+                    let a = smoothstep(eff_r + 0.5, eff_r - 0.35, rd);
+                    let nx = (rdx / eff_r).clamp(-1.0, 1.0);
+                    let ny = (rdy / eff_r).clamp(-1.0, 1.0);
+                    let nz = (1.0 - (nx * nx + ny * ny).min(0.96)).sqrt();
+                    let rk = rock_tex.sample_u8((lx * 6.0) as i32 + 17, (ly * 6.0) as i32 + 31);
+                    let (diff, _) = lt.shade(nx, ny, nz, 6.0, 0.0);
+                    let col = [
+                        (f32::from(rk[0]) * 0.92 + 24.0) * diff,
+                        (f32::from(rk[1]) * 0.90 + 22.0) * diff,
+                        (f32::from(rk[2]) * 0.86 + 18.0) * diff,
+                    ];
+                    out = over(out, col, a);
+                }
+            }
+
+            // 10. Small weathered team pennant ribbon on front-right trestle post
+            let pdx = lx - 14.5;
+            let pdy = ly - (-22.0);
+            if (0.0..=9.5).contains(&pdx) && (-3.0..=3.2).contains(&pdy) {
+                let pu = pdx / 9.5;
+                let wave = (pu * 5.2).sin() * 0.8 * pu;
+                let half_h = 2.4 * (1.0 - pu * 0.55);
+                let dv = (pdy - wave).abs();
+                if dv <= half_h {
+                    let cloth = 0.78 + 0.24 * (pu * 6.0).cos();
+                    let a = smoothstep(half_h, half_h - 0.55, dv) * 0.92;
+                    let col = [
+                        (liv[0] * cloth).clamp(16.0, 238.0),
+                        (liv[1] * cloth).clamp(16.0, 238.0),
+                        (liv[2] * cloth).clamp(16.0, 238.0),
+                    ];
+                    out = over(out, col, a);
+                }
+            }
+            if (pdx * pdx + pdy * pdy) <= 1.35 * 1.35 {
+                out = over(out, [54.0, 48.0, 42.0], 0.95);
+            }
+
+            // 11. Subtle dust/sling snap puff right at rock release apex
+            if let Some((bx, by, strength)) = burst {
+                let ddx = lx - bx;
+                let ddy = ly - by;
+                let dd = (ddx * ddx + ddy * ddy).sqrt();
+                let rad_b = 10.5 * strength;
+                if dd < rad_b {
+                    let n = fbm2(lx * 0.45, ly * 0.45, 919);
+                    let a = (1.0 - dd / rad_b).powi(2) * (0.45 + 0.55 * n) * 0.58 * strength;
+                    out = over(out, [212.0, 200.0, 178.0], a);
+                }
+            }
+
+            if out[3] > 0.004 {
+                let a = out[3].clamp(0.0, 1.0);
+                let idx = (row + px) * 4;
+                data[idx] = (out[0].clamp(0.0, 255.0) * a) as u8;
+                data[idx + 1] = (out[1].clamp(0.0, 255.0) * a) as u8;
+                data[idx + 2] = (out[2].clamp(0.0, 255.0) * a) as u8;
+                data[idx + 3] = (a * 255.0).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
 fn paint_engine(p: &mut Pixmap, k: EngineKey) {
     let cx = W as f32 * 0.5;
     let cy = H as f32 * 0.54;
@@ -755,31 +997,21 @@ fn paint_engine(p: &mut Pixmap, k: EngineKey) {
 
     match k.kind {
         0 => {
-            // Photorealistic top-down weathered oak onager catapult!
-            let (recoil_y, recoil_deg, burst) = if k.motion == 3 {
-                match k.step % 6 {
-                    0 => (0.6, 0.0, None),
-                    1 => (1.4, -0.8, None),
-                    2 => (3.8, 1.8, Some((0.0, -24.0, 1.0))), // FIRE! crisp carriage kickback + dust
-                    3 => (2.4, -1.0, Some((0.0, -26.0, 0.55))),
-                    4 => (1.0, 0.4, None),
-                    _ => (0.0, 0.0, None),
-                }
-            } else {
-                (0.0, 0.0, None)
-            };
-            paint_photo_siege_sprite(
+            // Animated medieval counterweight TREBUCHET (heavy oak trestle, dropping ballast box,
+            // swinging throwing arm, braided hemp sling, and launching rough granite boulder)!
+            paint_trebuchet_photo(
                 p,
-                art_pack::prop_siege_catapult(),
+                art_pack::prop_siege_trebuchet_base(),
                 cx,
                 cy,
-                deg + recoil_deg,
+                k.facing,
+                deg,
                 70.0,
                 walk_sway,
-                walk_bob + recoil_y,
+                walk_bob,
+                k.motion,
+                k.step,
                 liv,
-                (15.0, -24.0),
-                burst,
             );
         }
         1 => {

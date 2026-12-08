@@ -1011,12 +1011,16 @@ static PROP_CAMP_WAGONS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-camp-wagons.qoi")));
 static PROP_SIEGE_CATAPULT: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-siege-catapult.qoi")));
+static PROP_SIEGE_TREBUCHET_BASE: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-siege-trebuchet-base.qoi")));
 static PROP_SIEGE_RAM: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-siege-ram.qoi")));
 static PROP_SIEGE_RAM_LOG: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-siege-ram-log.qoi")));
 static PROP_SIEGE_TOWER: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-siege-tower.qoi")));
+static PROP_GATE_WRECKAGE: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-gate-wreckage.qoi")));
 
 #[allow(dead_code)]
 pub(crate) fn grass() -> &'static Texture { &TEX_GRASS }
@@ -1069,7 +1073,10 @@ pub(crate) fn prop_camp_towns() -> &'static RawImage { &PROP_CAMP_TOWNS }
 pub(crate) fn prop_camp_livestock() -> &'static RawImage { &PROP_CAMP_LIVESTOCK }
 pub(crate) fn prop_camp_cows() -> &'static RawImage { &PROP_CAMP_COWS }
 pub(crate) fn prop_camp_wagons() -> &'static RawImage { &PROP_CAMP_WAGONS }
+#[allow(dead_code)]
 pub(crate) fn prop_siege_catapult() -> &'static RawImage { &PROP_SIEGE_CATAPULT }
+pub(crate) fn prop_siege_trebuchet_base() -> &'static RawImage { &PROP_SIEGE_TREBUCHET_BASE }
 pub(crate) fn prop_siege_ram() -> &'static RawImage { &PROP_SIEGE_RAM }
 pub(crate) fn prop_siege_ram_log() -> &'static RawImage { &PROP_SIEGE_RAM_LOG }
 pub(crate) fn prop_siege_tower() -> &'static RawImage { &PROP_SIEGE_TOWER }
+pub(crate) fn prop_gate_wreckage() -> &'static RawImage { &PROP_GATE_WRECKAGE }

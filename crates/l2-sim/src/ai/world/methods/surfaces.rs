@@ -12,6 +12,53 @@ use crate::unit::{chebyshev, pct_of, Units, MAX_UNITS, REFORM_INTERVAL};
 use l2_net::Pcg32;
 
 impl World<'_> {
+    /// Nearest catapult-destructible castle wall (`surface == 4` with `0 < elevation < WALL_TOO_HIGH`)
+    /// so AI trebuchets/catapults never waste shots on impossible high keep/bastion towers (`elevation >= 4`).
+    /// Falls back to `nearest_surface(..., 4, false)` if elevation data was not populated (synthetic tests).
+    pub(crate) fn nearest_destructible_wall(
+        &self,
+        x: i32,
+        y: i32,
+        radius: i32,
+    ) -> Option<(i32, i32)> {
+        if self.field.surface.is_empty() {
+            return None;
+        }
+        if self.field.elevation.is_empty() {
+            return self.nearest_surface(x, y, radius, 4, false);
+        }
+        let mut best: Option<(i32, i32, i32)> = None;
+        let mut any_elevated = false;
+        for cy in (y - radius).max(0)..=(y + radius).min(DIM as i32 - 1) {
+            for cx in (x - radius).max(0)..=(x + radius).min(DIM as i32 - 1) {
+                if self.field.surface_at(cx, cy) != Some(4) {
+                    continue;
+                }
+                let elev = self.field.elevation_at(cx, cy);
+                if elev > 0 {
+                    any_elevated = true;
+                }
+                if elev == 0 || elev >= crate::missile::WALL_TOO_HIGH {
+                    continue;
+                }
+                let (dx, dy) = ((cx - x).abs(), (cy - y).abs());
+                let d2 = dx * dx + dy * dy;
+                if best.is_none_or(|(b, _, _)| d2 < b) {
+                    best = Some((d2, cx, cy));
+                }
+            }
+        }
+        if let Some((_, cx, cy)) = best {
+            return Some((cx, cy));
+        }
+        // Only fall back when the map has no elevation data at all (e.g. flat synthetic unit tests).
+        if !any_elevated {
+            self.nearest_surface(x, y, radius, 4, false)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn nearest_surface(
         &self,
         x: i32,

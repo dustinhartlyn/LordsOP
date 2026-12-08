@@ -1242,8 +1242,9 @@ fn sample_moat_dirt_coverage(a: &SiegeAnalysis, cx: usize, cy: usize, wx: f32, w
     cov
 }
 
-/// Authentic full-tile splintered wooden gate wreckage, snapped rusted iron strap hinges, and
-/// crushed threshold stones/earth filling the destroyed doorway uniformly across adjacent tiles!
+/// Photorealistic shattered wooden castle gate wreckage pile (`art_pack::prop_gate_wreckage`),
+/// varied per gate cell by deterministic mirror/rotation over a trampled threshold bed so destroyed
+/// wooden doors look like an authentic pile of splintered oak timbers and snapped iron hinges!
 fn sample_smashed_gate(
     a: &SiegeAnalysis,
     cx: usize,
@@ -1255,88 +1256,85 @@ fn sample_smashed_gate(
     tx: i32,
     ty: i32,
 ) -> [f32; 3] {
-    // Full uniform trampled dark packed earth & crushed stone gateway threshold (matches adjacent tiles!)
+    // Ground beneath the shattered wood pile: ashlar/mud threshold on stone castles, trodden earth/grass on wood
     let mut base = if a.stone {
         let st = sample_ashlar_stone(tx, ty, false);
-        let mud = sample_muddy_fill_dirt(wx, wy, tx, ty, 0.30);
-        let m = smoothstep(0.20, 0.68, fbm2(wx * 3.4, wy * 3.4, 881));
-        lerp_rgb(st, mud, 0.42 + m * 0.36)
+        let mud = sample_muddy_fill_dirt(wx, wy, tx, ty, 0.25);
+        let m = smoothstep(0.24, 0.72, fbm2(wx * 3.6, wy * 3.6, 881));
+        lerp_rgb(st, mud, 0.30 + m * 0.34)
     } else {
         let g = sample_field_grass_f32(wx, wy, tx, ty, true);
         let mud = sample_muddy_fill_dirt(wx, wy, tx, ty, 0.22);
-        let n = (fbm2(wx * 4.2, wy * 4.2, 887) - 0.5) * 0.20;
-        // Fill full tile height uniformly with slightly softer outer 8px lip so grass blends cleanly
-        let lip = smoothstep(0.0, 10.0, ly as f32) * smoothstep(CELL_PX as f32, (CELL_PX - 10) as f32, ly as f32);
-        lerp_rgb(g, mud, (0.52 + lip * 0.42 + n).clamp(0.35, 0.92))
+        let lip = smoothstep(0.0, 14.0, ly as f32) * smoothstep(CELL_PX as f32, (CELL_PX - 14) as f32, ly as f32);
+        lerp_rgb(g, mud, (0.38 + lip * 0.44).clamp(0.25, 0.84))
     };
 
-    // Pack 11 overlapping broken dark weathered oak gate planks, cross-beams & snapped iron hinges
-    // across the full 96x96 cell (world-continuous coordinates so neighboring gate tiles knit seamlessly!)
-    let fx = lx as f32;
-    let fy = ly as f32;
-    let oak = art_pack::ui_oak();
-    for p in 0..11i32 {
-        let seed = (911 + p * 43) as u32;
-        // Distribute plank centers evenly across the full 96x96 tile (including edges for continuity)
-        let gx = (p % 4) as f32 * 24.0 + 12.0;
-        let gy = (p / 4) as f32 * 30.0 + 16.0;
-        let px = gx + (hash_f32(cx as i32 + p * 11, cy as i32, seed) - 0.5) * 20.0;
-        let py = gy + (hash_f32(cx as i32, cy as i32 + p * 13, seed + 5) - 0.5) * 20.0;
-        let ang = (hash_f32(cx as i32 + p, cy as i32 + p * 3, seed + 11) - 0.5) * 2.8;
-        let half_len = 18.0 + hash_f32(cx as i32 + p * 5, cy as i32, seed + 17) * 20.0;
-        let half_w = 4.2 + hash_f32(cx as i32, cy as i32 + p * 7, seed + 23) * 3.8;
-        let (sa, ca) = ang.sin_cos();
-        let dx = fx - px;
-        let dy = fy - py;
-        let u = dx * ca + dy * sa;
-        let v = -dx * sa + dy * ca;
-        let splinter = (v * 1.5 + p as f32 * 2.1).sin() * 3.8;
-        let eff_len = half_len + splinter;
+    // Sample the photorealistic 128x128 shattered wooden gate wreckage sprite with per-cell
+    // horizontal/vertical flip variation so adjacent broken gate tiles never look copy-pasted!
+    let img = art_pack::prop_gate_wreckage();
+    let h = hash_u32(cx as i32, cy as i32, 919);
+    let flip_x = (h & 1) != 0;
+    let flip_y = (h & 2) != 0;
+    let rot90 = (h & 4) != 0;
 
-        // Grounded NW->SE contact shadow beneath each shattered beam
-        let sdx = fx - (px + 4.0);
-        let sdy = fy - (py + 4.0);
-        let su = sdx * ca + sdy * sa;
-        let sv = -sdx * sa + sdy * ca;
-        if su.abs() <= eff_len && sv.abs() <= half_w {
-            base[0] *= 0.64;
-            base[1] *= 0.64;
-            base[2] *= 0.64;
+    let sample_wreck = |fx: f32, fy: f32| -> [f32; 4] {
+        // Map cell local [0..96] -> sprite [0..128] with slight overlap to fill doorway solidly
+        let mut u = (fx / CELL_PX as f32).clamp(0.0, 0.999);
+        let mut v = (fy / CELL_PX as f32).clamp(0.0, 0.999);
+        if rot90 {
+            std::mem::swap(&mut u, &mut v);
         }
+        if flip_x {
+            u = 0.999 - u;
+        }
+        if flip_y {
+            v = 0.999 - v;
+        }
+        let sx = u * (img.width - 1) as f32;
+        let sy = v * (img.height - 1) as f32;
+        let x0 = sx.floor() as usize;
+        let y0 = sy.floor() as usize;
+        let x1 = (x0 + 1).min(img.width - 1);
+        let y1 = (y0 + 1).min(img.height - 1);
+        let tx_f = sx - x0 as f32;
+        let ty_f = sy - y0 as f32;
+        let at = |x: usize, y: usize| -> [f32; 4] {
+            let i = (y * img.width + x) * 4;
+            let al = f32::from(img.rgba[i + 3]) * (1.0 / 255.0);
+            [
+                f32::from(img.rgba[i]) * al,
+                f32::from(img.rgba[i + 1]) * al,
+                f32::from(img.rgba[i + 2]) * al,
+                al,
+            ]
+        };
+        let p00 = at(x0, y0);
+        let p10 = at(x1, y0);
+        let p01 = at(x0, y1);
+        let p11 = at(x1, y1);
+        let mut pm = [0.0f32; 4];
+        for ch in 0..4 {
+            let top = p00[ch] + (p10[ch] - p00[ch]) * tx_f;
+            let bot = p01[ch] + (p11[ch] - p01[ch]) * tx_f;
+            pm[ch] = top + (bot - top) * ty_f;
+        }
+        if pm[3] <= 0.01 {
+            return [0.0; 4];
+        }
+        let inv = 1.0 / pm[3];
+        [pm[0] * inv, pm[1] * inv, pm[2] * inv, pm[3].clamp(0.0, 1.0)]
+    };
 
-        if u.abs() <= eff_len && v.abs() <= half_w {
-            let grain = oak.sample_u8(tx + p * 19, ty + p * 31);
-            let tip = u.abs() > eff_len - 4.8;
-            let bevel = if v < -half_w + 1.6 { 1.18 } else if v > half_w - 1.6 { 0.62 } else { 0.96 };
-            let tone = 0.84 + 0.26 * hash_f32(cx as i32 + p, cy as i32, seed + 31);
-            let mut plank = if tip {
-                // Pale jagged freshly-splintered oak grain at snapped ends
-                [150.0 * bevel * tone, 114.0 * bevel * tone, 72.0 * bevel * tone]
-            } else {
-                [
-                    (f32::from(grain[0]) * 0.58 + 26.0) * bevel * tone,
-                    (f32::from(grain[1]) * 0.44 + 16.0) * bevel * tone,
-                    (f32::from(grain[2]) * 0.30 + 10.0) * bevel * tone,
-                ]
-            };
-            // Snapped rusted forged-iron strap hinges & bolts across several broken planks
-            if (p % 3 == 0) && (u - 2.0).abs() < 4.0 {
-                let stud = (u - 2.0).abs() < 1.4 && v.abs() < 1.4;
-                plank = if stud {
-                    [142.0, 132.0, 118.0]
-                } else {
-                    [56.0, 44.0, 38.0]
-                };
-            }
-            return plank;
-        }
+    // Grounded SE cast shadow beneath the shattered wood pile
+    let sh_s = sample_wreck(lx as f32 - 5.0, ly as f32 - 5.0)[3];
+    if sh_s > 0.05 {
+        let k = 1.0 - sh_s * 0.42;
+        base[0] *= k; base[1] *= k; base[2] *= k;
     }
 
-    // Scattered jagged broken limestone chunks & pale wood splinters across the wrecked threshold
-    let chip_n = value_noise(wx * 13.0 + 3.7, wy * 13.0 - 2.1, 947);
-    if chip_n > 0.72 {
-        let rk = art_pack::rock().sample_u8(tx, ty);
-        return [f32::from(rk[0]) * 0.94, f32::from(rk[1]) * 0.92, f32::from(rk[2]) * 0.88];
+    let fg = sample_wreck(lx as f32, ly as f32);
+    if fg[3] > 0.01 {
+        base = lerp_rgb(base, [fg[0], fg[1], fg[2]], fg[3]);
     }
 
     let sh = cast_shadow_at(a, wx, wy, 0);
@@ -1673,6 +1671,15 @@ fn sample_stone_parapet<F: Fn(i32, i32) -> u8>(
     h_self: u8,
     is_keep_rim: bool,
 ) -> [f32; 3] {
+    let is_collapsed_nb = |dx: i32, dy: i32| -> bool {
+        let nx = cx as i32 + dx;
+        let ny = cy as i32 + dy;
+        if !(0..DIM as i32).contains(&nx) || !(0..DIM as i32).contains(&ny) {
+            return false;
+        }
+        field.cells[ny as usize * DIM + nx as usize].surface == siege::SURFACE_COLLAPSED
+    };
+
     let is_imp_same = |dx: i32, dy: i32| -> bool {
         let nx = cx as i32 + dx;
         let ny = cy as i32 + dy;
@@ -1680,7 +1687,9 @@ fn sample_stone_parapet<F: Fn(i32, i32) -> u8>(
             return false;
         }
         let nc = field.cells[ny as usize * DIM + nx as usize];
-        nc.elevation == field.cells[cy * DIM + cx].elevation && nc.flags & flag::IMPASSABLE != 0
+        // A neighbor that collapsed into rubble was originally part of this wall — keep wall identity!
+        nc.surface == siege::SURFACE_COLLAPSED
+            || (nc.elevation == field.cells[cy * DIM + cx].elevation && nc.flags & flag::IMPASSABLE != 0)
     };
 
     // 1) Isolated inner stair pier (`W` flanked by stairs/bailey, zero cardinal `W` neighbors):
@@ -1694,11 +1703,33 @@ fn sample_stone_parapet<F: Fn(i32, i32) -> u8>(
     }
 
     // 2) Continuous outer stone battlement rampart wall!
+    // Never treat a catapult-collapsed breach neighbor as an original exterior drop-off,
+    // preventing surviving straight wall segments from morphing into fake corner pieces!
     let ext_thresh = h_self.saturating_sub(1);
-    let drop_n = nh(0, -1) < ext_thresh;
-    let drop_s = nh(0, 1) < ext_thresh;
-    let drop_w = nh(-1, 0) < ext_thresh;
-    let drop_e = nh(1, 0) < ext_thresh;
+    let drop_n = nh(0, -1) < ext_thresh && !is_collapsed_nb(0, -1);
+    let drop_s = nh(0, 1) < ext_thresh && !is_collapsed_nb(0, 1);
+    let drop_w = nh(-1, 0) < ext_thresh && !is_collapsed_nb(-1, 0);
+    let drop_e = nh(1, 0) < ext_thresh && !is_collapsed_nb(1, 0);
+
+    // Jagged torn fracture face right along any edge adjoining a catapult breach!
+    let breach_n = is_collapsed_nb(0, -1);
+    let breach_s = is_collapsed_nb(0, 1);
+    let breach_w = is_collapsed_nb(-1, 0);
+    let breach_e = is_collapsed_nb(1, 0);
+    if breach_n || breach_s || breach_w || breach_e {
+        let wx = tx as f32 * (1.0 / CELL_PX as f32);
+        let wy = ty as f32 * (1.0 / CELL_PX as f32);
+        let jag = (fbm2(wx * 11.0, wy * 11.0, 863) * 14.0) as usize;
+        let on_torn_edge = (breach_n && ly < 4 + jag)
+            || (breach_s && ly >= CELL_PX.saturating_sub(4 + jag))
+            || (breach_w && lx < 4 + jag)
+            || (breach_e && lx >= CELL_PX.saturating_sub(4 + jag));
+        if on_torn_edge {
+            let mut rub = sample_rubble(tx, ty, wx, wy);
+            rub[0] *= 0.86; rub[1] *= 0.86; rub[2] *= 0.85;
+            return rub;
+        }
+    }
 
     // Raised stone battlement band (`50px` deep along outer face)
     let band = 50usize;
@@ -3137,9 +3168,9 @@ mod tests {
                         );
                     }
                 }
-                // Right column: Dead-centered catapult impact debris blast (ttl = 38, 30, 20, 10)
-                for (idx, ttl) in [38i16, 30, 20, 10].into_iter().enumerate() {
-                    let pic = crate::original::missiles_detail::render_debris_preview(ttl, 42 + idx as i32 * 7);
+                // Right column: Dead-centered stone & wood shattering impact bursts (ttl = 36, 26)
+                for (idx, (ttl, is_wood)) in [(36i16, false), (26, false), (36, true), (26, true)].into_iter().enumerate() {
+                    let pic = crate::original::missiles_detail::render_debris_preview(ttl, 42 + idx as i32 * 7, is_wood);
                     canvas.blit_detail(
                         pic.data(),
                         pic.width() as usize,
@@ -3156,6 +3187,89 @@ mod tests {
                     out.extend_from_slice(&px[..3]);
                 }
                 std::fs::write(std::path::PathBuf::from(&dir).join("closeup_7_dying_and_debris.ppm"), out).unwrap();
+            }
+            // Closeup 8: Upright cheek-drawn archers (N/E/S/W + draw phases), melee soldiers with fixed elbows
+            // & zero directional brightness pop, animated trebuchet throw + pointed iron ram + rolling boulder!
+            {
+                use l2_sim::Troop;
+                let mut canvas = Canvas::new(640, 480);
+                canvas.enable_detail();
+                let pal = l2_formats::Palette::from_bytes(&[0u8; 768]).unwrap();
+                let w = 640 * SCALE;
+                let h = 480 * SCALE;
+                let mut bg = vec![0u8; w * h * 4];
+                for px in bg.chunks_exact_mut(4) {
+                    px[0] = 74; px[1] = 104; px[2] = 52; px[3] = 255;
+                }
+                let full_clip = l2_view::Clip { x0: 0, y0: 0, x1: 640, y1: 480 };
+                canvas.blit_detail_opaque(&bg, w, 0, 0, full_clip);
+
+                // Row 0: Archer shooting upright drawn to cheek across 6 phases (facing East) + N/S/W full draw
+                for phase in 0..6u8 {
+                    crate::original::figures_detail::draw_action_preview(
+                        &mut canvas, Troop::Archers, Colour::Red, 2, 3, phase,
+                        (48 + phase as i32 * 64, 62), full_clip,
+                    );
+                }
+                for (j, &f) in [0u8, 4, 6].iter().enumerate() {
+                    crate::original::figures_detail::draw_action_preview(
+                        &mut canvas, Troop::Archers, Colour::Blue, f, 3, 3,
+                        (446 + j as i32 * 64, 62), full_clip,
+                    );
+                }
+                // Row 1: Swordsmen, Macemen, Pikemen, Crossbowmen, Knights fighting N/E/S/W (no backwards elbows, no dark/light pop!)
+                let melee_row: &[(Troop, u8, u8, u8)] = &[
+                    (Troop::Swordsmen, 0, 2, 1),
+                    (Troop::Swordsmen, 2, 2, 3),
+                    (Troop::Swordsmen, 4, 2, 3),
+                    (Troop::Macemen, 0, 2, 2),
+                    (Troop::Macemen, 2, 2, 3),
+                    (Troop::Pikemen, 4, 2, 3),
+                    (Troop::Crossbowmen, 4, 3, 3),
+                    (Troop::Knights, 2, 2, 3),
+                    (Troop::Peasants, 0, 2, 3),
+                ];
+                for (j, &(tr, f, m, s)) in melee_row.iter().enumerate() {
+                    crate::original::figures_detail::draw_action_preview(
+                        &mut canvas, tr, if j % 2 == 0 { Colour::Red } else { Colour::Blue }, f, m, s,
+                        (48 + j as i32 * 66, 146), full_clip,
+                    );
+                }
+                // Row 2: Animated Counterweight Trebuchet throwing sequence (all 6 firing phases!)
+                for phase in 0..6u8 {
+                    crate::original::figures_detail::draw_action_preview(
+                        &mut canvas, Troop::Catapults, Colour::Red, 0, 3, phase,
+                        (64 + phase as i32 * 96, 266), full_clip,
+                    );
+                }
+                // Row 3: Pointed iron-tipped sliding Battering Ram (pull back -> slam forward) + rolling granite boulder frames!
+                for phase in 0..4u8 {
+                    crate::original::figures_detail::draw_action_preview(
+                        &mut canvas, Troop::BatteringRams, Colour::Blue, 0, 2, phase,
+                        (64 + phase as i32 * 96, 404), full_clip,
+                    );
+                }
+                for j in 0..4i16 {
+                    let bpic = crate::original::missiles_detail::render_boulder_preview(
+                        [0.15, 0.72, 1.0, 0.45][j as usize],
+                        j * 5,
+                    );
+                    canvas.blit_detail(
+                        bpic.data(),
+                        bpic.width() as usize,
+                        428 + j as i32 * 48,
+                        364,
+                        full_clip,
+                    );
+                }
+                let mut rgba = vec![0u8; w * h * 4];
+                canvas.to_rgba_at(&pal, SCALE, &mut rgba);
+                let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+                out.reserve(w * h * 3);
+                for px in rgba.chunks_exact(4) {
+                    out.extend_from_slice(&px[..3]);
+                }
+                std::fs::write(std::path::PathBuf::from(&dir).join("closeup_8_soldiers_trebuchet_ram_boulder.ppm"), out).unwrap();
             }
         }
     }

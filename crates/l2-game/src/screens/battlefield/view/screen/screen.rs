@@ -458,10 +458,16 @@ impl Screen for BattlefieldScreen {
                     // Center missiles on the archer/unit tile (+16, +14)
                     (TILE / 2, TILE / 2 - 2)
                 };
+                let is_wood_impact = self.ground == scene::Ground::Wood
+                    || crate::original::is_wood_impact_cell(
+                        &live.runner.field,
+                        (m.cell_x as usize).min(DIM - 1),
+                        (m.cell_y as usize).min(DIM - 1),
+                    );
                 let sx = VIEW.x + (m.x as i32 - cam.x as i32 * TILE) + ox;
                 let sy = VIEW.y + (m.y as i32 - cam.y as i32 * TILE) + oy;
                 if sx >= VIEW.x - 28 && sx < VIEW.x + VIEW.w + 28 && sy >= VIEW.y - 28 && sy < VIEW.y + VIEW.h + 28 {
-                    crate::original::draw_missile(canvas, m, sx, sy);
+                    crate::original::draw_missile(canvas, m, sx, sy, is_wood_impact);
                 }
             }
         } else {

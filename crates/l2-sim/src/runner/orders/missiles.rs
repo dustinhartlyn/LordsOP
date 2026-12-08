@@ -100,6 +100,12 @@ impl BattleRunner {
                 return false;
             }
         }
+        // Impact debris stays anchored stationary on the struck wall/gate cell instead of
+        // calling `sub_step()` (which falls through to `step_octant()` when `dx == dy == 0`,
+        // drifting the debris cloud across the battlefield!).
+        if self.missiles.get(slot).class == missile::CLASS_DEBRIS {
+            return true;
+        }
         let sub_steps = self.missiles.get(slot).sub_steps;
         for sub in 0..sub_steps.max(0) {
             self.missiles.get_mut(slot).sub_step();

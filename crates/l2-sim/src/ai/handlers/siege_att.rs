@@ -224,7 +224,7 @@ pub(crate) fn siege_att_catapult(w: &mut World, cur: usize) {
                     continue;
                 }
                 let Some(&(x, y)) = w.positions.get(f) else { continue };
-                match w.nearest_surface(x as i32, y as i32, 20, 4, false) {
+                match w.nearest_destructible_wall(x as i32, y as i32, 20) {
                     Some((cx, cy)) => w.to_cell(cur, cy as usize * DIM + cx as usize),
                     None => w.to_castle_approach(cur, 5),
                 }
