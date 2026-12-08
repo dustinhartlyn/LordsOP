@@ -161,6 +161,23 @@ fn skirmish_menu_previews_five_castle_tiers_role_swap_and_armies_editor_without_
         }
     }
 
+    // Verify castle siege attacker multiplier: Royal Castle (row 4) starts with attacker ~2.3x
+    // defender points to offset the fortress advantage, giving a balanced "Fair" difficulty rating!
+    {
+        let (mine, theirs) = screen.skirmish().fill_armies(screen.troops());
+        let (att_pts, def_pts) = if screen.skirmish().local_defends {
+            (theirs.strength, mine.strength)
+        } else {
+            (mine.strength, theirs.strength)
+        };
+        assert!(
+            att_pts * 100 >= def_pts * 200,
+            "Royal Castle attacker ({att_pts} pts) must have >= 2.0x defender ({def_pts} pts)!"
+        );
+        let rating = screen.skirmish().difficulty_rating(screen.troops());
+        assert_eq!(rating.label, "Fair", "default Royal Castle siege should start Fair, got {rating:?}");
+    }
+
     // 3. Test inline Defender <-> Attacker swap button on player's tile (x=360, y=260) on Stone Castle
     press_and_release(&mut screen, &mut game, &assets, 520, 185 + 3 * 16 + 7);
     assert!(screen.skirmish().local_defends, "starts as Defender");
@@ -209,11 +226,34 @@ fn skirmish_menu_previews_five_castle_tiers_role_swap_and_armies_editor_without_
     // Swap back to Defender via the opponent's inline role button (x=360, y=385)
     press_and_release(&mut screen, &mut game, &assets, 360, 385);
     assert!(screen.skirmish().local_defends, "swapped back to Defender");
-    // Click Your Tier & Foe Tier difficulty buttons
-    press_and_release(&mut screen, &mut game, &assets, 339, 315);
-    assert_eq!(screen.skirmish().difficulty[0], 3);
-    press_and_release(&mut screen, &mut game, &assets, 339, 440);
-    assert_eq!(screen.skirmish().difficulty[1], 3);
+    // Exercise per-player Points controls ([<<] [-] [+] [>>]) & live Calculated Difficulty Rating!
+    let base_my_pts = screen.skirmish().budget_for(screen.troops(), 0);
+    let base_foe_pts = screen.skirmish().budget_for(screen.troops(), 1);
+    let base_odds = screen.skirmish().difficulty_rating(screen.troops()).odds_pct;
+    // Boost Player 1 by +500 pts (x=412, y=315) -> odds rise!
+    press_and_release(&mut screen, &mut game, &assets, 412, 315);
+    let higher_my_pts = screen.skirmish().budget_for(screen.troops(), 0);
+    assert!(higher_my_pts > base_my_pts, "Player 1 +500 button must raise points budget");
+    assert!(
+        screen.skirmish().difficulty_rating(screen.troops()).odds_pct > base_odds,
+        "raising player points must increase calculated effective odds"
+    );
+    // Boost Player 2 (Baron) by +500 pts twice (x=412, y=440) -> Baron points rise & odds drop!
+    let odds_before_foe_boost = screen.skirmish().difficulty_rating(screen.troops()).odds_pct;
+    press_and_release(&mut screen, &mut game, &assets, 412, 440);
+    press_and_release(&mut screen, &mut game, &assets, 412, 440);
+    assert!(
+        screen.skirmish().budget_for(screen.troops(), 1) > base_foe_pts,
+        "Opponent +500 button must raise opponent points budget"
+    );
+    assert!(
+        screen.skirmish().difficulty_rating(screen.troops()).odds_pct < odds_before_foe_boost,
+        "raising opponent points must reduce player effective odds"
+    );
+    // Lower Player 2 by -100 pts (x=289, y=440)
+    let foe_before_dec = screen.skirmish().budget_for(screen.troops(), 1);
+    press_and_release(&mut screen, &mut game, &assets, 289, 440);
+    assert!(screen.skirmish().budget_for(screen.troops(), 1) < foe_before_dec);
     // Sell one knight (row 6, [-]) so spare points > 0 shows cleanly
     press_and_release(
         &mut screen,

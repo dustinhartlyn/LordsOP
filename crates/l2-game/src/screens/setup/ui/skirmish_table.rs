@@ -63,7 +63,21 @@ impl SetupScreen {
         }
         v.push((Rect::new(463, 384, 30, 30), Action::Skirmish(SkirmishArm::Kind(3))));
         v.push((Rect::new(495, 384, 141, 30), Action::Skirmish(SkirmishArm::OpenFiles)));
-        if self.skirmish.custom || self.native_skirmish {
+        if self.native_skirmish {
+            // Native per-player army point budget controls: [-500] [-100]  pts  [+100] [+500]
+            for (i, y) in [303i32, 428].iter().enumerate() {
+                let realm = i + 1;
+                v.push((Rect::new(255, *y, 22, 24), Action::Skirmish(SkirmishArm::Points(realm, -500))));
+                v.push((Rect::new(279, *y, 20, 24), Action::Skirmish(SkirmishArm::Points(realm, -100))));
+                v.push((Rect::new(379, *y, 20, 24), Action::Skirmish(SkirmishArm::Points(realm, 100))));
+                v.push((Rect::new(401, *y, 22, 24), Action::Skirmish(SkirmishArm::Points(realm, 500))));
+            }
+            // Inline Defender/Attacker role toggle buttons on both player cards
+            v.push((Rect::new(302, 247, 118, 26), Action::Skirmish(SkirmishArm::Sides)));
+            v.push((Rect::new(302, 372, 118, 26), Action::Skirmish(SkirmishArm::Sides)));
+            return;
+        }
+        if self.skirmish.custom {
             for (i, y) in [301, 426].iter().enumerate() {
                 v.push((
                     Rect::new(258, *y, 162, 29),
@@ -93,5 +107,6 @@ impl crate::screens::setup::skirmish::Skirmish {
         let Some(d) = self.difficulty.get_mut(realm.saturating_sub(1)) else { return };
         *d = if *d >= 4 { 0 } else { *d + 1 };
         self.edited = None;
+        self.points_budget = [None, None];
     }
 }

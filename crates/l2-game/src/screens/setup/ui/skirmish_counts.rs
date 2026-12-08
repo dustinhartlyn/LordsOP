@@ -106,10 +106,8 @@ impl Skirmish {
     /// `DAT_0051FBBC` is the strength `Skirmish_FillArmies` gave the table
     /// row. So the allowance is the row's own strength, respent.
     pub fn spare_strength(&self, table: &TroopsTable) -> i32 {
-        let row = table.counts(self.kind, self.row, self.side_of(true), self.difficulty[0]);
-        let allowance: i32 =
-            row.iter().zip(STRENGTH_WEIGHT).map(|(&c, w)| c as i32 * w).sum();
-        let now = self.edited.unwrap_or(row);
+        let allowance = self.budget_for(table, 0);
+        let now = self.counts_now(table);
         allowance - now.iter().zip(STRENGTH_WEIGHT).map(|(&c, w)| c as i32 * w).sum::<i32>()
     }
 
@@ -145,8 +143,7 @@ impl Skirmish {
     }
 
     fn counts_now(&self, table: &TroopsTable) -> [i16; 11] {
-        self.edited
-            .unwrap_or_else(|| table.counts(self.kind, self.row, self.side_of(true), self.difficulty[0]))
+        self.fill_armies(table).0.counts
     }
 
     /// One press of one of the four columns. `FUN_0043D882` and

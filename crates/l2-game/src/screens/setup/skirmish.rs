@@ -35,6 +35,134 @@ pub const ROW_BASE: [usize; 4] = [0, 10, 20, 35];
 /// `l2_kingdom::unit::TROOP_STRENGTH_WEIGHT` is the first seven of it.
 pub const STRENGTH_WEIGHT: [i32; 11] = [2, 16, 8, 13, 9, 13, 22, 100, 100, 100, 150];
 
+/// Defender fortification advantage expressed as a percentage (`100` = 1.00x open field,
+/// `230` = 2.30x Royal Castle). Attackers need roughly this point multiplier over the
+/// defender to offset castle walls, towers, moats, and boiling oil for a Fair fight.
+pub fn castle_defense_multiplier_pct(level: Option<u8>) -> i32 {
+    match level {
+        None => 100,
+        Some(0) => 135,  // Wooden Palisade
+        Some(1) => 160,  // Motte & Bailey
+        Some(2) => 175,  // Stone Keep
+        Some(3) => 200,  // Stone Castle
+        Some(4) => 230,  // Royal Castle
+        Some(5) => 210,  // Leeds Castle
+        Some(6) => 225,  // Curtain Wall
+        Some(7) => 205,  // Chambers
+        Some(8) => 200,  // The Ell
+        Some(9) => 215,  // Island Castle
+        Some(10) => 205, // Goodrich
+        Some(11) => 200, // Portchester
+        Some(12) => 195, // Expanded Keep
+        Some(13) => 220, // Double Bailey
+        Some(_) => 200,  // River Island / other castles
+    }
+}
+
+/// Calculated skirmish difficulty rating for the local player, accounting for both
+/// armies' point totals and the castle's defender advantage multiplier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DifficultyRating {
+    pub label: &'static str,
+    pub odds_pct: i32,
+    pub castle_mult_pct: i32,
+}
+
+pub fn strength_of(counts: &[i16; 11]) -> i32 {
+    counts.iter().zip(STRENGTH_WEIGHT).map(|(&c, w)| c as i32 * w).sum()
+}
+
+/// Proportionally scale a roster to hit `target_pts` accurately while respecting castle siege-engine rules.
+pub fn scale_roster_to_points(
+    base: [i16; 11],
+    target_pts: i32,
+    is_castle: bool,
+    is_defender: bool,
+) -> [i16; 11] {
+    let target = target_pts.clamp(200, 25_000);
+    let mut out = [0i16; 11];
+
+    // 1. Scale siege engines sensibly (max 9 each, capped at ~25% of budget so infantry stays strong)
+    let mut engine_pts = 0i32;
+    if is_castle {
+        let base_total = strength_of(&base).max(1);
+        let ratio = target as f32 / base_total as f32;
+        let max_engine_pts = (target / 4).max(100);
+        for slot in 7..11 {
+            let allowed = is_defender == (slot == 10);
+            if !allowed {
+                continue;
+            }
+            let b = base[slot] as i32;
+            if b <= 0 {
+                continue;
+            }
+            let mut n = ((b as f32 * ratio).round() as i32).clamp(1, 9);
+            while n > 0 && engine_pts + n * STRENGTH_WEIGHT[slot] > max_engine_pts {
+                n -= 1;
+            }
+            if n == 0 && b > 0 && engine_pts + STRENGTH_WEIGHT[slot] <= target - 100 {
+                n = 1;
+            }
+            out[slot] = n as i16;
+            engine_pts += n * STRENGTH_WEIGHT[slot];
+        }
+    }
+
+    // 2. Scale the 7 soldier classes proportionally into the remaining budget
+    let men_budget = (target - engine_pts).max(100);
+    let base_men_pts: i32 = (0..7).map(|s| base[s] as i32 * STRENGTH_WEIGHT[s]).sum();
+    if base_men_pts > 0 {
+        for slot in 0..7 {
+            let scaled = (base[slot] as i64 * men_budget as i64 / base_men_pts as i64)
+                .clamp(0, 999) as i16;
+            out[slot] = scaled;
+        }
+    } else {
+        // Fallback balanced medieval levy if base had zero footmen
+        out[0] = (men_budget / 20).clamp(10, 400) as i16;
+        out[3] = (men_budget / 40).clamp(4, 200) as i16;
+        out[5] = (men_budget / 40).clamp(4, 200) as i16;
+    }
+
+    // 3. Top up or trim cleanly so total strength matches `target` tightly
+    let mut rem = target - strength_of(&out);
+    if rem > 0 {
+        // Spend remainder preferentially across active troop types (swords, archers, pikes, maces, peasants)
+        let fill_order = [3usize, 5, 4, 2, 1, 0];
+        let mut progressed = true;
+        while rem >= 2 && progressed {
+            progressed = false;
+            for &slot in &fill_order {
+                let w = STRENGTH_WEIGHT[slot];
+                if rem >= w && (base[slot] > 0 || slot == 0) && out[slot] < 999 {
+                    out[slot] += 1;
+                    rem -= w;
+                    progressed = true;
+                }
+            }
+        }
+    } else if rem < 0 {
+        let trim_order = [6usize, 1, 3, 5, 4, 2, 0];
+        let mut progressed = true;
+        while rem < 0 && progressed {
+            progressed = false;
+            for &slot in &trim_order {
+                if out[slot] > 0 && rem < 0 {
+                    out[slot] -= 1;
+                    rem += STRENGTH_WEIGHT[slot];
+                    progressed = true;
+                }
+            }
+        }
+    }
+    // Guarantee at least 1 soldier
+    if out[..7].iter().map(|&c| c as i32).sum::<i32>() == 0 {
+        out[0] = 10;
+    }
+    out
+}
+
 /// `DAT_004D4B58` — a per-row flag `FUN_0043D929` (`00430000.c:7950`) copies
 /// into `DAT_0057C910` (the surface-5 diagonal cost flag `Path_BuildStepCost`
 /// reads, docs/symbols.md; **not** the castle level) whenever the category is 2, and
@@ -161,6 +289,9 @@ pub struct Skirmish {
     /// (`:7975`) write the record in place. The six arms that call
     /// `Skirmish_FillArmies` put the row back and this goes to `None` with it.
     pub edited: Option<[i16; 11]>,
+    /// Optional explicit point budgets for `[local player, opponent]` set via the
+    /// Skirmish screen's points controls. `None` uses the scenario table's default points.
+    pub points_budget: [Option<i32>; 2],
 }
 
 impl Default for Skirmish {
@@ -181,6 +312,7 @@ impl Default for Skirmish {
             custom: false,
             file: None,
             edited: None,
+            points_budget: [None, None],
         }
     }
 }
@@ -197,6 +329,7 @@ impl Skirmish {
         self.slot = slot;
         self.row = slot + self.top;
         self.edited = None;
+        self.points_budget = [None, None];
         true
     }
 
@@ -208,6 +341,7 @@ impl Skirmish {
     /// click. Kept, because it is what the game does.
     pub fn scroll(&mut self, delta: i32) {
         self.edited = None;
+        self.points_budget = [None, None];
         let last = self.rows.saturating_sub(ROWS_SHOWN) as i32;
         let top = self.top as i32 + delta;
         if top > last {
@@ -224,6 +358,7 @@ impl Skirmish {
     /// *is* the category. Hotspot 3 with no `.skr` loaded falls back to 0.
     pub fn choose_kind(&mut self, kind: usize) {
         self.edited = None;
+        self.points_budget = [None, None];
         self.kind = if kind == 3 && self.file.is_none() { 0 } else { kind };
         self.rows = rows_in(self.kind);
         self.top = 0;
@@ -241,6 +376,7 @@ impl Skirmish {
     /// `SetupScreen::load_troops` is that call.
     pub fn swap_sides(&mut self) {
         self.edited = None;
+        self.points_budget = [None, None];
         self.local_defends = !self.local_defends;
     }
 
@@ -256,6 +392,7 @@ impl Skirmish {
             _ => return,
         };
         self.edited = None;
+        self.points_budget = [None, None];
         self.difficulty[0] = (self.difficulty[0] as i32 + a).clamp(1, 3) as u8;
         self.difficulty[1] = (self.difficulty[1] as i32 + b).clamp(1, 3) as u8;
     }
@@ -267,6 +404,7 @@ impl Skirmish {
     pub fn toggle_custom(&mut self) {
         self.custom = !self.custom;
         self.difficulty = [2, 2];
+        self.points_budget = [None, None];
     }
 
     /// **A row of page 13's file list** — `FUN_00434174`
@@ -320,6 +458,73 @@ impl Skirmish {
         usize::from(self.local_defends == local)
     }
 
+    /// Effective point budget for `realm_idx` (`0` = local player, `1` = opponent).
+    pub fn budget_for(&self, table: &TroopsTable, realm_idx: usize) -> i32 {
+        let idx = realm_idx.min(1);
+        if let Some(pts) = self.points_budget[idx] {
+            return pts;
+        }
+        let local = idx == 0;
+        let row = table.counts(self.kind, self.row, self.side_of(local), self.difficulty[idx]);
+        strength_of(&row)
+    }
+
+    /// Adjust the point budget for `realm` (`1` = local player, `2` = opponent) by `delta`,
+    /// scaling the army cleanly to match while keeping custom troop edits within budget.
+    pub fn adjust_points(&mut self, table: &TroopsTable, realm: usize, delta: i32) {
+        let idx = realm.saturating_sub(1).min(1);
+        let cur = self.budget_for(table, idx);
+        let step = delta.abs().max(1);
+        let next = if delta > 0 {
+            let snapped = ((cur / step) + 1) * step;
+            snapped.min(cur + delta).clamp(200, 25_000)
+        } else {
+            let snapped = if cur % step == 0 { cur - step } else { (cur / step) * step };
+            snapped.max(cur + delta).clamp(200, 25_000)
+        };
+        self.points_budget[idx] = Some(next);
+        if idx == 0 {
+            if let Some(ed) = self.edited {
+                if strength_of(&ed) > next {
+                    self.edited = Some(scale_roster_to_points(
+                        ed,
+                        next,
+                        self.kind == 2,
+                        self.local_defends,
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Dynamically compute the player's difficulty rating from both armies' strength points
+    /// and the selected castle's defender advantage multiplier.
+    pub fn difficulty_rating(&self, table: &TroopsTable) -> DifficultyRating {
+        let (mine, theirs) = self.fill_armies(table);
+        let mult = castle_defense_multiplier_pct(self.castle_level());
+        let my_pts = mine.strength.max(1) as f32;
+        let foe_pts = theirs.strength.max(1) as f32;
+        let (my_eff, foe_eff) = if self.local_defends {
+            (my_pts * (mult as f32 / 100.0), foe_pts)
+        } else {
+            (my_pts, foe_pts * (mult as f32 / 100.0))
+        };
+        let odds_pct = ((my_eff / foe_eff.max(1.0)) * 100.0).round() as i32;
+        let label = match odds_pct {
+            145.. => "Very Easy",
+            115..=144 => "Easy",
+            88..=114 => "Fair",
+            65..=87 => "Hard",
+            45..=64 => "Very Hard",
+            _ => "Brutal",
+        };
+        DifficultyRating {
+            label,
+            odds_pct,
+            castle_mult_pct: mult,
+        }
+    }
+
     /// **`Skirmish_FillArmies` (`0x0042BF46`)**, both armies, in its order.
     ///
     /// Returns `(local, other)`. The army records they land in are
@@ -327,10 +532,20 @@ impl Skirmish {
     /// `(2, 1)` when the local player is the defender and `(1, 2)` when he is
     /// not — [`Skirmish::slots`].
     pub fn fill_armies(&self, table: &TroopsTable) -> (SkirmishArmy, SkirmishArmy) {
-        let row = table.counts(self.kind, self.row, self.side_of(true), self.difficulty[0]);
-        // The record the +/- arms write, when they have written it.
-        let mine = self.edited.unwrap_or(row);
-        let theirs = table.counts(self.kind, self.row, self.side_of(false), self.difficulty[1]);
+        let base_mine = table.counts(self.kind, self.row, self.side_of(true), self.difficulty[0]);
+        let mine = if let Some(ed) = self.edited {
+            ed
+        } else if let Some(budget) = self.points_budget[0] {
+            scale_roster_to_points(base_mine, budget, self.kind == 2, self.local_defends)
+        } else {
+            base_mine
+        };
+        let base_theirs = table.counts(self.kind, self.row, self.side_of(false), self.difficulty[1]);
+        let theirs = if let Some(budget) = self.points_budget[1] {
+            scale_roster_to_points(base_theirs, budget, self.kind == 2, !self.local_defends)
+        } else {
+            base_theirs
+        };
         (SkirmishArmy::from_counts(mine), SkirmishArmy::from_counts(theirs))
     }
 

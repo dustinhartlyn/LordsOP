@@ -86,6 +86,17 @@ pub(super) fn troops() -> Troops {
             attack[9] = 1 + (tier as i16 / 3).min(2);
             defend[5] += 18;
             defend[10] = 1 + (tier as i16 / 2).min(4);
+            // Offset the castle defender's substantial fortification advantage with a
+            // castle-tier attacker point multiplier so every siege starts as a Fair fight!
+            let defend_pts = crate::screens::setup::skirmish::strength_of(&defend);
+            let mult_pct = crate::screens::setup::skirmish::castle_defense_multiplier_pct(Some(tier as u8));
+            let target_attack_pts = (defend_pts * mult_pct / 100).clamp(600, 20_000);
+            attack = crate::screens::setup::skirmish::scale_roster_to_points(
+                attack,
+                target_attack_pts,
+                true,
+                false,
+            );
             out.advantage[row] = 2 + (tier as i16) / 4;
         }
         for (side, normal) in [attack, defend].into_iter().enumerate() {

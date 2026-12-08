@@ -116,9 +116,12 @@ impl BattleRunner {
             (f.pos(), Pos::new(f.target.0, f.target.1), f.side)
         };
 
+        let dest_idx = dest.y as usize * DIM + dest.x as usize;
+        let filling_water_dest = self.sim.figures[self.fighters[i].sim].state == State::FillingMoat
+            && self.field.cells[dest_idx].surface == crate::siege::SURFACE_WATER;
         let mut grid = Grid::open();
         for (c, blocked) in self.blocked.iter().enumerate() {
-            if *blocked {
+            if *blocked && !(filling_water_dest && c == dest_idx) {
                 grid.blocked[c] = true;
             }
         }

@@ -216,10 +216,10 @@ impl SetupScreen {
         let foe_shield = self.skirmish_foe_shield();
 
         let cards = [
-            (220i32, 247i32, 301i32, my_shield, self.name(), my_role, realm1, s.difficulty[0], "Your Tier", true),
-            (345i32, 372i32, 426i32, foe_shield, "The Baron".to_string(), foe_role, realm2, s.difficulty[1], "Foe Tier", false),
+            (220i32, 247i32, 303i32, my_shield, self.name(), my_role, realm1, s.budget_for(&self.troops, 0), true),
+            (345i32, 372i32, 428i32, foe_shield, "The Baron".to_string(), foe_role, realm2, s.budget_for(&self.troops, 1), false),
         ];
-        for (card_y, role_y, btn_y, sh, lord_name, role_label, army, diff, btn_prefix, is_player) in cards {
+        for (card_y, role_y, btn_y, sh, lord_name, role_label, army, budget, is_player) in cards {
             crate::original::ui_chrome::panel(
                 canvas,
                 250,
@@ -265,22 +265,55 @@ impl SetupScreen {
                 crate::original::draw_swap_icon(canvas, 396, role_y + 4, 18, false);
             }
 
-            let stats = format!("{} men  |  Str {}", army.men, army.strength);
+            let stats = format!("{} men  |  {} pts", army.men, army.strength);
             pen.body_centred(canvas, 254, card_y + 61, 170, &stats, font::TEXT);
 
-            // Clickable Difficulty cycle button (wired to Cycle(1) / Cycle(2))
+            // Per-player Army Points adjuster: [<<] [-]  {budget} pts  [+] [>>]
+            let can_dec = budget > 200;
+            let can_inc = budget < 25_000;
+            for (bx, bw, lbl, enabled) in [
+                (255i32, 22i32, "<<", can_dec),
+                (279, 20, "-", can_dec),
+                (379, 20, "+", can_inc),
+                (401, 22, ">>", can_inc),
+            ] {
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    bx,
+                    btn_y,
+                    bw,
+                    24,
+                    if enabled {
+                        crate::original::ui_chrome::Surface::Bronze
+                    } else {
+                        crate::original::ui_chrome::Surface::Stone
+                    },
+                    if enabled {
+                        crate::original::ui_chrome::Border::Gold
+                    } else {
+                        crate::original::ui_chrome::Border::Bevel
+                    },
+                );
+                pen.body_centred(
+                    canvas,
+                    bx,
+                    btn_y + 5,
+                    bw,
+                    lbl,
+                    if enabled { font::HIGHLIGHT } else { font::DISABLED },
+                );
+            }
             crate::original::ui_chrome::panel(
                 canvas,
-                258,
+                301,
                 btn_y,
-                162,
-                29,
-                crate::original::ui_chrome::Surface::Bronze,
-                crate::original::ui_chrome::Border::Gold,
+                76,
+                24,
+                crate::original::ui_chrome::Surface::Stone,
+                crate::original::ui_chrome::Border::Bevel,
             );
-            let diff_word = pen.assets.text(GROUP, 0x2A + diff as usize);
-            let btn_text = format!("{btn_prefix}: {diff_word}");
-            pen.body_centred(canvas, 260, btn_y + 8, 158, &btn_text, font::HIGHLIGHT);
+            let pts_lbl = format!("{budget} pts");
+            pen.body_centred(canvas, 301, btn_y + 5, 76, &pts_lbl, font::HIGHLIGHT);
         }
     }
 

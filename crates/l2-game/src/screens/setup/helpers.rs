@@ -63,6 +63,8 @@ pub(crate) enum SkirmishArm {
     Count(usize, usize),
     /// `FUN_0043DBAC`, the custom page's own difficulty arm: one realm, 0…4.
     Cycle(usize),
+    /// Native skirmish per-player army point budget adjuster: `(realm 1|2, delta_pts)`.
+    Points(usize, i32),
 }
 
 /// The kind byte at `+0x0F` of each record of the widget table at
@@ -84,6 +86,7 @@ pub(super) fn held_kind(arm: SkirmishArm) -> Option<crate::press::Kind> {
         // All 28 or 44 records of `DAT_004DE000` hold kind 4.
         SkirmishArm::Count(..) => crate::arm!("0x0043D6A7/skirmish-custom-count", Repeat),
         SkirmishArm::Cycle(_) => crate::arm!("0x0043DBAC/skirmish-custom-difficulty", Held),
+        SkirmishArm::Points(..) => crate::arm!("0x0043D6A7/skirmish-custom-count", Repeat),
         SkirmishArm::Row(_) | SkirmishArm::File(_) => return None,
     })
 }

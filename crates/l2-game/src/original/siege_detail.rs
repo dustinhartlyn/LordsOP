@@ -3568,7 +3568,10 @@ mod tests {
                 }
             }
         }
+        // Pre-smash BOTH outer drawbridge (`39, 51`) AND inner north door (`39, 21`) so ZERO intact
+        // breakable gates remain: Battering Rams must stay pulled back at their starting position!
         l2_sim::siege::smash_walls(&mut fld2, 39, 51, 3);
+        l2_sim::siege::smash_walls(&mut fld2, 39, 21, 3);
         let mut r2 = l2_sim::BattleRunner::deploy_in_session(
             fld2,
             None,
@@ -3624,6 +3627,155 @@ mod tests {
         assert!(
             archers_pushed_in,
             "Archers must advance to/through the broken Royal Castle gate to cover melee troops!"
+        );
+    }
+
+    #[test]
+    fn royal_castle_diggers_complete_moat_causeway_all_the_way_to_breached_wall() {
+        let bytes = crate::original::data_sheets::asset("stnfield.pl8").unwrap();
+        let sheets = l2_sim::CastleSheets::parse(&bytes).unwrap();
+        let mut fld = l2_sim::castle::build(4, sheets.get(4).unwrap());
+        // Pre-breach two cells of Royal Castle's south curtain wall (`x = 26..=27, y = 46..=47`)
+        // while keeping the ENTIRE 6-row flush moat (`y = 48..=53`) untouched water!
+        let mut st = l2_sim::siege::SiegeState::castle(4);
+        for ry in 46..=47usize {
+            for rx in 26..=27usize {
+                l2_sim::siege::collapse_wall(&mut fld, &mut st, ry * DIM + rx);
+            }
+        }
+        let att = l2_sim::Muster {
+            troops: &[
+                (l2_sim::Troop::Peasants, 80),
+                (l2_sim::Troop::Swordsmen, 60),
+            ],
+            owner: 1,
+            human: false,
+            mercenaries: None,
+        };
+        let def = l2_sim::Muster {
+            troops: &[(l2_sim::Troop::Swordsmen, 16)],
+            owner: 2,
+            human: true,
+            mercenaries: None,
+        };
+        let mut r = l2_sim::BattleRunner::deploy_in_session(
+            fld,
+            None,
+            77,
+            att,
+            def,
+            Some(4),
+            l2_sim::Session::default(),
+        );
+        let mut reached_breach_wall = false;
+        let mut entered_courtyard = false;
+        for tick in 0..9000 {
+            r.step();
+            if (24..=29).any(|x| r.field.at(x, 48).surface != l2_sim::siege::SURFACE_WATER) {
+                reached_breach_wall = true;
+            }
+            if r.fighters.iter().any(|f| {
+                f.side == l2_sim::SIDE_B && r.sim.figures[f.sim].is_alive() && f.y <= 46
+            }) {
+                entered_courtyard = true;
+                eprintln!("[ROYAL MOAT DIG] entered courtyard at tick {tick}!");
+                break;
+            }
+        }
+        eprintln!(
+            "[ROYAL MOAT DIG] moat_filled={}, reached_breach_wall={reached_breach_wall}, entered_courtyard={entered_courtyard}",
+            r.siege.moat_filled
+        );
+        assert!(
+            reached_breach_wall,
+            "Royal Castle diggers stopped partway across the moat instead of filling all the way to y=48 (moat_filled={})!",
+            r.siege.moat_filled
+        );
+        assert!(
+            entered_courtyard,
+            "Attackers must cross their completed causeway and surge into the castle courtyard!"
+        );
+    }
+
+    #[test]
+    fn motte_and_bailey_ram_rushes_second_door_then_retreats_to_start() {
+        let bytes = crate::original::data_sheets::asset("stnfield.pl8").unwrap();
+        let sheets = l2_sim::CastleSheets::parse(&bytes).unwrap();
+        let mut fld = l2_sim::castle::build(1, sheets.get(1).unwrap());
+        // Smash ONLY the first outer gate (`y = 59, x = 36..=39`) while leaving the second inner
+        // motte gate (`y = 27, x = 33..=36`) intact with a clear walkable bailey path!
+        l2_sim::siege::smash_walls(&mut fld, 37, 59, 4);
+
+        let att = l2_sim::Muster {
+            troops: &[
+                (l2_sim::Troop::BatteringRams, 1),
+                (l2_sim::Troop::Swordsmen, 16),
+            ],
+            owner: 1,
+            human: false,
+            mercenaries: None,
+        };
+        let def = l2_sim::Muster {
+            troops: &[(l2_sim::Troop::Swordsmen, 8)],
+            owner: 2,
+            human: true,
+            mercenaries: None,
+        };
+        let mut r = l2_sim::BattleRunner::deploy_in_session(
+            fld,
+            None,
+            88,
+            att,
+            def,
+            Some(1),
+            l2_sim::Session::default(),
+        );
+        r.siege.gate_breached = true;
+
+        // Track Battering Ram advancing through the broken 1st gate toward the intact 2nd gate (`y = 27`)
+        let mut ram_min_y = 99u8;
+        let mut second_gate_broken = false;
+        for _ in 0..2400 {
+            r.step();
+            for f in &r.fighters {
+                if f.side == l2_sim::SIDE_B
+                    && f.troop == l2_sim::Troop::BatteringRams
+                    && r.sim.figures[f.sim].is_alive()
+                {
+                    ram_min_y = ram_min_y.min(f.y);
+                }
+            }
+            let inner_intact = (33..=36).any(|x| {
+                r.field.at(x, 27).flags & l2_sim::siege::FLAG_WALL != 0
+            });
+            if !inner_intact {
+                second_gate_broken = true;
+                break;
+            }
+        }
+        // Now verify once ALL doors are broken (no valid target remains), the ram retreats back toward start!
+        let mut ram_retreat_max_y = 0u8;
+        for _ in 0..1400 {
+            r.step();
+            for f in &r.fighters {
+                if f.side == l2_sim::SIDE_B
+                    && f.troop == l2_sim::Troop::BatteringRams
+                    && r.sim.figures[f.sim].is_alive()
+                {
+                    ram_retreat_max_y = ram_retreat_max_y.max(f.y);
+                }
+            }
+        }
+        eprintln!(
+            "[MOTTE RAM] ram_min_y={ram_min_y}, second_gate_broken={second_gate_broken}, ram_retreat_max_y={ram_retreat_max_y}"
+        );
+        assert!(
+            ram_min_y <= 34,
+            "Motte & Bailey ram must rush forward through open 1st gate toward intact 2nd gate (got min_y={ram_min_y})!"
+        );
+        assert!(
+            ram_retreat_max_y >= 50,
+            "Once all gates are broken and no reachable target remains, ram must pull back toward starting position (got max_y={ram_retreat_max_y})!"
         );
     }
 }

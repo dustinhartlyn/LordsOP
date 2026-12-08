@@ -179,15 +179,30 @@ impl SetupScreen {
             crate::original::ui_chrome::Surface::Stone,
             crate::original::ui_chrome::Border::Bevel,
         );
-        let (icon, mode, detail_line) = match s.kind {
-            2 => (8, "Castle Sieges", "All 5 Castle Tiers"),
-            0 => (7, "Field Battles", "10 Tactical Fields"),
-            1 => (10, "Grand Battles", "10 Large Mustering Fields"),
-            _ => (9, "Custom Maps", "Imported .SKR Scenarios"),
+        let (icon, mode) = match s.kind {
+            2 => (8, "Castle Sieges"),
+            0 => (7, "Field Battles"),
+            1 => (10, "Grand Battles"),
+            _ => (9, "Custom Maps"),
         };
-        crate::original::ui_chrome::icon_badge(canvas, 523, 74, 36, 36, icon);
-        pen.body_centred(canvas, 462, 116, 158, mode, font::HIGHLIGHT);
-        pen.body_centred(canvas, 462, 136, 158, detail_line, font::TEXT);
+        crate::original::ui_chrome::icon_badge(canvas, 466, 72, 22, 22, icon);
+        pen.body(canvas, 494, 76, mode, font::HIGHLIGHT);
+        crate::original::ui_chrome::rule(canvas, 466, 98, 150, 1, [196, 158, 92, 175]);
+
+        let rating = s.difficulty_rating(&self.troops);
+        let diff_line = format!("Difficulty: {}", rating.label);
+        pen.body_centred(canvas, 462, 104, 158, &diff_line, font::HIGHLIGHT);
+        let mult_line = if rating.castle_mult_pct > 100 {
+            format!(
+                "Castle Bonus: {:.2}x",
+                rating.castle_mult_pct as f32 / 100.0
+            )
+        } else {
+            "Open Field: 1.00x".to_string()
+        };
+        pen.body_centred(canvas, 462, 123, 158, &mult_line, font::TEXT);
+        let odds_line = format!("Effective Odds: {}%", rating.odds_pct);
+        pen.body_centred(canvas, 462, 142, 158, &odds_line, font::TEXT);
     }
 
     /// Render the live 3x map preview for the currently selected Skirmish scenario.

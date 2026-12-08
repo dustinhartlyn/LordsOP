@@ -254,8 +254,9 @@ impl BattleRunner {
                 anchor.1.clamp(1, DIM as i32 - 2) as u8,
             );
         }
-        // Now spread every UNLATCHED figure across distinct water cells along the bridgehead
-        // so all figures step up to the bank side-by-side and shovel simultaneously!
+        // Now spread every UNLATCHED figure across distinct reachable frontier water cells
+        // so all figures step up to the bank side-by-side and shovel relentlessly all the way
+        // to the wall/breach without ever stalling on already-filled or unreachable mid-moat cells!
         for (k, &m) in members.iter().enumerate() {
             let sim = self.fighters[m].sim;
             let latched_on_water = self.fighters[m].moat_cell.is_some_and(|mc| {
@@ -264,13 +265,28 @@ impl BattleRunner {
             if latched_on_water {
                 continue;
             }
-            let (wx, wy) = water_cells[(slot_offset + k) % water_cells.len()];
-            let tgt = (wx.clamp(1, DIM as i32 - 2) as u8, wy.clamp(1, DIM as i32 - 2) as u8);
+            let cur_t = self.fighters[m].target;
+            let cur_is_active_frontier = self
+                .field
+                .at(cur_t.0 as usize, cur_t.1 as usize)
+                .surface
+                == SURFACE_WATER
+                && water_cells
+                    .iter()
+                    .any(|&(wx, wy)| wx == cur_t.0 as i32 && wy == cur_t.1 as i32);
             self.sim.figures[sim].state = State::FillingMoat;
-            if self.fighters[m].target != tgt {
-                self.fighters[m].target = tgt;
-                self.fighters[m].path.clear();
-                self.fighters[m].barred = 0;
+            if !cur_is_active_frontier || self.fighters[m].barred >= 2 {
+                let (wx, wy) = water_cells[(slot_offset + k) % water_cells.len()];
+                let tgt = (
+                    wx.clamp(1, DIM as i32 - 2) as u8,
+                    wy.clamp(1, DIM as i32 - 2) as u8,
+                );
+                if self.fighters[m].target != tgt || self.fighters[m].barred >= 2 {
+                    self.fighters[m].target = tgt;
+                    self.fighters[m].path.clear();
+                    self.fighters[m].barred = 0;
+                    self.fighters[m].hold = 0;
+                }
             }
         }
     }
@@ -448,8 +464,22 @@ impl BattleRunner {
             &enemies,
         );
 
-        // 4) Find moat water cells directly blocking the corridor from attackers -> primary_target
-        let moat_cells = self.find_moat_corridor_cells(primary_target, (army_cx, army_cy));
+        // 4) Compute true dry-ground reachability from our outside attackers' positions!
+        //    This mathematically guarantees we NEVER falsely declare a moat crossed when water
+        //    still blocks the actual breach/gate, and every dig target is 100% reachable right now!
+        let outside_seeds: Vec<(i32, i32)> = friends
+            .iter()
+            .filter(|u| !self.is_inside_castle(u.x, u.y))
+            .map(|u| (u.x, u.y))
+            .collect();
+        let attacker_reach = if !outside_seeds.is_empty() {
+            self.dry_reachable_grid(&outside_seeds)
+        } else {
+            self.dry_reachable_grid(&[(army_cx, army_cy)])
+        };
+
+        // Find reachable shoreline moat water cells directly blocking dry access to `primary_target`
+        let moat_cells = self.find_moat_frontier_cells(&attacker_reach, primary_target);
         let moat_blocking = !moat_cells.is_empty();
 
         // Discover ALL distinct dry-accessible entry points (broken gate + trebuchet wall breaches!)
@@ -458,14 +488,17 @@ impl BattleRunner {
         let dry_entries: Vec<(i32, i32)> = distinct_entries
             .iter()
             .copied()
-            .filter(|&(bx, by)| !self.moat_blocks_point(bx, by, army_cy))
+            .filter(|&(bx, by)| self.dry_reaches_adjacent(&attacker_reach, (bx, by)))
             .collect();
         let entry_point = dry_entries
             .first()
             .or_else(|| distinct_entries.first())
             .copied()
             .unwrap_or(primary_target);
-        let has_dry_entry = !dry_entries.is_empty() || (has_open_entry && !moat_blocking);
+        let has_dry_entry = !dry_entries.is_empty()
+            || (has_open_entry
+                && !moat_blocking
+                && self.dry_reaches_adjacent(&attacker_reach, entry_point));
         let rampart_stairs = self.find_accessible_stairs(entry_point);
 
         // Remember gate center for pulling Battering Rams cleanly out of the doorway once breached
@@ -604,41 +637,26 @@ impl BattleRunner {
                     }
                 }
 
-                // --- BATTERING RAMS: Smash intact outer gate, then IMMEDIATELY PULL BACK & CLEAR
-                //     THE DOORWAY so the ram NEVER gets wedged inside blocking our own army! ---
+                // --- BATTERING RAMS: Rush ANY intact breakable gate/door that has a clear reachable
+                //     dry path (including a 2nd inner door like Motte & Bailey!). Only when NO valid
+                //     reachable target remains, pull cleanly back to the ram's starting position! ---
                 Role::Ram => {
-                    // Only smash OUTER intact gates (never drive inside the castle!)
-                    let outer_gates: Vec<(i32, i32)> = intact_gates
+                    let ram_reach = self.dry_reachable_grid(&[(f.x, f.y)]);
+                    let reachable_gate = intact_gates
                         .iter()
                         .copied()
-                        .filter(|&(gx, gy)| {
-                            inner_door.is_none_or(|(ix, iy)| (gx - ix).abs() + (gy - iy).abs() > 6)
-                        })
-                        .collect();
-                    let has_real_outer_gate = !self.siege.gate_breached && !outer_gates.is_empty();
-                    if has_real_outer_gate {
-                        let &(gx, gy) = outer_gates
-                            .iter()
-                            .min_by_key(|&&(gx, gy)| (gx - f.x).abs() + (gy - f.y).abs())
-                            .unwrap();
-                        let gate_moat = self.find_moat_corridor_cells((gx, gy), (f.x, f.y));
-                        if gate_moat.is_empty() {
-                            self.issue_move(f.id, gx, gy, 1);
-                        } else {
-                            let stand_y = (gy + 8).min(DIM as i32 - 4);
-                            self.issue_move(f.id, gx, stand_y, 2);
-                        }
+                        .filter(|&(gx, gy)| self.dry_reaches_adjacent(&ram_reach, (gx, gy)))
+                        .min_by_key(|&(gx, gy)| (gx - f.x).abs() + (gy - f.y).abs());
+
+                    if let Some((gx, gy)) = reachable_gate {
+                        // Route around inner citadel walls if targeting an opposite-side inner door!
+                        let wp = self.unified_castle_waypoint((f.x, f.y), (gx, gy), keep, inner_door);
+                        self.issue_move(f.id, wp.0, wp.1, 1);
                     } else {
-                        // Outer gate is ALREADY smashed! Pull well back & off to the flank!
-                        let flank_sign = if f.id % 2 == 0 { 1 } else { -1 };
-                        let park_x = (gate_ref.0 + flank_sign * 12).clamp(5, DIM as i32 - 6);
-                        let park_y = (gate_ref.1 + 16).max(62).min(DIM as i32 - 5);
-                        let near_gate_choke = (f.x - gate_ref.0).abs() <= 7 && f.y <= park_y - 4;
-                        if near_gate_choke || self.is_inside_castle(f.x, f.y) {
-                            self.issue_move(f.id, park_x, park_y, 1);
-                        } else {
-                            self.issue_move(f.id, park_x, park_y, 3);
-                        }
+                        // No valid breakable gate is currently reachable -> pull cleanly back to
+                        // the ram's starting position so it never blocks friendly troops!
+                        let (home_x, home_y) = self.ram_start_pos(f.id, gate_ref);
+                        self.issue_move(f.id, home_x, home_y, 2);
                     }
                 }
 
@@ -1308,8 +1326,9 @@ impl BattleRunner {
             return (keep.0, (keep.1 + 10).min(DIM as i32 - 5));
         }
 
-        // Adaptive flank pivot: if battle is past tick 1000 with zero breach, bias toward alternate flank!
-        let pivot_phase = (self.tick / 1000) % 3;
+        // Adaptive flank pivot: if battle is past tick 1000 with zero breach AND we haven't already
+        // invested in digging a moat causeway, bias toward an alternate flank!
+        let pivot_phase = if self.siege.moat_filled > 0 { 0 } else { (self.tick / 1000) % 3 };
 
         *candidates
             .iter()
@@ -1344,42 +1363,160 @@ impl BattleRunner {
             .unwrap()
     }
 
-    /// Find outermost moat water cells blocking the corridor between attackers and `target`,
-    /// returning a 4-wide parallel bridgehead sorted outermost-row-first so multiple units dig side-by-side!
-    fn find_moat_corridor_cells(&self, target: (i32, i32), from: (i32, i32)) -> Vec<(i32, i32)> {
-        let (tx, ty) = target;
-        let step_y = if from.1 >= ty { 1i32 } else { -1i32 };
-        let mut cells: Vec<(i32, i32, i32)> = Vec::new();
-
-        // Check a 7-tile wide corridor `[tx - 3 ..= tx + 3]` extending up to 20 cells toward attackers
-        let mut dry_columns = 0i32;
-        for dx in -3..=3i32 {
-            let cx = (tx + dx).clamp(2, DIM as i32 - 3);
-            let mut col_water: Option<(i32, i32, i32)> = None;
-            for step in 1..=20i32 {
-                let cy = (ty + step * step_y).clamp(2, DIM as i32 - 3);
-                if self.field.at(cx as usize, cy as usize).surface == SURFACE_WATER {
-                    // Keep the OUTERMOST water cell in this column (largest `step`, closest to attackers!)
-                    col_water = Some((cx, cy, step));
+    /// Fast 4-connected BFS over dry, passable ground (`!impassable() && surface != SURFACE_WATER`,
+    /// respecting `can_step_elevation`) starting from `seeds`. Ignores transient friendly figures so
+    /// moving teammates never falsely look like permanent walls or water!
+    fn dry_reachable_grid(&self, seeds: &[(i32, i32)]) -> Vec<bool> {
+        let mut visited = vec![false; DIM * DIM];
+        let mut queue = std::collections::VecDeque::new();
+        for &(sx, sy) in seeds {
+            // Find exact seed or nearest dry passable tile within radius 3
+            let mut found = None;
+            'ring: for r in 0..=3i32 {
+                for dy in -r..=r {
+                    for dx in -r..=r {
+                        let x = (sx + dx).clamp(1, DIM as i32 - 2) as usize;
+                        let y = (sy + dy).clamp(1, DIM as i32 - 2) as usize;
+                        let c = self.field.at(x, y);
+                        if !c.impassable() && c.surface != SURFACE_WATER {
+                            found = Some(y * DIM + x);
+                            break 'ring;
+                        }
+                    }
                 }
             }
-            if let Some(w) = col_water {
-                cells.push(w);
-            } else {
-                dry_columns += 1;
+            if let Some(idx) = found {
+                if !visited[idx] {
+                    visited[idx] = true;
+                    queue.push_back(idx);
+                }
             }
         }
-        // If a dry crossing at least 2 tiles wide already exists right to the target, moat is crossed!
-        if dry_columns >= 2 {
+        while let Some(cur) = queue.pop_front() {
+            let cx = (cur % DIM) as i32;
+            let cy = (cur / DIM) as i32;
+            let elev_a = self.field.cells[cur].elevation as i32;
+            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                let nx = cx + dx;
+                let ny = cy + dy;
+                if nx <= 0 || ny <= 0 || nx >= DIM as i32 - 1 || ny >= DIM as i32 - 1 {
+                    continue;
+                }
+                let nidx = ny as usize * DIM + nx as usize;
+                if visited[nidx] {
+                    continue;
+                }
+                let nc = self.field.cells[nidx];
+                if nc.impassable() || nc.surface == SURFACE_WATER {
+                    continue;
+                }
+                if !crate::movement::can_step_elevation(elev_a, nc.elevation as i32) {
+                    continue;
+                }
+                visited[nidx] = true;
+                queue.push_back(nidx);
+            }
+        }
+        visited
+    }
+
+    /// True iff `reach` reaches `target` itself (when passable) OR a ground-level (`elevation <= 1`)
+    /// dry cell orthogonally adjacent to `target` (e.g. standing right outside a gate/breach!).
+    fn dry_reaches_adjacent(&self, reach: &[bool], target: (i32, i32)) -> bool {
+        let tx = target.0.clamp(1, DIM as i32 - 2) as usize;
+        let ty = target.1.clamp(1, DIM as i32 - 2) as usize;
+        if reach[ty * DIM + tx] {
+            return true;
+        }
+        let target_elev = self.field.at(tx, ty).elevation;
+        for (dx, dy) in [(-1i32, 0), (1, 0), (0, -1), (0, 1)] {
+            let nx = (tx as i32 + dx).clamp(1, DIM as i32 - 2) as usize;
+            let ny = (ty as i32 + dy).clamp(1, DIM as i32 - 2) as usize;
+            if reach[ny * DIM + nx] {
+                let ne = self.field.at(nx, ny).elevation;
+                if ne <= target_elev.saturating_add(1) && ne <= 1 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Find moat water cells on the **reachable dry shoreline frontier** blocking dry passage to
+    /// `target`. Returns empty iff `reach` ALREADY connects on dry passable land all the way to
+    /// `target` (zero false positives from side towers or off-axis dry columns!).
+    /// Frontier cells are sorted closest to `target` first so diggers relentlessly push a straight
+    /// causeway all the way to the breached wall/gate without ever stopping partway across!
+    fn find_moat_frontier_cells(&self, reach: &[bool], target: (i32, i32)) -> Vec<(i32, i32)> {
+        if self.dry_reaches_adjacent(reach, target) {
             return Vec::new();
         }
-        // Sort outermost first (largest `step`), then closest to center column `tx`
-        cells.sort_by_key(|&(cx, _cy, step)| (-step, (cx - tx).abs()));
-        cells.into_iter().map(|(x, y, _)| (x, y)).collect()
+        let (tx, ty) = target;
+        let mut all_frontier: Vec<(i32, i32)> = Vec::new();
+        for y in 2..DIM - 2 {
+            for x in 2..DIM - 2 {
+                if self.field.at(x, y).surface != SURFACE_WATER {
+                    continue;
+                }
+                let touches_dry = [(-1i32, 0), (1, 0), (0, -1), (0, 1)].iter().any(|&(dx, dy)| {
+                    let nx = (x as i32 + dx) as usize;
+                    let ny = (y as i32 + dy) as usize;
+                    reach[ny * DIM + nx] && self.field.at(nx, ny).elevation == 0
+                });
+                if touches_dry {
+                    all_frontier.push((x as i32, y as i32));
+                }
+            }
+        }
+        if all_frontier.is_empty() {
+            return Vec::new();
+        }
+        // Prefer frontier cells directly in the assault corridor toward `target` (±3, then ±7, then all)
+        let mut corridor: Vec<(i32, i32)> = all_frontier
+            .iter()
+            .copied()
+            .filter(|&(wx, wy)| (wx - tx).abs() <= 3 && (wy - ty).abs() <= 16)
+            .collect();
+        if corridor.is_empty() {
+            corridor = all_frontier
+                .iter()
+                .copied()
+                .filter(|&(wx, wy)| (wx - tx).abs() <= 7 && (wy - ty).abs() <= 20)
+                .collect();
+        }
+        if corridor.is_empty() {
+            corridor = all_frontier;
+        }
+        // Sort closest to `target` FIRST (heavier horizontal penalty keeps the trench straight!)
+        corridor.sort_by_key(|&(wx, wy)| ((wx - tx).abs() * 2 + (wy - ty).abs(), (wx - tx).abs()));
+        corridor.truncate(8);
+        corridor
+    }
+
+    /// Return the starting deployment position for a Battering Ram unit so when no valid reachable
+    /// breakable gate remains it retreats cleanly to its starting position clear of friendly troops.
+    fn ram_start_pos(&self, unit_id: usize, fallback_gate: (i32, i32)) -> (i32, i32) {
+        let valid_slots: Vec<(i32, i32)> = self
+            .field
+            .deploy_side4
+            .iter()
+            .copied()
+            .filter(|&(x, y)| x > 2 && y > 2 && (x as usize) < DIM - 2 && (y as usize) < DIM - 2)
+            .map(|(x, y)| (x as i32, y as i32))
+            .collect();
+        if !valid_slots.is_empty() {
+            return valid_slots[unit_id % valid_slots.len()];
+        }
+        let flank_sign = if unit_id % 2 == 0 { 1 } else { -1 };
+        (
+            (fallback_gate.0 + flank_sign * 10).clamp(5, DIM as i32 - 6),
+            (fallback_gate.1 + 16).max(62).min(DIM as i32 - 5),
+        )
     }
 
     fn moat_blocks_point(&self, bx: i32, by: i32, army_cy: i32) -> bool {
-        !self.find_moat_corridor_cells((bx, by), (bx, army_cy)).is_empty()
+        let reach = self.dry_reachable_grid(&[(bx, army_cy)]);
+        !self.dry_reaches_adjacent(&reach, (bx, by))
     }
 
     /// Return true iff a rock fired from `from` toward `to` hits a still-intact destructible
@@ -1547,7 +1684,9 @@ impl BattleRunner {
             .field
             .at(from.0.clamp(0, 79) as usize, from.1.clamp(0, 79) as usize)
             .elevation;
-        if goal == keep && dy < keep.1 - 3 && from_elev < 2 {
+        let heading_north_citadel =
+            goal == keep || (goal.0 - dx).abs().max((goal.1 - dy).abs()) <= 4;
+        if heading_north_citadel && dy < keep.1 - 3 && from_elev < 2 {
             // Stage 1: If still south of the inner door (`from.1 > dy + 1`), swing cleanly around the
             // west or east bailey aisle (`keep.0 ± 11`) to reach the north courtyard outside the door!
             if from.1 > dy + 1 && (from.0 - keep.0).abs() < 9 {

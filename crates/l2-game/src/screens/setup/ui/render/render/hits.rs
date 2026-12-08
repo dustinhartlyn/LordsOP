@@ -206,6 +206,11 @@ impl SetupScreen {
             SkirmishArm::FileScroll(d) => self.scroll_skirmish_files(d),
             SkirmishArm::Count(col, row) => self.custom_count(col, row),
             SkirmishArm::Cycle(realm) => self.skirmish.cycle_difficulty(realm),
+            SkirmishArm::Points(realm, delta) => {
+                let table = std::mem::take(&mut self.troops);
+                self.skirmish.adjust_points(&table, realm, delta);
+                self.troops = table;
+            }
             SkirmishArm::Kind(k) => self.skirmish.choose_kind(k),
             // `00430000.c:8120-8126` — the move of `DAT_0053EF5C` and then
             // `Troops_Load`, which is the whole point of the arm: the table
