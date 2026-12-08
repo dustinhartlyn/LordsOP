@@ -64,6 +64,8 @@ impl BattleRunner {
     }
 
     /// Ordered masonry/gate cell within catapult range, if any.
+    /// Rejects already-collapsed/open cells, unbreakable high towers (`elevation >= 4`),
+    /// and any shot whose straight flight path would first slam into an unbreakable tall tower!
     fn catapult_wall_target(&self, i: usize, range: i32) -> Option<(u8, u8)> {
         let u = self.unit_of(i);
         if u == 0 || u > MAX_UNITS {
@@ -71,12 +73,35 @@ impl BattleRunner {
         }
         let (tx, ty) = self.unit_dest(u);
         let cell = self.field.at(tx as usize, ty as usize);
-        if !crate::siege::shot_damages_wall(&cell) || cell.elevation >= crate::missile::WALL_TOO_HIGH {
+        if !crate::siege::shot_damages_wall(&cell)
+            || cell.elevation >= crate::missile::WALL_TOO_HIGH
+            || cell.surface == crate::siege::SURFACE_COLLAPSED
+            || cell.surface == crate::siege::SURFACE_BAILEY
+        {
             return None;
         }
-        let dx = (tx as i32 - self.fighters[i].x as i32).abs();
-        let dy = (ty as i32 - self.fighters[i].y as i32).abs();
-        (dx <= range && dy <= range).then_some((tx as u8, ty as u8))
+        let fx = self.fighters[i].x as i32;
+        let fy = self.fighters[i].y as i32;
+        let dx = (tx as i32 - fx).abs();
+        let dy = (ty as i32 - fy).abs();
+        if dx > range || dy > range {
+            return None;
+        }
+        // Trace straight flight path from trebuchet to target; if the first wall cell hit is
+        // an unbreakable tall tower/bastion (`elevation >= 4`), refuse to waste rocks on it!
+        let steps = dx.max(dy).max(1);
+        for s in 1..=steps {
+            let sx = (fx + (tx as i32 - fx) * s / steps).clamp(0, DIM as i32 - 1) as usize;
+            let sy = (fy + (ty as i32 - fy) * s / steps).clamp(0, DIM as i32 - 1) as usize;
+            let c = self.field.at(sx, sy);
+            if crate::siege::shot_damages_wall(&c) {
+                if c.elevation >= crate::missile::WALL_TOO_HIGH {
+                    return None;
+                }
+                break;
+            }
+        }
+        Some((tx as u8, ty as u8))
     }
 
     fn reload_tick(&mut self, i: usize) {

@@ -1636,10 +1636,19 @@ fn draw_crossbow_bolt(p: &mut Pixmap, wx: f32, wy: f32, sx_sign: f32, deg: f32) 
             None,
         );
     }
-    if let Some(c) = PathBuilder::from_circle(tip.0, tip.1, 1.3) {
+    // Sharp forged steel crossbow quarrel bodkin point (not a white circle!)
+    let tl = xf(11.4, -2.0);
+    let tr = xf(11.4, 1.0);
+    let tp = xf(15.2, -0.5);
+    let mut qp = PathBuilder::new();
+    qp.move_to(tp.0, tp.1);
+    qp.line_to(tl.0, tl.1);
+    qp.line_to(tr.0, tr.1);
+    qp.close();
+    if let Some(path) = qp.finish() {
         let mut paint = Paint { anti_alias: true, ..Paint::default() };
-        paint.set_color(Color::from_rgba8(236, 242, 250, 255));
-        p.fill_path(&c, &paint, FillRule::Winding, t, None);
+        paint.set_color(Color::from_rgba8(186, 194, 206, 255));
+        p.fill_path(&path, &paint, FillRule::Winding, t, None);
     }
 }
 

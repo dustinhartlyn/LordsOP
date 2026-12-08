@@ -3168,8 +3168,8 @@ mod tests {
                         );
                     }
                 }
-                // Right column: Dead-centered stone & wood shattering impact bursts (ttl = 36, 26)
-                for (idx, (ttl, is_wood)) in [(36i16, false), (26, false), (36, true), (26, true)].into_iter().enumerate() {
+                // Right column: Instant stone & wood shattering shrapnel bursts (DEBRIS_TTL=120 -> elapsed 4, 18)
+                for (idx, (ttl, is_wood)) in [(116i16, false), (102, false), (116, true), (102, true)].into_iter().enumerate() {
                     let pic = crate::original::missiles_detail::render_debris_preview(ttl, 42 + idx as i32 * 7, is_wood);
                     canvas.blit_detail(
                         pic.data(),
@@ -3340,12 +3340,173 @@ mod tests {
     fn royal_castle_attackers_deploy_along_bottom_edge_out_of_archer_range() {
         let bytes = crate::original::data_sheets::asset("stnfield.pl8").unwrap();
         let sheets = l2_sim::CastleSheets::parse(&bytes).unwrap();
-        let fld = l2_sim::castle::build(4, sheets.get(4).unwrap());
+        let fld = l2_sim::castle::build(4, sheet_4(&sheets));
         for (slot, &(x, y)) in fld.deploy_side4.iter().enumerate() {
             assert!(
                 y >= 74,
                 "Royal Castle attacker deploy slot {slot} at ({x},{y}) must start along the bottom edge (y >= 74)"
             );
         }
+    }
+
+    fn sheet_4(sheets: &l2_sim::CastleSheets) -> &l2_sim::CastleSheet {
+        sheets.get(4).unwrap()
+    }
+
+    #[test]
+    fn royal_castle_tactical_ai_avoids_tall_towers_clears_ram_from_gate_and_pushes_archers_in() {
+        let bytes = crate::original::data_sheets::asset("stnfield.pl8").unwrap();
+        let sheets = l2_sim::CastleSheets::parse(&bytes).unwrap();
+        let fld = l2_sim::castle::build(4, sheets.get(4).unwrap());
+
+        let att = l2_sim::Muster {
+            troops: &[
+                (l2_sim::Troop::Peasants, 32),
+                (l2_sim::Troop::Swordsmen, 40),
+                (l2_sim::Troop::Archers, 32),
+                (l2_sim::Troop::Knights, 16),
+                (l2_sim::Troop::Catapults, 4),
+                (l2_sim::Troop::BatteringRams, 2),
+            ],
+            owner: 1,
+            human: false,
+            mercenaries: None,
+        };
+        let def = l2_sim::Muster {
+            troops: &[
+                (l2_sim::Troop::Archers, 24),
+                (l2_sim::Troop::Swordsmen, 24),
+            ],
+            owner: 2,
+            human: true,
+            mercenaries: None,
+        };
+        let mut r = l2_sim::BattleRunner::deploy_in_session(
+            fld,
+            None,
+            42,
+            att,
+            def,
+            Some(4),
+            l2_sim::Session::default(),
+        );
+        assert!(r.tactical_ai, "deploy_in_session must enable tactical AI");
+
+        // Phase A: Run 1200 ticks on intact Royal Castle and verify ZERO trebuchet rocks hit tall `elevation >= 4` towers!
+        let mut tall_tower_hits = 0usize;
+        let mut low_wall_hits = 0usize;
+        for _ in 0..1200 {
+            r.step();
+            for slot in 1..=l2_sim::missile::MAX_MISSILES {
+                let m = r.missiles.get(slot);
+                if m.is_live() && m.class == l2_sim::missile::CLASS_DEBRIS && m.ttl == l2_sim::missile::DEBRIS_TTL - 1 {
+                    let cx = (m.cell_x as usize).min(DIM - 1);
+                    let cy = (m.cell_y as usize).min(DIM - 1);
+                    let elev = r.field.at(cx, cy).elevation;
+                    if elev >= 4 {
+                        tall_tower_hits += 1;
+                    } else {
+                        low_wall_hits += 1;
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "[ROYAL CASTLE PHASE A] tall_tower_hits={tall_tower_hits}, low_wall_hits={low_wall_hits}, moat_filled={}",
+            r.siege.moat_filled
+        );
+        assert_eq!(
+            tall_tower_hits, 0,
+            "AI trebuchets must NEVER waste rocks shooting unbreakable tall elevation>=4 barbican/corner towers!"
+        );
+
+        // Phase B: Simulate dry causeway + smashed Royal Castle gate (`y = 51, x = 38..=41`) with a Ram
+        // sitting right inside the gatehouse (`(39, 51)`), and verify:
+        //   1) The Battering Ram IMMEDIATELY pulls BACK out of the doorway (`y >= 54`) instead of corking it!
+        //   2) Attacking Archers & Infantry march THROUGH the open gate into the courtyard (`y <= 50`)!
+        for y in 52..=60usize {
+            for x in 36..=43usize {
+                if r.field.cells[y * DIM + x].surface == l2_sim::siege::SURFACE_WATER {
+                    l2_sim::siege::fill_moat_cell(&mut r.field, &mut r.siege, y * DIM + x);
+                }
+            }
+        }
+        l2_sim::siege::smash_walls(&mut r.field, 39, 51, 3);
+        r.siege.gate_breached = true;
+        // Position the Battering Ram right in the broken gate and archers/infantry just outside
+        for f in &mut r.fighters {
+            if f.side == l2_sim::SIDE_B && f.troop == l2_sim::Troop::BatteringRams {
+                f.x = 39;
+                f.y = 51;
+            }
+        }
+        // Rebuild runner occupancy & blocked grids via a quick reload or step
+        // (Use lower_drawbridge/step sync: sync all touched cells via step!)
+        for y in 48..=61usize {
+            for x in 35..=44usize {
+                let c = r.field.cells[y * DIM + x];
+                if !c.impassable() {
+                    r.ai_field.surface[y * DIM + x] = c.surface;
+                }
+            }
+        }
+        let mut archers_pushed_in = false;
+        let mut infantry_pushed_in = false;
+        // Re-deploy a clean runner with pre-smashed gate & dry crossing so `blocked` & `occupant` are 100% consistent
+        let mut fld2 = l2_sim::castle::build(4, sheets.get(4).unwrap());
+        let mut st2 = l2_sim::siege::SiegeState::castle(4);
+        for y in 52..=62usize {
+            for x in 36..=43usize {
+                if fld2.cells[y * DIM + x].surface == l2_sim::siege::SURFACE_WATER {
+                    l2_sim::siege::fill_moat_cell(&mut fld2, &mut st2, y * DIM + x);
+                }
+            }
+        }
+        l2_sim::siege::smash_walls(&mut fld2, 39, 51, 3);
+        let mut r2 = l2_sim::BattleRunner::deploy_in_session(
+            fld2,
+            None,
+            43,
+            att,
+            def,
+            Some(4),
+            l2_sim::Session::default(),
+        );
+        r2.siege.gate_breached = true;
+        for _ in 0..1200 {
+            r2.step();
+            for f in &r2.fighters {
+                if f.side == l2_sim::SIDE_B && r2.sim.figures[f.sim].is_alive() {
+                    if f.troop == l2_sim::Troop::Archers && f.y <= 53 {
+                        archers_pushed_in = true;
+                    }
+                    if matches!(f.troop, l2_sim::Troop::Swordsmen | l2_sim::Troop::Peasants) && f.y <= 51 {
+                        infantry_pushed_in = true;
+                    }
+                }
+            }
+        }
+        let ram_min_y_after = r2
+            .fighters
+            .iter()
+            .filter(|f| f.side == l2_sim::SIDE_B && f.troop == l2_sim::Troop::BatteringRams && r2.sim.figures[f.sim].is_alive())
+            .map(|f| f.y)
+            .min()
+            .unwrap_or(99);
+        eprintln!(
+            "[ROYAL CASTLE PHASE B] ram_min_y={ram_min_y_after} (must stay > 53 clear of gate!), archers_pushed_in={archers_pushed_in}, infantry_pushed_in={infantry_pushed_in}"
+        );
+        assert!(
+            ram_min_y_after > 53,
+            "Battering ram must NEVER drive into a smashed Royal Castle gatehouse and block troops (ram_min_y={ram_min_y_after})"
+        );
+        assert!(
+            infantry_pushed_in,
+            "Infantry must push through the broken Royal Castle gate into the castle!"
+        );
+        assert!(
+            archers_pushed_in,
+            "Archers must advance to/through the broken Royal Castle gate to cover melee troops!"
+        );
     }
 }

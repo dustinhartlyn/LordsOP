@@ -361,115 +361,148 @@ fn hash_f(n: i32, seed: i32) -> f32 {
     (h & 0xffff) as f32 * (1.0 / 65535.0)
 }
 
-/// Dramatic, stationary shattering masonry / splintering timber impact destruction!
-/// Stays 100% anchored on the exact wall/gate impact point (NEVER floats away), blasting jagged
-/// torn stone blocks or splintered oak planks, fine chips, fracture lines, and shock dust outward!
+/// Instantaneous, photorealistic shattering masonry / splintering timber impact destruction!
+/// `l2_sim::missile::DEBRIS_TTL` starts at 120 and counts down to 0, so `elapsed = 120 - ttl`
+/// fires IMMEDIATELY on frame 0 with ZERO delay — blasting 30 high-velocity jagged rock chunks
+/// (or torn oak splinters) along ballistic gravity arcs ahead of an expanding dust shockwave!
 fn draw_debris(pix: &mut Pixmap, t: Transform, _tick: i16, ttl: i16, seed: i32, is_wood: bool) {
-    let life = (f32::from(ttl) / 40.0).clamp(0.0, 1.0);
-    let age = (1.0 - life).clamp(0.0, 1.0);
-    let expand = age.powf(0.45); // explosive initial shatter velocity!
-    let dust_alpha = (1.0 - age * age).clamp(0.0, 1.0);
+    // DEBRIS_TTL = 0x78 (120). Impact starts at ttl = 120 (elapsed = 0) and finishes by elapsed = 48!
+    let elapsed = (120.0 - f32::from(ttl)).clamp(0.0, 120.0);
+    if elapsed >= 50.0 {
+        return;
+    }
+    let age = (elapsed / 44.0).clamp(0.0, 1.0);
+    // Explosive initial kinetic launch curve for shrapnel vs slower billowing dust cloud
+    let shrap_t = age.powf(0.55);
+    let dust_t = age.powf(0.68);
+    let dust_alpha = (1.0 - (elapsed / 50.0).powf(1.5)).clamp(0.0, 1.0);
 
-    // 1. Sharp dark crater/fracture flash + radial tear lines right on impact (`age < 0.40`)
-    if age < 0.42 {
-        let f = (1.0 - age / 0.42).clamp(0.0, 1.0);
+    // 1. Instant kinetic shock flash & jagged radial fracture crack rays on frames 0..10
+    if elapsed < 11.0 {
+        let f = (1.0 - elapsed / 11.0).clamp(0.0, 1.0);
         radial_glow(
             pix,
             t,
             HALF,
             HALF,
-            4.5 + expand * 7.5,
-            if is_wood { [78, 50, 28, (180.0 * f) as u8] } else { [54, 50, 44, (170.0 * f) as u8] },
-            [40, 36, 32, 0],
+            4.2 + shrap_t * 6.5,
+            if is_wood { [224, 182, 118, (165.0 * f) as u8] } else { [242, 236, 220, (175.0 * f) as u8] },
+            [180, 170, 152, 0],
         );
-        // Jagged impact crack/splinter rays tearing outward from center
-        for r in 0..7 {
-            let a = (r as f32 * 0.897) + (hash_f(r, seed + 5) - 0.5) * 0.4;
-            let len = (5.0 + hash_f(r, seed + 9) * 9.0) * expand;
+        for r in 0..9 {
+            let a = (r as f32 * 0.698) + (hash_f(r, seed + 5) - 0.5) * 0.35;
+            let len = (6.0 + hash_f(r, seed + 9) * 11.5) * (0.35 + 0.65 * shrap_t);
             stroke_line(
                 pix,
                 t,
-                (HALF + a.cos() * 2.0, HALF + a.sin() * 2.0),
+                (HALF + a.cos() * 1.5, HALF + a.sin() * 1.5),
                 (HALF + a.cos() * len, HALF + a.sin() * len),
-                1.1,
-                if is_wood { [186, 146, 92, (205.0 * f) as u8] } else { [224, 216, 198, (215.0 * f) as u8] },
+                1.05,
+                if is_wood { [186, 146, 92, (215.0 * f) as u8] } else { [230, 224, 210, (220.0 * f) as u8] },
             );
         }
     }
 
-    // 2. Ground-hugging pulverized limestone/wood dust burst anchored squarely on center
-    for i in 0..6 {
-        let ang = (i as f32 * 1.047) + (hash_f(i, seed + 11) - 0.5) * 0.45;
-        let reach = (1.2 + hash_f(i, seed + 23) * 5.2) * expand;
+    // 2. Secondary translucent pulverized limestone / wood dust plume expanding behind shrapnel
+    for i in 0..7 {
+        let ang = (i as f32 * 0.897) + (hash_f(i, seed + 11) - 0.5) * 0.45;
+        let reach = (1.8 + hash_f(i, seed + 23) * 8.5) * dust_t;
         let px = HALF + ang.cos() * reach;
         let py = HALF + ang.sin() * reach;
-        let rad = (3.4 + hash_f(i, seed + 41) * 2.8) * (0.50 + 0.65 * expand);
-        let a = ((84.0 + hash_f(i, seed + 71) * 34.0) * dust_alpha).clamp(0.0, 128.0) as u8;
+        let rad = (3.6 + hash_f(i, seed + 41) * 3.6) * (0.45 + 0.85 * dust_t);
+        let a = ((72.0 + hash_f(i, seed + 71) * 28.0) * dust_alpha).clamp(0.0, 108.0) as u8;
         let col = if is_wood {
-            [148, 124, 92, a]
+            [142, 118, 86, a]
         } else {
-            [198, 192, 178, a]
+            [196, 190, 176, a]
         };
         radial_glow(pix, t, px, py, rad, col, [col[0], col[1], col[2], 0]);
     }
 
-    // 3. 24 violent shattering rock boulders / torn oak plank shards blasting radially outward!
-    let shard_alpha = (1.0 - (age * 1.04).powi(3)).clamp(0.0, 1.0);
-    for i in 0..24 {
-        let ang = (i as f32 * (std::f32::consts::TAU / 24.0)) + (hash_f(i, seed + 101) - 0.5) * 0.30;
-        let speed = 6.0 + hash_f(i, seed + 113) * 19.5;
-        let dist = speed * expand;
-        let x = HALF + ang.cos() * dist;
-        let y = HALF + ang.sin() * dist;
-        let sz = if i < 8 {
-            // Large heavy torn masonry chunks / thick snapped oak beams
-            2.4 + hash_f(i, seed + 139) * 2.2
+    // 3. 30 FAST-FLYING JAGGED BROKEN ROCK SHRAPNEL / TORN OAK SPLINTERS with ballistic arcs!
+    let shard_alpha = (1.0 - (age * 1.05).powi(4)).clamp(0.0, 1.0);
+    if shard_alpha <= 0.01 {
+        return;
+    }
+    for i in 0..30 {
+        let ang = (i as f32 * (std::f32::consts::TAU / 30.0)) + (hash_f(i, seed + 101) - 0.5) * 0.34;
+        // High-speed fast shrapnel flying well beyond the dust cloud!
+        let speed = if i < 12 {
+            9.5 + hash_f(i, seed + 113) * 16.5 // heavy angular broken rock slabs
         } else {
-            // Sharp flying stone chips & jagged wood splinters
-            1.0 + hash_f(i, seed + 139) * 1.4
+            14.0 + hash_f(i, seed + 113) * 15.5 // razor-sharp high-velocity rock chips!
         };
-        let tumble = hash_f(i, seed + 151) * std::f32::consts::TAU + age * (4.5 + hash_f(i, seed + 163) * 6.0);
+        let dist = speed * shrap_t;
+        // Ballistic loft + gravity drop so shrapnel genuinely flies up off the impact and falls!
+        let loft_peak = 3.5 + hash_f(i, seed + 127) * 6.5;
+        let alt = (4.0 * loft_peak * age * (1.0 - age)).max(0.0);
+        let gx = HALF + ang.cos() * dist;
+        let gy = HALF + ang.sin() * dist;
+        let x = gx;
+        let y = gy - alt;
 
-        // Grounded contact shadow beneath each flying chunk
-        if let Some(sh) = PathBuilder::from_circle(x + 1.5, y + 1.7, sz * 0.72) {
-            fill_rgba(pix, t, &sh, [18, 16, 14, (112.0 * shard_alpha) as u8]);
+        let sz = if i < 10 {
+            2.3 + hash_f(i, seed + 139) * 2.1
+        } else if i < 20 {
+            1.3 + hash_f(i, seed + 139) * 1.2
+        } else {
+            0.75 + hash_f(i, seed + 139) * 0.85
+        };
+        let tumble = hash_f(i, seed + 151) * std::f32::consts::TAU
+            + age * (6.5 + hash_f(i, seed + 163) * 8.5);
+
+        // Ground shadow offset proportionally to shard height above ground (`alt`)
+        if let Some(sh) = PathBuilder::from_circle(gx + 1.2 + alt * 0.25, gy + 1.4 + alt * 0.15, sz * 0.68) {
+            fill_rgba(pix, t, &sh, [16, 14, 12, (95.0 * shard_alpha) as u8]);
         }
 
+        // Sharp irregular jagged polygon (5-sided fractured rock / 4-sided jagged timber splinter)
         let mut pb = PathBuilder::new();
         let verts = if is_wood { 4 } else { 5 };
+        let mut pts = [(0.0f32, 0.0f32); 5];
         for v in 0..verts {
             let va = tumble + v as f32 * (std::f32::consts::TAU / verts as f32);
             let rx = if is_wood {
-                // Elongated jagged torn wooden plank splinters!
-                if v % 2 == 0 { sz * 2.45 } else { sz * 0.42 }
+                if v % 2 == 0 { sz * 2.8 } else { sz * 0.38 }
             } else {
-                // Sharp angular fractured limestone chunks!
-                sz * (0.55 + 0.65 * hash_f(i * 7 + v, seed + 173))
+                // Sharp jagged asymmetrical fractured stone facets!
+                let spike = if v % 2 == 0 { 1.35 } else { 0.58 };
+                sz * spike * (0.65 + 0.55 * hash_f(i * 7 + v, seed + 173))
             };
             let vx = x + va.cos() * rx;
             let vy = y + va.sin() * rx;
+            pts[v as usize] = (vx, vy);
             if v == 0 { pb.move_to(vx, vy); } else { pb.line_to(vx, vy); }
         }
         pb.close();
         if let Some(path) = pb.finish() {
-            let a = (252.0 * shard_alpha) as u8;
-            let col = if is_wood {
+            let a = (255.0 * shard_alpha) as u8;
+            let (base_col, hi_col) = if is_wood {
                 match i % 3 {
-                    0 => [164, 126, 78, a], // fresh pale splintered heartwood
-                    1 => [96, 64, 38, a],   // weathered dark oak beam
-                    _ => [58, 42, 32, a],   // charred/dark bark & iron shard
+                    0 => ([158, 120, 72, a], [202, 166, 114, a]),
+                    1 => ([94, 62, 36, a], [134, 96, 62, a]),
+                    _ => ([56, 40, 28, a], [88, 66, 48, a]),
                 }
             } else {
                 match i % 4 {
-                    0 => [202, 196, 182, a], // freshly sheared sunlit limestone
-                    1 => [156, 150, 138, a], // medium grey ashlar block
-                    2 => [114, 108, 98, a],  // shaded rock chunk
-                    _ => [74, 70, 64, a],    // dark mortar & granite chip
+                    0 => ([182, 176, 164, a], [228, 224, 212, a]),
+                    1 => ([138, 132, 122, a], [186, 180, 168, a]),
+                    2 => ([102, 96, 88, a], [148, 142, 132, a]),
+                    _ => ([68, 64, 58, a], [112, 106, 98, a]),
                 }
             };
-            fill_rgba(pix, t, &path, col);
-            if i < 8 {
-                stroke_path(pix, t, &path, 0.55, [34, 30, 26, (180.0 * shard_alpha) as u8]);
+            fill_rgba(pix, t, &path, base_col);
+            // Sunlit top-left sheared stone facet on larger shrapnel for crisp 3D realism!
+            if i < 16 {
+                let mut fpb = PathBuilder::new();
+                fpb.move_to(x, y);
+                fpb.line_to(pts[0].0, pts[0].1);
+                fpb.line_to(pts[1].0, pts[1].1);
+                fpb.close();
+                if let Some(fpath) = fpb.finish() {
+                    fill_rgba(pix, t, &fpath, hi_col);
+                }
+                stroke_path(pix, t, &path, 0.45, [32, 28, 24, (165.0 * shard_alpha) as u8]);
             }
         }
     }

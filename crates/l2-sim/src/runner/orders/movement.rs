@@ -358,6 +358,10 @@ impl BattleRunner {
             self.stand(i);
             return;
         };
+        let (prev_x, prev_y, prev_facing, prev_drawn, is_siege) = {
+            let f = &self.fighters[i];
+            (f.x, f.y, f.facing, f.facing_drawn, f.troop.is_siege())
+        };
         {
             let f = &mut self.fighters[i];
             let d = facing_from_delta(next.x as i32 - f.x as i32, next.y as i32 - f.y as i32);
@@ -371,6 +375,16 @@ impl BattleRunner {
         }
         self.stand(i);
         self.enter(i, next);
+        // Prevent blocked/wedged siege engines from rapidly oscillating facing back and forth
+        // (flashing in different directions) when unable to advance a cell!
+        if is_siege
+            && self.fighters[i].x == prev_x
+            && self.fighters[i].y == prev_y
+            && self.fighters[i].anim != Motion::Attacking
+        {
+            self.fighters[i].facing = prev_facing;
+            self.fighters[i].facing_drawn = prev_drawn;
+        }
     }
 
 }
