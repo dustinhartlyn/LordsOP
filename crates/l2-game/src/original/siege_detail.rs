@@ -2234,72 +2234,139 @@ fn sample_wood_stairs(tx: i32, ty: i32, lx: usize, ly: usize, vertical_steps: bo
     w
 }
 
-/// Tumbled chaotic heap of jagged broken limestone boulders, fractured stone chunks, dark shadowed
-/// pits, and pale crushed mortar dust for catapult-collapsed walls (ZERO brick-course lines!).
+/// Disorganized, haphazardly stacked pile of shattered square & rectangular dressed ashlar castle
+/// masonry blocks lying at chaotic angles over crushed limestone mortar & dark shadowed crevices!
 #[inline]
 fn sample_rubble(tx: i32, ty: i32, wx: f32, wy: f32) -> [f32; 3] {
     let rk = art_pack::rock().sample_u8(tx, ty);
     let ea = art_pack::earth().sample_u8(tx + 23, ty + 41);
+    let grit = value_noise(wx * 18.0 + 2.3, wy * 18.0 - 4.1, 853);
+    let fine = value_noise(wx * 36.0 - 1.1, wy * 36.0 + 3.7, 863);
 
-    // Cellular Voronoi broken-stone rubble field (jagged tumbled boulders at ~14-20px scale)
-    let sx = wx * 5.2;
-    let sy = wy * 5.2;
-    let ix = sx.floor() as i32;
-    let iy = sy.floor() as i32;
-    let mut d1 = 9.0f32;
-    let mut d2 = 9.0f32;
-    let mut best_dx = 0.0f32;
-    let mut best_dy = 0.0f32;
-    let mut best_id = 0u32;
-    for dy in -1..=1 {
-        for dx in -1..=1 {
-            let cx = ix + dx;
-            let cy = iy + dy;
-            let px = cx as f32 + 0.14 + hash_f32(cx, cy, 821) * 0.72;
-            let py = cy as f32 + 0.14 + hash_f32(cx + 13, cy + 7, 827) * 0.72;
-            let vx = sx - px;
-            let vy = sy - py;
-            let d = (vx * vx + vy * vy).sqrt();
-            if d < d1 {
-                d2 = d1;
-                d1 = d;
-                best_dx = vx;
-                best_dy = vy;
-                best_id = hash_u32(cx, cy, 839);
-            } else if d < d2 {
-                d2 = d;
+    // Base bed: dark shadowed rubble voids, pulverized pale lime mortar dust & tiny stone chips
+    let bed_l = (0.44 + 0.36 * grit + 0.14 * fine).clamp(0.32, 0.96);
+    let mut rgb = [
+        (f32::from(rk[0]) * 0.42 + f32::from(ea[0]) * 0.28 + 26.0) * bed_l,
+        (f32::from(rk[1]) * 0.42 + f32::from(ea[1]) * 0.26 + 24.0) * bed_l,
+        (f32::from(rk[2]) * 0.40 + f32::from(ea[2]) * 0.22 + 21.0) * bed_l,
+    ];
+
+    // 3 overlapping layers of haphazardly tumbled broken square/rectangular ashlar blocks
+    // (bottom buried slabs -> middle stacked broken stones -> top tilted chunks casting shadows!)
+    for layer in 0..3i32 {
+        let (scale, seed_base, l_mul, sh_off) = match layer {
+            0 => (3.15f32, 907u32, 0.78f32, 0.08f32),
+            1 => (3.85f32, 941u32, 0.96f32, 0.11f32),
+            _ => (4.90f32, 977u32, 1.12f32, 0.14f32),
+        };
+        let sx = wx * scale + layer as f32 * 1.73;
+        let sy = wy * scale - layer as f32 * 2.41;
+        let gx = sx.floor() as i32;
+        let gy = sy.floor() as i32;
+
+        let mut hit_shadow = false;
+        let mut best_block: Option<(u32, [f32; 3])> = None;
+
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let cx = gx + dx;
+                let cy = gy + dy;
+                let h = hash_u32(cx, cy, seed_base);
+                // Sparse higher layers so blocks pile haphazardly with dark gaps & overlapping stacks!
+                let present = match layer {
+                    0 => (h & 7) != 0,
+                    1 => (h & 3) != 0,
+                    _ => (h & 7) < 4,
+                };
+                if !present {
+                    continue;
+                }
+                let px = cx as f32 + 0.12 + hash_f32(cx, cy, seed_base + 1) * 0.76;
+                let py = cy as f32 + 0.12 + hash_f32(cx + 11, cy + 5, seed_base + 2) * 0.76;
+                let ang = hash_f32(cx + 3, cy + 17, seed_base + 3) * std::f32::consts::TAU;
+                let (sa, ca) = ang.sin_cos();
+
+                // Dressed ashlar stone block proportions: rectangular & square blocks, some snapped in half!
+                let hw = 0.24 + hash_f32(cx + 7, cy + 19, seed_base + 4) * 0.26;
+                let hh = 0.20 + hash_f32(cx + 13, cy + 29, seed_base + 5) * 0.20;
+                // Jagged broken-corner shear plane on one end of each stone block
+                let shear_on = (h >> 4) & 3;
+                let shear_amt = 0.14 + hash_f32(cx + 23, cy + 31, seed_base + 6) * 0.24;
+
+                let test_block = |qx: f32, qy: f32| -> Option<(f32, f32, f32)> {
+                    let rx = qx - px;
+                    let ry = qy - py;
+                    let lx = rx * ca + ry * sa;
+                    let ly = -rx * sa + ry * ca;
+                    // Subtle rough chisel irregularity along the broken block face
+                    let chip = (value_noise(lx * 14.0 + cx as f32, ly * 14.0 + cy as f32, seed_base + 9) - 0.5) * 0.045;
+                    let dx_e = hw + chip - lx.abs();
+                    let dy_e = hh + chip - ly.abs();
+                    if dx_e <= 0.0 || dy_e <= 0.0 {
+                        return None;
+                    }
+                    // Jagged diagonal crack shearing off a broken corner/half of the square block
+                    let diag = match shear_on {
+                        0 => (hw + hh - shear_amt) - (lx + ly),
+                        1 => (hw + hh - shear_amt) - (-lx + ly),
+                        2 => (hw + hh - shear_amt) - (lx - ly),
+                        _ => 1.0,
+                    };
+                    if diag <= 0.0 {
+                        return None;
+                    }
+                    let edge = dx_e.min(dy_e).min(diag);
+                    Some((lx / hw, ly / hh, edge))
+                };
+
+                // Check SE drop shadow cast by this stacked block onto lower blocks/bed
+                if test_block(sx - sh_off, sy - sh_off).is_some() {
+                    hit_shadow = true;
+                }
+
+                if let Some((ux, uy, edge)) = test_block(sx, sy) {
+                    // 3D tilted flat-top ashlar stone shading + crisp sunlit NW bevel / dark SE side face!
+                    let tilt_x = (hash_f32(cx + 2, cy + 4, seed_base + 11) - 0.5) * 0.45;
+                    let tilt_y = (hash_f32(cx + 6, cy + 8, seed_base + 12) - 0.5) * 0.45;
+                    let world_nx = (ux * ca - uy * sa) * 0.35 + tilt_x;
+                    let world_ny = (ux * sa + uy * ca) * 0.35 + tilt_y;
+                    let mut bevel = (0.96 - (world_nx + world_ny) * 0.55).clamp(0.56, 1.28);
+                    // Crisp dark chiseled shadow edge along the broken perimeter
+                    if edge < 0.045 {
+                        bevel *= 0.62 + 0.38 * (edge / 0.045);
+                    }
+                    // Subtle internal hairline fracture crack across some broken blocks
+                    let crack = ((ux * 2.7 + uy * 1.9 + tilt_x * 4.0).abs() - 0.35).abs();
+                    if (h & 16) != 0 && crack < 0.04 {
+                        bevel *= 0.68;
+                    }
+
+                    let tone = 0.78 + 0.34 * ((h >> 8 & 255) as f32 / 255.0);
+                    let warm = (((h >> 16 & 255) as f32 / 255.0) - 0.5) * 16.0;
+                    let stone_l = (f32::from(rk[0]) * 0.36 + f32::from(rk[1]) * 0.48 + f32::from(rk[2]) * 0.16)
+                        * (0.76 + 0.30 * grit + 0.10 * fine);
+                    let col = [
+                        (stone_l * 1.03 + 26.0 + warm) * tone * bevel * l_mul,
+                        (stone_l * 1.00 + 24.0 + warm * 0.65) * tone * bevel * l_mul,
+                        (stone_l * 0.96 + 20.0 - warm * 0.35) * tone * bevel * l_mul,
+                    ];
+                    if best_block.is_none_or(|(bh, _)| h > bh) {
+                        best_block = Some((h, col));
+                    }
+                }
             }
+        }
+
+        if let Some((_, col)) = best_block {
+            rgb = col;
+        } else if hit_shadow {
+            rgb[0] *= 0.52;
+            rgb[1] *= 0.52;
+            rgb[2] *= 0.54;
         }
     }
 
-    // Crevice gap between tumbled stone boulders (`edge = d2 - d1`)
-    let edge = (d2 - d1).clamp(0.0, 1.0);
-    let is_boulder = (best_id & 7) != 0; // ~87% angular broken rock chunks, ~13% crushed mortar dust pits
-    let grit = value_noise(wx * 14.0 + 1.9, wy * 14.0 - 3.7, 853);
-
-    // Pale dusty pulverized limestone mortar & grit lying in the gaps between rubble chunks
-    let dust = [
-        f32::from(rk[0]) * 0.45 + f32::from(ea[0]) * 0.25 + 32.0,
-        f32::from(rk[1]) * 0.45 + f32::from(ea[1]) * 0.23 + 30.0,
-        f32::from(rk[2]) * 0.45 + f32::from(ea[2]) * 0.19 + 26.0,
-    ];
-
-    if !is_boulder || edge < 0.09 {
-        let pit = 0.56 + 0.36 * smoothstep(0.0, 0.12, edge);
-        return [dust[0] * pit, dust[1] * pit, dust[2] * pit];
-    }
-
-    // 3D NW->SE faceted broken limestone boulder shading (completely irregular, zero mortar grid!)
-    let facet = (-best_dx - best_dy) * 0.85;
-    let chunk_var = 0.72 + 0.42 * ((best_id >> 8 & 255) as f32 / 255.0);
-    let warm = (((best_id >> 16 & 255) as f32 / 255.0) - 0.5) * 14.0;
-    let bevel = (0.94 + facet * 0.42).clamp(0.58, 1.28) * smoothstep(0.07, 0.18, edge);
-    let stone_l = (f32::from(rk[0]) * 0.35 + f32::from(rk[1]) * 0.50 + f32::from(rk[2]) * 0.15)
-        * (0.78 + 0.30 * grit);
-    let r = (stone_l * 1.02 + 24.0 + warm) * chunk_var * bevel;
-    let g = (stone_l * 1.00 + 22.0 + warm * 0.7) * chunk_var * bevel;
-    let b = (stone_l * 0.96 + 18.0 - warm * 0.4) * chunk_var * bevel;
-    [r, g, b]
+    rgb
 }
 
 fn render_siege_rect(
@@ -3051,6 +3118,7 @@ mod tests {
                 (2, 31, 38, "closeup_2_keep_stairs_and_barbican"),
                 (3, 19, 17, "closeup_3_stone_nw_dome_moat_stairs"),
                 (4, 12, 9, "closeup_4_royal_nw_dome_moat_rampart"),
+                (4, 32, 20, "closeup_4_royal_inner_citadel_north_door"),
                 (4, 32, 43, "closeup_4_royal_barbican_domes_drawbridge"),
             ];
             std::fs::create_dir_all(&dir).unwrap();
@@ -3067,8 +3135,8 @@ mod tests {
                 out.extend_from_slice(&rgb);
                 std::fs::write(std::path::PathBuf::from(&dir).join(format!("{name}.ppm")), out).unwrap();
             }
-            // Closeup 5: Royal Castle collapsed rubble (zero brick courses!), black-rimmed top-down
-            // burning oil pool, progressive wall damage, and seamless wet moat mud!
+            // Closeup 5: Royal Castle haphazard broken ashlar block rubble, flush moat & wet mud,
+            // black-rimmed top-down burning oil pool, and progressive wall damage!
             {
                 let sheet = sheets.get(4).unwrap();
                 let mut fld = l2_sim::castle::build(4, sheet);
@@ -3076,41 +3144,41 @@ mod tests {
                 st.is_siege = true;
                 st.castle_level = 4;
                 CACHE.with(|slot| *slot.borrow_mut() = None);
-                let cam = Camera::clamped(25, 45);
+                let cam = Camera::clamped(23, 43);
                 let _ = render_to_buf(&fld, &st, cam, Ground::Stone, Colour::Red, 1);
 
-                // Seamless wet moat fill + progressive directional digging mounds
-                for y in 54..=58usize {
-                    for x in 28..=34usize {
+                // Seamless wet moat fill + progressive directional digging mounds on the flush moat (`y = 48..=53`)
+                for y in 48..=53usize {
+                    for x in 24..=30usize {
                         let idx = y * DIM + x;
                         if fld.cells[idx].surface == siege::SURFACE_WATER {
-                            if x <= 31 && y >= 55 {
+                            if x <= 26 && y >= 50 {
                                 siege::fill_moat_cell(&mut fld, &mut st, idx);
-                            } else if y == 54 && x <= 31 {
+                            } else if y == 49 && x <= 26 {
                                 fld.cells[idx].terrain = id::WATER + 6;
-                            } else if x == 32 && y >= 55 {
+                            } else if x == 27 && y >= 50 {
                                 fld.cells[idx].terrain = id::WATER + 8;
                             }
                         }
                     }
                 }
-                // Progressive catapult damage + 2x2 collapsed rubble breach along southern wall
+                // Progressive catapult damage + 2x2 collapsed haphazard ashlar block rubble breach along south wall
                 for (dx, dmg) in [(0usize, 4u8), (1, 10), (2, 14)] {
                     for ry in 45..=47usize {
-                        let idx = ry * DIM + (26 + dx);
+                        let idx = ry * DIM + (24 + dx);
                         if fld.cells[idx].elevation >= 2 {
                             fld.cells[idx].terrain = id::OPEN + dmg;
                         }
                     }
                 }
                 for ry in 46..=47usize {
-                    for rx in 29..=30usize {
+                    for rx in 27..=28usize {
                         siege::collapse_wall(&mut fld, &mut st, ry * DIM + rx);
                     }
                 }
 
-                // Top-down burning oil pool with black spilled-oil perimeter over stone & grass!
-                for &(bx, by) in &[(34usize, 50usize), (35, 50), (36, 50), (35, 51), (36, 51), (34, 51)] {
+                // Top-down burning oil pool with black spilled-oil perimeter over grass & courtyard!
+                for &(bx, by) in &[(25usize, 54usize), (26, 54), (27, 54), (25, 55), (26, 55), (27, 55)] {
                     fld.cells[by * DIM + bx].surface = fire::SURFACE_BURNING;
                 }
 
@@ -3359,6 +3427,44 @@ mod tests {
         let sheets = l2_sim::CastleSheets::parse(&bytes).unwrap();
         let fld = l2_sim::castle::build(4, sheets.get(4).unwrap());
 
+        // Verify Royal Castle architectural layout invariants:
+        // 1) No stairs directly inside the outer barbican gatehouse (`y = 48, x = 36..=43`):
+        //    only solid flanking masonry (`impassable()`) and flat bailey floor (`elevation == 0`).
+        for x in 36..=43usize {
+            let c = fld.at(x, 48);
+            assert!(
+                c.impassable() || c.elevation == 0,
+                "Royal Castle outer barbican gatehouse ({x}, 48) must NOT have stairs (elev={}, impassable={})!",
+                c.elevation,
+                c.impassable()
+            );
+        }
+        // 2) Moat is 100% FLUSH against the outer south curtain wall (`y = 48` right below `y = 47` wall).
+        for x in 24..=29usize {
+            assert_eq!(
+                fld.at(x, 48).surface,
+                l2_sim::siege::SURFACE_WATER,
+                "Royal Castle moat must sit flush against south outer wall at ({x}, 48)!"
+            );
+        }
+        // 3) Inner citadel door (`y = 21`) & stairs (`y = 22`) are on the NORTH side opposite the
+        //    SOUTH Keep flag (`y = 33`), while the south inner citadel wall (`y = 34`) is sealed solid!
+        let keep_idx = fld
+            .cells
+            .iter()
+            .position(|c| c.flags & l2_sim::siege::FLAG_KEEP != 0)
+            .expect("Keep flag");
+        let keep_y = keep_idx / DIM;
+        assert_eq!(keep_y, 33, "Royal Castle Keep flag should be on the south side of inner citadel");
+        assert!(
+            (38..=41).all(|x| !fld.at(x, 22).impassable() && fld.at(x, 22).elevation > 0),
+            "Royal Castle inner citadel north stairs (`y = 22`) must be passable elevated stairs"
+        );
+        assert!(
+            (38..=41).all(|x| fld.at(x, 34).impassable()),
+            "Royal Castle inner citadel south wall (`y = 34`) must be sealed solid opposite the north door"
+        );
+
         let att = l2_sim::Muster {
             troops: &[
                 (l2_sim::Troop::Peasants, 32),
@@ -3473,8 +3579,15 @@ mod tests {
             l2_sim::Session::default(),
         );
         r2.siege.gate_breached = true;
+        let mut breached_wall_hits = 0usize;
         for _ in 0..1200 {
             r2.step();
+            for slot in 1..=l2_sim::missile::MAX_MISSILES {
+                let m = r2.missiles.get(slot);
+                if m.is_live() && m.class == l2_sim::missile::CLASS_DEBRIS && m.ttl == l2_sim::missile::DEBRIS_TTL - 1 {
+                    breached_wall_hits += 1;
+                }
+            }
             for f in &r2.fighters {
                 if f.side == l2_sim::SIDE_B && r2.sim.figures[f.sim].is_alive() {
                     if f.troop == l2_sim::Troop::Archers && f.y <= 53 {
@@ -3494,7 +3607,11 @@ mod tests {
             .min()
             .unwrap_or(99);
         eprintln!(
-            "[ROYAL CASTLE PHASE B] ram_min_y={ram_min_y_after} (must stay > 53 clear of gate!), archers_pushed_in={archers_pushed_in}, infantry_pushed_in={infantry_pushed_in}"
+            "[ROYAL CASTLE PHASE B] ram_min_y={ram_min_y_after} (must stay > 53 clear of gate!), archers_pushed_in={archers_pushed_in}, infantry_pushed_in={infantry_pushed_in}, breached_wall_hits={breached_wall_hits}"
+        );
+        assert_eq!(
+            breached_wall_hits, 0,
+            "Trebuchets must cease demolishing walls once the castle already has an open dry breach!"
         );
         assert!(
             ram_min_y_after > 53,

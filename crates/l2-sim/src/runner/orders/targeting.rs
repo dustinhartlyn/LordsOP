@@ -63,9 +63,10 @@ impl BattleRunner {
         }
     }
 
-    /// Ordered masonry/gate cell within catapult range, if any.
-    /// Rejects already-collapsed/open cells, unbreakable high towers (`elevation >= 4`),
-    /// and any shot whose straight flight path would first slam into an unbreakable tall tower!
+    /// Ordered masonry wall cell within catapult range, if any.
+    /// Rejects wooden doors/drawbridges (`elevation == 0` / `FLAG_DRAWBRIDGE`), already-collapsed/open
+    /// cells, unbreakable high towers (`elevation >= 4`), and any shot whose flight corridor (with a
+    /// 1-cell lateral margin matching octant sub-stepping) would clip an unbreakable tall tower!
     fn catapult_wall_target(&self, i: usize, range: i32) -> Option<(u8, u8)> {
         let u = self.unit_of(i);
         if u == 0 || u > MAX_UNITS {
@@ -74,7 +75,9 @@ impl BattleRunner {
         let (tx, ty) = self.unit_dest(u);
         let cell = self.field.at(tx as usize, ty as usize);
         if !crate::siege::shot_damages_wall(&cell)
+            || cell.elevation == 0
             || cell.elevation >= crate::missile::WALL_TOO_HIGH
+            || cell.flags & crate::siege::FLAG_DRAWBRIDGE != 0
             || cell.surface == crate::siege::SURFACE_COLLAPSED
             || cell.surface == crate::siege::SURFACE_BAILEY
         {
@@ -87,18 +90,28 @@ impl BattleRunner {
         if dx > range || dy > range {
             return None;
         }
-        // Trace straight flight path from trebuchet to target; if the first wall cell hit is
-        // an unbreakable tall tower/bastion (`elevation >= 4`), refuse to waste rocks on it!
+        // Trace straight flight path from trebuchet to target (including ±1 lateral safety corridor
+        // before the target cell so octant sub-steps can NEVER clip an adjacent tall tower corner!)
         let steps = dx.max(dy).max(1);
         for s in 1..=steps {
-            let sx = (fx + (tx as i32 - fx) * s / steps).clamp(0, DIM as i32 - 1) as usize;
-            let sy = (fy + (ty as i32 - fy) * s / steps).clamp(0, DIM as i32 - 1) as usize;
-            let c = self.field.at(sx, sy);
+            let sx = (fx + (tx as i32 - fx) * s / steps).clamp(0, DIM as i32 - 1);
+            let sy = (fy + (ty as i32 - fy) * s / steps).clamp(0, DIM as i32 - 1);
+            let c = self.field.at(sx as usize, sy as usize);
             if crate::siege::shot_damages_wall(&c) {
                 if c.elevation >= crate::missile::WALL_TOO_HIGH {
                     return None;
                 }
                 break;
+            }
+            // Check ±1 lateral clearance on intermediate flight cells for tall unbreakable towers
+            if s < steps {
+                for (ox, oy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    let nx = (sx + ox).clamp(0, DIM as i32 - 1) as usize;
+                    let ny = (sy + oy).clamp(0, DIM as i32 - 1) as usize;
+                    if self.field.at(nx, ny).elevation >= crate::missile::WALL_TOO_HIGH {
+                        return None;
+                    }
+                }
             }
         }
         Some((tx as u8, ty as u8))

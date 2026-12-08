@@ -478,7 +478,69 @@ impl BattleRunner {
             entry_point
         };
 
-        // 5) Count units by role so we allocate a coordinated combined-arms plan!
+        // 5) Compute UNIFIED ARMY STRATEGY for inside-castle & trebuchet re-evaluation!
+        let inside_friends: Vec<&UnitInfo> = friends
+            .iter()
+            .filter(|u| self.is_inside_castle(u.x, u.y))
+            .collect();
+        let outside_stormers: Vec<&UnitInfo> = friends
+            .iter()
+            .filter(|u| {
+                matches!(u.role, Role::Peasant | Role::AntiCav | Role::HeavyMelee | Role::Cavalry)
+                    && !self.is_inside_castle(u.x, u.y)
+            })
+            .collect();
+        let all_outside_trapped = inside_friends.is_empty()
+            && outside_stormers.len() >= 2
+            && self.tick >= 400
+            && outside_stormers.iter().all(|u| self.is_unit_stuck_in_choke(u.id));
+        // Re-evaluate whether trebuchets still need to break walls:
+        // Once a valid dry entry exists (and outside troops aren't completely trapped with zero troops inside),
+        // STOP demolishing walls!
+        let trebuchets_need_breach = !has_dry_entry || all_outside_trapped;
+
+        // Locate any inner keep/citadel doorway (e.g. Royal Castle's NORTH inner rampart door)
+        // so the unified army marches AROUND the inner rampart to the door instead of banging into its back wall!
+        let inner_door = self.find_inner_keep_door(keep);
+
+        // Unified inside-castle decision: either WIPE OUT threatening defenders TOGETHER as one army,
+        // or ALL-OUT UNIFIED PUSH around to the inner door & Keep flag!
+        let inside_enemies: Vec<&UnitInfo> = enemies
+            .iter()
+            .filter(|e| self.is_inside_castle(e.x, e.y))
+            .collect();
+        let vanguard = if !inside_friends.is_empty() {
+            let sx: i32 = inside_friends.iter().map(|u| u.x).sum();
+            let sy: i32 = inside_friends.iter().map(|u| u.y).sum();
+            (sx / inside_friends.len() as i32, sy / inside_friends.len() as i32)
+        } else {
+            entry_point
+        };
+        // Pick ONE shared army focus enemy inside the castle when defenders threaten our troops or block the route!
+        let unified_focus_enemy: Option<UnitInfo> = inside_enemies
+            .iter()
+            .copied()
+            .filter(|e| {
+                let d_van = (e.x - vanguard.0).abs().max((e.y - vanguard.1).abs());
+                let d_keep = (e.x - keep.0).abs().max((e.y - keep.1).abs());
+                let d_door = inner_door
+                    .map(|(dx, dy)| (e.x - dx).abs().max((e.y - dy).abs()))
+                    .unwrap_or(99);
+                // Any enemy threatening our inside column, guarding the inner door, or defending the keep
+                d_van <= 16 || d_door <= 10 || d_keep <= 10
+            })
+            .min_by_key(|e| {
+                let d_van = (e.x - vanguard.0).abs() + (e.y - vanguard.1).abs();
+                // Prioritize eliminating enemy melee & ranged actively fighting our inside vanguard first
+                let role_pri = match e.role {
+                    Role::HeavyMelee | Role::AntiCav | Role::Cavalry => 0,
+                    Role::Ranged | Role::Oil => 4,
+                    _ => 8,
+                };
+                d_van + role_pri
+            })
+            .copied();
+
         let mut sally_interceptors_needed = if sallies.is_empty() { 0 } else { sallies.len().min(2) };
         let mut digger_slot = 0usize;
         let mut assault_slot = 0usize;
@@ -489,9 +551,18 @@ impl BattleRunner {
         // Sort friends deterministically by unit id
         for f in &friends {
             match f.role {
-                // --- TREBUCHETS: Strict LOS check (NEVER hit tall towers!), widen/open strategic
-                //     breaches, and IMMEDIATELY shift targets once a wall breaks through! ---
+                // --- TREBUCHETS: Strictly stone curtain walls (`0 < elev < 4`, NEVER wooden doors
+                //     or tall towers!), and STOP destroying walls once a valid entry path is open! ---
                 Role::Catapult => {
+                    if !trebuchets_need_breach {
+                        // Castle is already breached and troops have a valid path in: CEASE wall fire!
+                        let cur_t = (f.target.0 as i32, f.target.1 as i32);
+                        if (cur_t.0 - f.x).abs().max((cur_t.1 - f.y).abs()) > 1 {
+                            self.order_unit(f.id, f.x as u8, f.y as u8);
+                        }
+                        continue;
+                    }
+
                     let cur_t = (
                         (f.target.0 as i32).clamp(0, DIM as i32 - 1),
                         (f.target.1 as i32).clamp(0, DIM as i32 - 1),
@@ -501,51 +572,52 @@ impl BattleRunner {
                     let moving = self.members(f.id).iter().any(|&m| !self.fighters[m].path.is_empty());
 
                     // Keep firing ONLY if the currently ordered cell is STILL an intact destructible
-                    // low wall with a 100% clear flight path (no tall tower in front, not collapsed!)
+                    // low stone wall with a 100% clear flight corridor (zero tall towers on or ±1 near ray!)
                     if cur_clear_shot && dist_cur <= 19 {
                         continue;
                     }
-                    // Pick a strategic destructible wall (`0 < elev < 4`, clear of tall towers!):
-                    // - If no breach exists yet: concentrate on primary assault axis
-                    // - If a breach/gate is already open: open a SECOND flanking breach >= 9 cells away
-                    //   so infantry can flank defenders instead of piling into one choke point!
                     let wall_target = self.pick_strategic_trebuchet_target(
                         (f.x, f.y),
                         primary_target,
                         keep,
-                        &intact_gates,
                         &dry_entries,
                     );
                     if let Some((wx, wy)) = wall_target {
                         let dist_new = (f.x - wx).abs().max((f.y - wy).abs());
                         let clear_now = self.trebuchet_has_clear_shot((f.x, f.y), (wx, wy));
                         if clear_now && dist_new <= 19 {
-                            // Unobstructed shot right from here — aim & fire!
                             self.units.get_mut(f.id).halted = false;
                             self.order_unit(f.id, wx as u8, wy as u8);
                         } else if !clear_now && !moving {
-                            // Tall tower sits between trebuchet and target — reposition laterally
-                            // straight south of the destructible wall to get a crystal-clear shot!
+                            // Tall tower sits near flight line — reposition straight south of the
+                            // destructible curtain wall for an unobstructed shot!
                             let lane_x = wx.clamp(5, DIM as i32 - 6);
                             let lane_y = (wy + 15).min(DIM as i32 - 5);
                             self.issue_move(f.id, lane_x, lane_y, 2);
                         } else if !moving || (cur_t != (wx, wy)) {
-                            // Roll straight into range of the destructible wall
                             self.units.get_mut(f.id).halted = false;
                             self.order_unit(f.id, wx as u8, wy as u8);
                         }
-                    } else if let Some(e) = nearest_enemy(f, &enemies) {
-                        // All outer low walls down — bombard defender clusters!
-                        let _ = self.issue_focus_fire(f.id, e.id, 20);
+                    } else {
+                        // No valid unobstructed destructible wall needs breaching — hold safely
+                        self.order_unit(f.id, f.x as u8, f.y as u8);
                     }
                 }
 
                 // --- BATTERING RAMS: Smash intact outer gate, then IMMEDIATELY PULL BACK & CLEAR
                 //     THE DOORWAY so the ram NEVER gets wedged inside blocking our own army! ---
                 Role::Ram => {
-                    let has_real_intact_gate = !self.siege.gate_breached && !intact_gates.is_empty();
-                    if has_real_intact_gate {
-                        let &(gx, gy) = intact_gates
+                    // Only smash OUTER intact gates (never drive inside the castle!)
+                    let outer_gates: Vec<(i32, i32)> = intact_gates
+                        .iter()
+                        .copied()
+                        .filter(|&(gx, gy)| {
+                            inner_door.is_none_or(|(ix, iy)| (gx - ix).abs() + (gy - iy).abs() > 6)
+                        })
+                        .collect();
+                    let has_real_outer_gate = !self.siege.gate_breached && !outer_gates.is_empty();
+                    if has_real_outer_gate {
+                        let &(gx, gy) = outer_gates
                             .iter()
                             .min_by_key(|&&(gx, gy)| (gx - f.x).abs() + (gy - f.y).abs())
                             .unwrap();
@@ -553,19 +625,16 @@ impl BattleRunner {
                         if gate_moat.is_empty() {
                             self.issue_move(f.id, gx, gy, 1);
                         } else {
-                            // Stage safely outside the moat edge while infantry fill the crossing
                             let stand_y = (gy + 8).min(DIM as i32 - 4);
                             self.issue_move(f.id, gx, stand_y, 2);
                         }
                     } else {
-                        // Gate is ALREADY smashed! NEVER drive a Battering Ram into the narrow
-                        // castle interior where it blocks troops — pull well back & off to the flank!
+                        // Outer gate is ALREADY smashed! Pull well back & off to the flank!
                         let flank_sign = if f.id % 2 == 0 { 1 } else { -1 };
                         let park_x = (gate_ref.0 + flank_sign * 12).clamp(5, DIM as i32 - 6);
                         let park_y = (gate_ref.1 + 16).max(62).min(DIM as i32 - 5);
                         let near_gate_choke = (f.x - gate_ref.0).abs() <= 7 && f.y <= park_y - 4;
                         if near_gate_choke || self.is_inside_castle(f.x, f.y) {
-                            // Immediately reverse out of the doorway & moat crossing!
                             self.issue_move(f.id, park_x, park_y, 1);
                         } else {
                             self.issue_move(f.id, park_x, park_y, 3);
@@ -586,7 +655,7 @@ impl BattleRunner {
                 }
 
                 // --- ARCHERS & CROSSBOWMEN: Covering fire! Kill Oil -> Wall Archers -> Sallies,
-                //     AND once a gate/breach opens, MOVE INSIDE THE COURTYARD to cover melee! ---
+                //     AND once breached, MOVE INSIDE with the unified army to focus-fire threats! ---
                 Role::Ranged => {
                     let range = if f.troop == Troop::Archers { 16 } else { 14 };
                     let here_surface = self
@@ -609,7 +678,7 @@ impl BattleRunner {
                         continue;
                     }
 
-                    // Only count an enemy as shootable from here if NOT blocked by the exterior->bailey wall rule!
+                    // Exterior grass (`surface == 1`) cannot shoot bailey defenders (`surface == 5`)
                     let can_shoot_from_here = |e: &UnitInfo| -> bool {
                         let es = self
                             .field
@@ -619,64 +688,66 @@ impl BattleRunner {
                         !blocked && (e.x - f.x).abs().max((e.y - f.y).abs()) <= range
                     };
 
-                    let shootable_e = enemies
-                        .iter()
-                        .filter(|e| can_shoot_from_here(e))
-                        .max_by_key(|e| {
-                            let d = (e.x - f.x).abs().max((e.y - f.y).abs());
-                            let mut score = 140 - d * 3;
-                            match e.role {
-                                Role::Oil => score += 95,
-                                Role::Ranged => score += 70,
-                                Role::Cavalry => score += 50,
-                                _ => {}
-                            }
-                            if sallies.iter().any(|s| s.id == e.id) {
-                                score += 80;
-                            }
-                            score
-                        });
-
-                    if let Some(target_e) = shootable_e {
-                        let _ = self.issue_focus_fire(f.id, target_e.id, range);
-                    } else if has_dry_entry && !inside {
-                        // Gate/breach is OPEN and no wall targets remain shootable from outside:
-                        // MARCH THROUGH THE BREACH INTO THE COURTYARD to cover our melee troops!
-                        let my_entry = if !dry_entries.is_empty() {
-                            dry_entries[f.id % dry_entries.len()]
-                        } else {
-                            entry_point
-                        };
-                        let dist_entry = (f.x - my_entry.0).abs().max((f.y - my_entry.1).abs());
-                        if dist_entry > 3 {
-                            self.issue_move(f.id, my_entry.0, my_entry.1, 2);
-                        } else if let Some((ix, iy)) = self.nearest_interior_cell(my_entry.0, my_entry.1 - 4) {
-                            self.issue_move(f.id, ix, iy, 2);
-                        } else {
-                            self.issue_move(f.id, keep.0, keep.1, 2);
-                        }
-                    } else if inside {
-                        // Already inside the castle — advance to range of interior defenders to cover melee!
-                        if let Some(target_e) = nearest_enemy(f, &enemies) {
-                            let d = (target_e.x - f.x).abs().max((target_e.y - f.y).abs());
-                            if d <= range {
-                                let _ = self.issue_focus_fire(f.id, target_e.id, range);
+                    if inside {
+                        // Inside the castle: support the UNIFIED ARMY focus target or advance with vanguard!
+                        if let Some(focus) = unified_focus_enemy {
+                            if can_shoot_from_here(&focus) {
+                                let _ = self.issue_focus_fire(f.id, focus.id, range);
                             } else {
-                                let (ax, ay) = step_toward((f.x, f.y), (target_e.x, target_e.y), (d - range + 3).max(4));
-                                self.issue_move(f.id, ax, ay, 2);
+                                let wp = self.unified_castle_waypoint((f.x, f.y), (focus.x, focus.y), keep, inner_door);
+                                self.issue_move(f.id, wp.0, wp.1, 2);
                             }
+                        } else if let Some(target_e) = enemies.iter().find(|e| can_shoot_from_here(e)) {
+                            let _ = self.issue_focus_fire(f.id, target_e.id, range);
                         } else {
-                            self.issue_move(f.id, keep.0, keep.1, 3);
+                            let wp = self.unified_castle_waypoint((f.x, f.y), keep, keep, inner_door);
+                            self.issue_move(f.id, wp.0, wp.1, 2);
                         }
                     } else {
-                        // Still outside before breach — advance to optimal firing arc covering the assault!
-                        let desired_y = (primary_target.1 + 11).min(DIM as i32 - 5);
-                        let desired_x = (primary_target.0 + ((f.id as i32 % 3) - 1) * 4).clamp(5, DIM as i32 - 6);
-                        self.issue_move(f.id, desired_x, desired_y, 2);
+                        let shootable_e = enemies
+                            .iter()
+                            .filter(|e| can_shoot_from_here(e))
+                            .max_by_key(|e| {
+                                let d = (e.x - f.x).abs().max((e.y - f.y).abs());
+                                let mut score = 140 - d * 3;
+                                match e.role {
+                                    Role::Oil => score += 95,
+                                    Role::Ranged => score += 70,
+                                    Role::Cavalry => score += 50,
+                                    _ => {}
+                                }
+                                if sallies.iter().any(|s| s.id == e.id) {
+                                    score += 80;
+                                }
+                                score
+                            });
+
+                        if let Some(target_e) = shootable_e {
+                            let _ = self.issue_focus_fire(f.id, target_e.id, range);
+                        } else if has_dry_entry {
+                            let my_entry = if !dry_entries.is_empty() {
+                                dry_entries[f.id % dry_entries.len()]
+                            } else {
+                                entry_point
+                            };
+                            let dist_entry = (f.x - my_entry.0).abs().max((f.y - my_entry.1).abs());
+                            if dist_entry > 3 {
+                                self.issue_move(f.id, my_entry.0, my_entry.1, 2);
+                            } else if let Some((ix, iy)) = self.nearest_interior_cell(my_entry.0, my_entry.1 - 4) {
+                                self.issue_move(f.id, ix, iy, 2);
+                            } else {
+                                let wp = self.unified_castle_waypoint((f.x, f.y), keep, keep, inner_door);
+                                self.issue_move(f.id, wp.0, wp.1, 2);
+                            }
+                        } else {
+                            let desired_y = (primary_target.1 + 11).min(DIM as i32 - 5);
+                            let desired_x = (primary_target.0 + ((f.id as i32 % 3) - 1) * 4).clamp(5, DIM as i32 - 6);
+                            self.issue_move(f.id, desired_x, desired_y, 2);
+                        }
                     }
                 }
 
-                // --- KNIGHTS: Counter-sally protectors, then exploit open breaches/gate straight to Keep! ---
+                // --- KNIGHTS: Counter-sally protectors, then UNIFIED ASSAULT inside castle! ---
                 Role::Cavalry => {
                     if let Some(sally) = sallies.first() {
                         self.issue_attack_unit(f.id, sally);
@@ -689,21 +760,19 @@ impl BattleRunner {
                         assault_slot += 1;
                         let inside = self.is_inside_castle(f.x, f.y);
                         if inside {
-                            if let Some(e) = nearest_enemy_inside(f, &enemies, self) {
-                                if (e.x - f.x).abs().max((e.y - f.y).abs()) <= 8 {
-                                    self.issue_attack_unit(f.id, e);
-                                } else {
-                                    self.issue_move(f.id, keep.0, keep.1, 2);
-                                }
+                            if let Some(focus) = unified_focus_enemy {
+                                self.issue_attack_unit(f.id, &focus);
                             } else {
-                                self.issue_move(f.id, keep.0, keep.1, 2);
+                                let wp = self.unified_castle_waypoint((f.x, f.y), keep, keep, inner_door);
+                                self.issue_move(f.id, wp.0, wp.1, 1);
                             }
                         } else {
                             let dist_entry = (f.x - my_entry.0).abs().max((f.y - my_entry.1).abs());
                             if dist_entry > 3 {
                                 self.issue_move(f.id, my_entry.0, my_entry.1, 2);
                             } else {
-                                self.issue_move(f.id, keep.0, keep.1, 2);
+                                let wp = self.unified_castle_waypoint((f.x, f.y), keep, keep, inner_door);
+                                self.issue_move(f.id, wp.0, wp.1, 2);
                             }
                         }
                     } else {
@@ -714,7 +783,7 @@ impl BattleRunner {
                 }
 
                 // --- INFANTRY (Peasants, Pikemen, Swordsmen, Macemen):
-                //     COORDINATED PARALLEL MOAT DIGGING + MULTI-BREACH EXPLOITATION + STAIR FLANKING! ---
+                //     COORDINATED PARALLEL MOAT DIGGING + UNIFIED INSIDE-CASTLE ARMY EXECUTION! ---
                 Role::Peasant | Role::AntiCav | Role::HeavyMelee => {
                     // 1. Intercept any enemy sallying out to kill our diggers/engines!
                     if sally_interceptors_needed > 0 && f.role != Role::Peasant {
@@ -755,8 +824,8 @@ impl BattleRunner {
                         }
                     }
 
-                    // 4. If breach/gate is open and dry, SPREAD ACROSS ALL OPEN BREACHES,
-                    //    CLIMB STAIRS IF A DOORWAY IS JAMMED, AND STORM THE KEEP!
+                    // 4. Once breached: ACT AS ONE UNIFIED ARMY (either wipe out `unified_focus_enemy`
+                    //    together, or march together around to the inner door & Keep flag — ZERO idle waiting!)
                     if has_dry_entry {
                         let my_entry = if !dry_entries.is_empty() {
                             dry_entries[assault_slot % dry_entries.len()]
@@ -768,27 +837,18 @@ impl BattleRunner {
                         let stuck = self.is_unit_stuck_in_choke(f.id);
 
                         if inside {
-                            if stuck && !rampart_stairs.is_empty() {
-                                // Courtyard doorway jammed: take available stairs up onto the ramparts
-                                // to flank defenders from above instead of sitting trapped!
-                                let (sx, sy) = rampart_stairs[f.id % rampart_stairs.len()];
-                                self.issue_move(f.id, sx, sy, 1);
-                            } else if let Some(e) = nearest_enemy_inside(f, &enemies, self) {
-                                let d = (e.x - f.x).abs().max((e.y - f.y).abs());
-                                if d <= 7 {
-                                    self.issue_attack_unit(f.id, e);
-                                } else {
-                                    self.issue_move(f.id, keep.0, keep.1, 2);
-                                }
+                            if let Some(focus) = unified_focus_enemy {
+                                // Unified army cleanup: EVERYONE converges on `focus` together!
+                                self.issue_attack_unit(f.id, &focus);
                             } else {
-                                self.issue_move(f.id, keep.0, keep.1, 2);
+                                // Unified flag push: march cleanly around inner citadel to north door -> Keep!
+                                let wp = self.unified_castle_waypoint((f.x, f.y), keep, keep, inner_door);
+                                self.issue_move(f.id, wp.0, wp.1, 1);
                             }
                         } else if stuck && dry_entries.len() > 1 {
-                            // Jammed outside one breach — divert immediately to another open breach!
                             let alt = dry_entries[(assault_slot) % dry_entries.len()];
                             self.issue_move(f.id, alt.0, alt.1, 1);
                         } else if stuck && !rampart_stairs.is_empty() {
-                            // Jammed in a gate trap — flank via stairs or pull around the bottleneck!
                             let (sx, sy) = rampart_stairs[f.id % rampart_stairs.len()];
                             self.issue_move(f.id, sx, sy, 1);
                         } else {
@@ -796,7 +856,8 @@ impl BattleRunner {
                             if dist_entry > 3 {
                                 self.issue_move(f.id, my_entry.0, my_entry.1, 2);
                             } else {
-                                self.issue_move(f.id, keep.0, keep.1, 2);
+                                let wp = self.unified_castle_waypoint((f.x, f.y), keep, keep, inner_door);
+                                self.issue_move(f.id, wp.0, wp.1, 2);
                             }
                         }
                     } else if !moat_blocking && !intact_gates.is_empty() {
@@ -1322,14 +1383,16 @@ impl BattleRunner {
     }
 
     /// Return true iff a rock fired from `from` toward `to` hits a still-intact destructible
-    /// wall or gate (`0 < elevation < 4` or intact `FLAG_DRAWBRIDGE`) WITHOUT first slamming into
-    /// an unbreakable tall tower/keep (`elevation >= 4`)!
+    /// stone curtain wall (`0 < elevation < 4`, NEVER wooden doors/drawbridges!) WITHOUT clipping
+    /// any unbreakable tall tower (`elevation >= 4`) along or ±1 laterally adjacent to the flight ray!
     fn trebuchet_has_clear_shot(&self, from: (i32, i32), to: (i32, i32)) -> bool {
         let tx = to.0.clamp(0, DIM as i32 - 1) as usize;
         let ty = to.1.clamp(0, DIM as i32 - 1) as usize;
         let target_cell = self.field.at(tx, ty);
         if !crate::siege::shot_damages_wall(&target_cell)
+            || target_cell.elevation == 0
             || target_cell.elevation >= crate::missile::WALL_TOO_HIGH
+            || target_cell.flags & FLAG_DRAWBRIDGE != 0
             || target_cell.surface == SURFACE_COLLAPSED
             || target_cell.surface == SURFACE_BAILEY
         {
@@ -1337,59 +1400,47 @@ impl BattleRunner {
         }
         let steps = (to.0 - from.0).abs().max((to.1 - from.1).abs()).max(1);
         for s in 1..=steps {
-            let sx = (from.0 + (to.0 - from.0) * s / steps).clamp(0, DIM as i32 - 1) as usize;
-            let sy = (from.1 + (to.1 - from.1) * s / steps).clamp(0, DIM as i32 - 1) as usize;
-            let c = self.field.at(sx, sy);
+            let sx = (from.0 + (to.0 - from.0) * s / steps).clamp(0, DIM as i32 - 1);
+            let sy = (from.1 + (to.1 - from.1) * s / steps).clamp(0, DIM as i32 - 1);
+            let c = self.field.at(sx as usize, sy as usize);
             if crate::siege::shot_damages_wall(&c) {
-                return c.elevation < crate::missile::WALL_TOO_HIGH
+                return c.elevation > 0
+                    && c.elevation < crate::missile::WALL_TOO_HIGH
                     && c.surface != SURFACE_COLLAPSED
                     && c.surface != SURFACE_BAILEY;
+            }
+            if s < steps {
+                for (ox, oy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    let nx = (sx + ox).clamp(0, DIM as i32 - 1) as usize;
+                    let ny = (sy + oy).clamp(0, DIM as i32 - 1) as usize;
+                    if self.field.at(nx, ny).elevation >= crate::missile::WALL_TOO_HIGH {
+                        return false;
+                    }
+                }
             }
         }
         false
     }
 
-    /// Strategic trebuchet wall selector:
-    /// - NEVER picks unbreakable tall towers (`elevation >= 4`) or targets hidden behind them!
-    /// - Before a breach opens: concentrates fire on outer curtain walls (`0 < elev < 4`) near
-    ///   `anchor` that actually lead into `SURFACE_BAILEY` (preferring already-damaged cells so
-    ///   trebuchets punch through fast!).
-    /// - Once a gate/breach is open (`dry_entries` non-empty): stops hammering the broken hole
-    ///   and shifts fire to open a SECOND flanking breach >= 9 tiles laterally away!
+    /// Strategic trebuchet stone-wall selector:
+    /// - Strictly destructible masonry walls (`0 < elevation < 4`) — NEVER wooden doors/drawbridges
+    ///   and NEVER tall unbreakable towers (`elevation >= 4`) or any wall within ±1 cell behind one!
     fn pick_strategic_trebuchet_target(
         &self,
         shooter: (i32, i32),
         anchor: (i32, i32),
         keep: (i32, i32),
-        intact_gates: &[(i32, i32)],
         dry_entries: &[(i32, i32)],
     ) -> Option<(i32, i32)> {
         let mut best: Option<(i32, (i32, i32))> = None;
 
-        // Consider intact gates ONLY if they have a clear shot (not hidden behind tall barbican towers!)
-        if dry_entries.is_empty() {
-            for &(gx, gy) in intact_gates {
-                let c = self.field.at(gx as usize, gy as usize);
-                if c.elevation < 4
-                    && c.surface != SURFACE_COLLAPSED
-                    && c.surface != SURFACE_BAILEY
-                    && self.trebuchet_has_clear_shot(shooter, (gx, gy))
-                {
-                    let d = (gx - anchor.0).abs() + (gy - anchor.1).abs();
-                    let score = d - 4;
-                    if best.is_none_or(|(bs, _)| score < bs) {
-                        best = Some((score, (gx, gy)));
-                    }
-                }
-            }
-        }
-
-        // Scan all destructible outer curtain walls (`0 < elevation < 4`)
+        // Scan all destructible outer stone curtain walls (`0 < elevation < 4`)
         for y in 2..DIM - 2 {
             for x in 2..DIM - 2 {
                 let c = self.field.at(x, y);
                 if c.elevation == 0
                     || c.elevation >= 4
+                    || c.flags & FLAG_DRAWBRIDGE != 0
                     || c.surface == SURFACE_COLLAPSED
                     || c.surface == SURFACE_BAILEY
                 {
@@ -1406,12 +1457,16 @@ impl BattleRunner {
                 if !outer {
                     continue;
                 }
-                // Verify no tall `elevation >= 4` barbican tower stands immediately south blocking shots!
-                let tall_in_front = (1..=6i32).any(|dy| {
+                // Strict ±1 lateral safety corridor south of this wall: reject if ANY tall
+                // `elevation >= 4` barbican/corner tower stands in front or immediately beside the shot lane!
+                let tall_in_corridor = (1..=10i32).any(|dy| {
                     let sy = (y as i32 + dy).min(DIM as i32 - 1) as usize;
-                    self.field.at(x, sy).elevation >= 4
+                    (-1..=1i32).any(|dx| {
+                        let sx = (x as i32 + dx).clamp(0, DIM as i32 - 1) as usize;
+                        self.field.at(sx, sy).elevation >= 4
+                    })
                 });
-                if tall_in_front {
+                if tall_in_corridor {
                     continue;
                 }
                 // Check if punching through here actually leads into the bailey within 4 tiles!
@@ -1425,15 +1480,11 @@ impl BattleRunner {
                     score += 24;
                 }
                 if !self.trebuchet_has_clear_shot(shooter, (x as i32, y as i32)) {
-                    // Still valid if we can step sideways into a clear firing lane, but prefer clear-now!
                     score += 18;
                 }
-                // Finish partially damaged walls first so we punch through rapidly!
                 if c.terrain > 1 {
                     score -= (c.terrain as i32) * 3;
                 }
-                // If an entry is ALREADY open, prefer opening a second flanking breach >= 9 cells away
-                // rather than pounding dead rubble next to the already-open gate!
                 if !dry_entries.is_empty() {
                     let min_d_entry = dry_entries
                         .iter()
@@ -1441,9 +1492,9 @@ impl BattleRunner {
                         .min()
                         .unwrap_or(0);
                     if min_d_entry < 5 {
-                        score += 40; // already open here — shift to a fresh flanking section!
+                        score += 40;
                     } else if (8..=18).contains(&min_d_entry) {
-                        score -= 12; // ideal flanking breach distance!
+                        score -= 12;
                     }
                 }
                 let keep_bias = ((y as i32 - keep.1).abs() < 2) as i32 * 8;
@@ -1454,6 +1505,65 @@ impl BattleRunner {
             }
         }
         best.map(|(_, p)| p)
+    }
+
+    /// Locate an inner keep/citadel doorway (`G` door or `U` raised inner walk `gfx == 224`)
+    /// close to `keep` (e.g. Royal Castle's north inner rampart door on the opposite side of the Keep!).
+    fn find_inner_keep_door(&self, keep: (i32, i32)) -> Option<(i32, i32)> {
+        let mut sx = 0i32;
+        let mut sy = 0i32;
+        let mut n = 0i32;
+        for y in (keep.1 - 16).max(2)..=(keep.1 + 16).min(DIM as i32 - 3) {
+            for x in (keep.0 - 12).max(2)..=(keep.0 + 12).min(DIM as i32 - 3) {
+                let c = self.field.at(x as usize, y as usize);
+                // Match inner raised entry (`gfx == 224` `U` walk) or inner keep door (`FLAG_WALL` near keep)
+                if c.gfx == 224 || (c.flags & FLAG_WALL != 0 && (y - keep.1).abs() <= 14) {
+                    sx += x;
+                    sy += y;
+                    n += 1;
+                }
+            }
+        }
+        (n > 0).then(|| (sx / n, sy / n))
+    }
+
+    /// Route the unified army cleanly AROUND an inner citadel wall to its opposite-side doorway
+    /// (e.g. Royal Castle's north inner door -> stairs -> south Keep flag) instead of letting units
+    /// get stuck against the solid south face of the inner rampart!
+    fn unified_castle_waypoint(
+        &self,
+        from: (i32, i32),
+        goal: (i32, i32),
+        keep: (i32, i32),
+        inner_door: Option<(i32, i32)>,
+    ) -> (i32, i32) {
+        let Some((dx, dy)) = inner_door else {
+            return goal;
+        };
+        // Only apply citadel wrap-around routing when heading toward the Keep (`goal == keep`)
+        // AND the inner doorway sits NORTH of the Keep (`dy < keep.1 - 3`) while this unit is still
+        // on low bailey ground south of the inner doorway!
+        let from_elev = self
+            .field
+            .at(from.0.clamp(0, 79) as usize, from.1.clamp(0, 79) as usize)
+            .elevation;
+        if goal == keep && dy < keep.1 - 3 && from_elev < 2 {
+            // Stage 1: If still south of the inner door (`from.1 > dy + 1`), swing cleanly around the
+            // west or east bailey aisle (`keep.0 ± 11`) to reach the north courtyard outside the door!
+            if from.1 > dy + 1 && (from.0 - keep.0).abs() < 9 {
+                let side = if from.0 <= keep.0 { -11 } else { 11 };
+                let flank_x = (keep.0 + side).clamp(6, DIM as i32 - 7);
+                let flank_y = (dy - 2).max(6);
+                return self
+                    .nearest_interior_cell(flank_x, flank_y)
+                    .unwrap_or((flank_x, flank_y));
+            }
+            // Stage 2: Once north/beside the inner door, drive straight into the inner door (`dx, dy`)!
+            if (from.0 - dx).abs().max((from.1 - dy).abs()) > 3 {
+                return (dx, dy);
+            }
+        }
+        goal
     }
 
     /// Group all breach/smashed-gate cells into distinct assault entry points spaced >= 6 cells apart.
@@ -1653,17 +1763,6 @@ fn centroid(units: &[UnitInfo]) -> (i32, i32) {
 fn nearest_enemy<'a>(me: &UnitInfo, enemies: &'a [UnitInfo]) -> Option<&'a UnitInfo> {
     enemies
         .iter()
-        .min_by_key(|e| (e.x - me.x).abs() + (e.y - me.y).abs())
-}
-
-fn nearest_enemy_inside<'a>(
-    me: &UnitInfo,
-    enemies: &'a [UnitInfo],
-    runner: &BattleRunner,
-) -> Option<&'a UnitInfo> {
-    enemies
-        .iter()
-        .filter(|e| runner.is_inside_castle(e.x, e.y))
         .min_by_key(|e| (e.x - me.x).abs() + (e.y - me.y).abs())
 }
 

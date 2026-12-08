@@ -875,13 +875,31 @@ mod tests {
             .iter()
             .position(|c| c.flags & l2_sim::siege::FLAG_DRAWBRIDGE != 0)
             .expect("Royal Castle has a drawbridge gate");
-        let (gx, gy) = ((gate_cell % 80) as u8, (gate_cell / 80) as u8);
+
+        // Find a clear low south curtain wall cell (`elevation == 2`) to verify catapult hits stone
+        // walls while refusing to destroy wooden drawbridge doors!
+        let low_wall_cell = (15..65usize)
+            .find_map(|x| {
+                let wy = (35..52usize).rev().find(|&y| {
+                    let c = field.at(x, y);
+                    c.elevation == 2 && c.surface == l2_sim::siege::SURFACE_RAMPART_WALK
+                })?;
+                let clear_south = (1..=14usize).all(|dy| {
+                    let sy = (wy + dy).min(79);
+                    field.at(x, sy).elevation < 4
+                        && field.at(x.saturating_sub(1), sy).elevation < 4
+                        && field.at((x + 1).min(79), sy).elevation < 4
+                });
+                clear_south.then_some((x as u8, wy as u8, wy * 80 + x))
+            })
+            .expect("Royal Castle has a clear destructible south curtain wall");
+        let (wx, wy, wall_idx) = low_wall_cell;
 
         // Place first defender archer unit on the south rampart, attacker archer across the moat,
-        // and catapult facing the drawbridge gate.
+        // and catapult facing the low south curtain wall.
         field.deploy_side0[1] = (col, wall_y);
         field.deploy_side4[0] = (col, field_y);
-        field.deploy_side4[1] = (gx, gy + 12);
+        field.deploy_side4[1] = (wx, (wy + 12).min(75));
         let mut r = BattleRunner::deploy_siege_on_sheet(
             field,
             &tables,
@@ -902,11 +920,16 @@ mod tests {
         );
         let cat = r.fighters.iter().position(|f| f.troop == Troop::Catapults).unwrap();
         let cat_u = r.unit_of(cat);
-        r.order_unit(cat_u, gx, gy);
+        // Verify wooden drawbridge gate cannot be damaged by catapults
+        assert!(
+            !l2_sim::siege::shot_damages_wall(&r.field.cells[gate_cell]),
+            "Catapults must not be able to destroy wooden drawbridge doors!"
+        );
+        r.order_unit(cat_u, wx, wy);
 
         let def_start = r.men_of_side(l2_sim::SIDE_A);
         let atk_start = r.men_of_side(l2_sim::SIDE_B);
-        let gate_start_terrain = r.field.cells[gate_cell].terrain;
+        let wall_start_terrain = r.field.cells[wall_idx].terrain;
 
         r.run(500);
 
@@ -917,8 +940,9 @@ mod tests {
         assert!(atk_damaged, "Royal Castle defender archer arrows should cross the moat and hit attackers!");
         assert!(def_damaged, "Attacker archer outside Royal Castle should shoot across the moat and hit wall defenders!");
         assert!(
-            r.field.cells[gate_cell].terrain > gate_start_terrain || r.siege.gate_breached,
-            "Catapult ordered onto Royal Castle drawbridge gate ({gx},{gy}) must strike & damage it instead of flying past!"
+            r.field.cells[wall_idx].terrain > wall_start_terrain
+                || r.field.cells[wall_idx].surface == l2_sim::siege::SURFACE_COLLAPSED,
+            "Catapult ordered onto Royal Castle low stone curtain wall ({wx},{wy}) must strike & damage it!"
         );
     }
 }

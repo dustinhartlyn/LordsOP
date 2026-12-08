@@ -93,10 +93,7 @@ impl BattleRunner {
             new_state = State::Shooting;
             dest = (self.fighters[fighter].x, self.fighters[fighter].y);
         }
-        if weapon > 2
-            && ((1..4).contains(&cell.elevation)
-                || cell.flags & crate::siege::FLAG_DRAWBRIDGE != 0)
-        {
+        if weapon > 2 && (1..4).contains(&cell.elevation) && cell.flags & crate::siege::FLAG_DRAWBRIDGE == 0 {
             let dist = (x - self.fighters[fighter].x as i32)
                 .abs()
                 .max((y - self.fighters[fighter].y as i32).abs());
