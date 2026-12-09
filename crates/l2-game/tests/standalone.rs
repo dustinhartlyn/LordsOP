@@ -315,3 +315,215 @@ fn all_five_lords2_castles_render_live_on_battlefield() {
         }
     }
 }
+
+#[test]
+fn battlefield_double_click_enemy_inspect_and_stance_controls() {
+    use l2_game::battlefield::{STANCE_DEF_RECT, STANCE_OFF_RECT, TILE, VIEW};
+    use l2_game::game::BattleControls;
+
+    let platform = Platform::builder().build().unwrap();
+    let assets = Assets::load_original(&platform.vfs).unwrap();
+    let dump_dir = std::env::var("L2_DUMP_HUD").ok();
+
+    let mut game = Game::new(1);
+    let mut setup = SetupScreen::new(SetupPage::Skirmish);
+    {
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        setup.update(&mut ctx);
+    }
+    // Launch field skirmish!
+    let t = press_and_release(&mut setup, &mut game, &assets, 500, 442);
+    assert_eq!(t, Transition::Push(ScreenId::Battlefield));
+
+    let owner = game.battle.as_ref().unwrap().owner;
+    // Use the real live deployed skirmish fighters! Center camera on a friendly troop cluster
+    // that has >= 2 soldiers of the same troop type inside the viewport, plus find a live enemy!
+    let (same_troop, visible_same, other_troop_vis, enemy_fig, enemy_cam) = {
+        let live = game.battle.as_mut().unwrap();
+        let my_figs: Vec<usize> = (0..live.runner.fighters.len())
+            .filter(|&i| {
+                let sim = &live.runner.sim.figures[live.runner.fighters[i].sim];
+                sim.is_alive() && sim.owner == owner
+            })
+            .collect();
+        let anchor = my_figs[0];
+        let ax = live.runner.fighters[anchor].x as i32;
+        let ay = live.runner.fighters[anchor].y as i32;
+        live.cam = ((ax - 7).clamp(0, 65), (ay - 7).clamp(0, 66));
+        let cam = live.cam;
+        let troop = live.runner.fighters[anchor].troop;
+        let vis_same: Vec<usize> = my_figs
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let m = &live.runner.fighters[i];
+                m.troop == troop
+                    && (cam.0..cam.0 + 15).contains(&(m.x as i32))
+                    && (cam.1..cam.1 + 14).contains(&(m.y as i32))
+            })
+            .collect();
+        let other_vis = my_figs.iter().copied().find(|&i| {
+            let m = &live.runner.fighters[i];
+            m.troop != troop
+                && (cam.0..cam.0 + 15).contains(&(m.x as i32))
+                && (cam.1..cam.1 + 14).contains(&(m.y as i32))
+        });
+        let ef = (0..live.runner.fighters.len())
+            .find(|&i| {
+                let sim = &live.runner.sim.figures[live.runner.fighters[i].sim];
+                sim.is_alive() && sim.owner != owner
+            })
+            .expect("live enemy fighter");
+        // Wound the enemy to ~62% health so the health bar shows partial health!
+        let esim = live.runner.fighters[ef].sim;
+        let full = live.runner.sim.figures[esim].full_men.max(2);
+        live.runner.sim.figures[esim].men = (full * 2 / 3).max(1);
+        live.runner.sim.figures[esim].hits = 40;
+        let ex = live.runner.fighters[ef].x as i32;
+        let ey = live.runner.fighters[ef].y as i32;
+        let ecam = ((ex - 7).clamp(0, 65), (ey - 7).clamp(0, 66));
+        (troop, vis_same, other_vis, ef, ecam)
+    };
+    assert!(visible_same.len() >= 2, "expected >= 2 visible friendly {:?} figures", same_troop);
+
+    let mut bf = l2_game::screens::battlefield::BattlefieldScreen::new();
+    let render_and_dump = |bf: &mut l2_game::screens::battlefield::BattlefieldScreen,
+                           game: &mut Game,
+                           name: &str| {
+        let mut canvas = Canvas::new(640, 480);
+        canvas.enable_sharp();
+        canvas.enable_detail();
+        {
+            let ctx = Ctx { game, assets: &assets };
+            bf.draw(&ctx, &mut canvas);
+        }
+        if let Some(dir) = &dump_dir {
+            let scale = l2_view::detail::SCALE;
+            let w = 640 * scale;
+            let h = 480 * scale;
+            let mut rgba = vec![0u8; w * h * 4];
+            canvas.to_rgba_at(&assets.palette, scale, &mut rgba);
+            dump_rgba_ppm(w, h, &rgba, dir, name);
+        }
+    };
+
+    let fig_px = |game: &Game, fi: usize| {
+        let live = game.battle.as_ref().unwrap();
+        let f = &live.runner.fighters[fi];
+        (
+            VIEW.x + (f.x as i32 - live.cam.0) * TILE + 16,
+            VIEW.y + (f.y as i32 - live.cam.1) * TILE + 16,
+        )
+    };
+
+    // 1. Classic mode: double-click first visible soldier selects ALL visible soldiers of `same_troop`!
+    game.prefs.battle_controls = BattleControls::Classic;
+    {
+        let (x, y) = fig_px(&game, visible_same[0]);
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        bf.handle(Event::DoubleClick { x, y }, &mut ctx);
+    }
+    {
+        let live = game.battle.as_ref().unwrap();
+        let picked = live.picked_fighters();
+        for &fi in &visible_same {
+            assert!(picked.contains(&fi), "double-click must select all visible {:?}: {picked:?}", same_troop);
+        }
+        if let Some(other) = other_troop_vis {
+            assert!(!picked.contains(&other), "double-click must NOT select a different troop type");
+        }
+    }
+
+    // 2. Per-soldier stance toggle & mixed-selection indicator:
+    //    Set first soldier = Defensive, second soldier = Offensive -> selection_stance() MUST return (true, true)!
+    {
+        let live = game.battle.as_mut().unwrap();
+        live.runner.set_fighters_stance(owner, &[visible_same[0]], l2_sim::Stance::Defensive);
+        live.runner.set_fighters_stance(owner, &[visible_same[1]], l2_sim::Stance::Offensive);
+        assert_eq!(live.selection_stance(), (true, true), "mixed group must light BOTH stance buttons");
+    }
+    render_and_dump(&mut bf, &mut game, "hud_stance_mixed");
+
+    // Click Offensive button -> switches ALL selected soldiers to Offensive -> (false, true)!
+    {
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        bf.handle(
+            Event::Click {
+                x: STANCE_OFF_RECT.x + STANCE_OFF_RECT.w / 2,
+                y: STANCE_OFF_RECT.y + STANCE_OFF_RECT.h / 2,
+            },
+            &mut ctx,
+        );
+    }
+    assert_eq!(
+        game.battle.as_ref().unwrap().selection_stance(),
+        (false, true),
+        "clicking Offensive must switch all selected troops to Offensive"
+    );
+    render_and_dump(&mut bf, &mut game, "hud_stance_offensive");
+
+    // Click Defensive button -> switches ALL selected soldiers back to Defensive -> (true, false)!
+    {
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        bf.handle(
+            Event::Click {
+                x: STANCE_DEF_RECT.x + STANCE_DEF_RECT.w / 2,
+                y: STANCE_DEF_RECT.y + STANCE_DEF_RECT.h / 2,
+            },
+            &mut ctx,
+        );
+    }
+    assert_eq!(
+        game.battle.as_ref().unwrap().selection_stance(),
+        (true, false),
+        "clicking Defensive must switch all selected troops to Defensive"
+    );
+
+    // 3. Right-click deselects friendly troops, pan to enemy, click enemy -> inspects health status!
+    {
+        game.battle.as_mut().unwrap().cam = enemy_cam;
+        let (ex, ey) = fig_px(&game, enemy_fig);
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        bf.handle(Event::RightClick { x: 100, y: 100 }, &mut ctx);
+        bf.handle(Event::Click { x: ex, y: ey }, &mut ctx);
+        bf.handle(Event::Release { x: ex, y: ey }, &mut ctx);
+    }
+    assert_eq!(
+        game.battle.as_ref().unwrap().live_inspected_enemy(),
+        Some(enemy_fig),
+        "clicking an enemy must open its health status inspection"
+    );
+    render_and_dump(&mut bf, &mut game, "hud_enemy_inspect");
+
+    // 4. Verify Modern mode double-click & enemy inspection too!
+    {
+        let live = game.battle.as_mut().unwrap();
+        let f0 = &live.runner.fighters[visible_same[0]];
+        live.cam = ((f0.x as i32 - 7).clamp(0, 65), (f0.y as i32 - 7).clamp(0, 66));
+        live.controls = BattleControls::Modern;
+        live.latched = true;
+        live.sel.clear();
+        live.inspected_enemy = None;
+    }
+    {
+        let (x, y) = fig_px(&game, visible_same[0]);
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        bf.handle(Event::DoubleClick { x, y }, &mut ctx);
+    }
+    {
+        let picked = game.battle.as_ref().unwrap().picked_fighters();
+        assert!(picked.contains(&visible_same[0]) && picked.contains(&visible_same[1]), "Modern double-click must select all visible troops of same type");
+    }
+    {
+        game.battle.as_mut().unwrap().cam = enemy_cam;
+        let (ex, ey) = fig_px(&game, enemy_fig);
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        bf.handle(Event::Click { x: ex, y: ey }, &mut ctx);
+        bf.handle(Event::Release { x: ex, y: ey }, &mut ctx);
+    }
+    assert_eq!(
+        game.battle.as_ref().unwrap().live_inspected_enemy(),
+        Some(enemy_fig),
+        "Modern left-click on enemy must inspect its health status"
+    );
+}

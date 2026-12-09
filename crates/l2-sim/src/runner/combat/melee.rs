@@ -113,9 +113,7 @@ impl BattleRunner {
         // difference between a castle wall and a ramp everywhere else.
         {
             let src = self.fighters[i].y as usize * DIM + self.fighters[i].x as usize;
-            let (a, b) =
-                (self.field.cells[src].elevation as i32, self.field.cells[dst].elevation as i32);
-            if !crate::movement::can_step_elevation(a, b) {
+            if !self.can_step_cells(src, dst) {
                 self.request_path(i);
                 return;
             }
@@ -140,15 +138,25 @@ impl BattleRunner {
         }
         match self.occupant[dst] {
             None => {
-                let src = self.fighters[i].y as usize * DIM + self.fighters[i].x as usize;
+                let old_x = self.fighters[i].x;
+                let old_y = self.fighters[i].y;
+                let src = old_y as usize * DIM + old_x as usize;
                 if self.occupant[src] == Some(i as u16) {
                     self.occupant[src] = None;
                 }
                 self.occupant[dst] = Some(i as u16);
+                let pop_wp = self.fighters[i].path.last() == Some(&next)
+                    || (self.tactical_ai
+                        && self.fighters[i].path.len() >= 2
+                        && self.direct_line_valid(
+                            next,
+                            self.fighters[i].path[self.fighters[i].path.len() - 2],
+                        ));
                 let f = &mut self.fighters[i];
+                f.prev_pos = (old_x, old_y);
                 f.x = next.x;
                 f.y = next.y;
-                if f.path.last() == Some(&next) {
+                if pop_wp {
                     f.path.pop();
                 }
                 f.barred = 0;

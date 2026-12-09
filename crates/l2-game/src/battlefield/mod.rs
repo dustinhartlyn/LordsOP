@@ -151,6 +151,10 @@ pub const BANNERS_MANY: BannerLayout = BannerLayout {
     frame: 35,
 };
 
+/// Right-column stance toggle buttons (`y = 384..408`, directly above the army shields bar).
+pub const STANCE_DEF_RECT: Rect = Rect::new(485, 384, 73, 24);
+pub const STANCE_OFF_RECT: Rect = Rect::new(562, 384, 73, 24);
+
 impl BannerLayout {
     /// `FUN_0043C2A9`'s three-way choice.
     pub fn for_count(picked: usize) -> &'static BannerLayout {
@@ -170,6 +174,25 @@ impl BannerLayout {
             self.origin.1 + row as i32 * self.pitch.1,
             self.size.0,
             self.size.1,
+        )
+    }
+
+    /// Compact banner rect used by the native detail HUD so all rows sit cleanly above
+    /// `STANCE_DEF_RECT` / `STANCE_OFF_RECT` (`y = 384..408`) with zero overlap.
+    pub fn detail_rect(&self, slot: usize) -> Rect {
+        let (col, row) = (slot % self.cols, slot / self.cols);
+        let (oy, h, py) = if self.slots == BANNERS_FEW.slots {
+            (188, 44, 47)
+        } else if self.slots == BANNERS_SOME.slots {
+            (186, 29, 31)
+        } else {
+            (self.origin.1, self.size.1, self.pitch.1)
+        };
+        Rect::new(
+            self.origin.0 + col as i32 * self.pitch.0,
+            oy + row as i32 * py,
+            self.size.0,
+            h,
         )
     }
 }
@@ -373,6 +396,8 @@ pub struct LiveBattle {
     pub speed: i8,
     /// not-encoded: half speed's every-other-frame beat, local pacing like `speed`.
     pub speed_beat: bool,
+    /// not-encoded: locally inspected enemy fighter index for viewing health status.
+    pub inspected_enemy: Option<usize>,
 }
 
 /// `g_optScrollSpeed`'s default, written by the options-defaults routine at

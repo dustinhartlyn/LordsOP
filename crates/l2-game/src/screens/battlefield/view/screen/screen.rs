@@ -117,16 +117,20 @@ impl Screen for BattlefieldScreen {
                     if let Some(b) = Button::at(x, y) {
                         return self.press_button(ctx, b);
                     }
+                    let is_original = ctx.assets.is_original();
                     let Some(live) = BattlefieldScreen::live(ctx) else { return Transition::Pop };
                     live.pointer = (x, y);
                     live.update_hover();
-                    // C272: Modern's left button selects, the overview looks, a tile keeps its unit.
-                    let taken = if live.is_modern() {
+                    // Check Defensive / Offensive stance toggle buttons before banner tiles!
+                    let taken = if live.click_stance(x, y) {
+                        true
+                    } else if live.is_modern() {
+                        // C272: Modern's left button selects, the overview looks, a tile keeps its unit.
                         live.m_press(x, y, shift)
-                            || live.m_click_banner(x, y, shift)
+                            || live.m_click_banner_in(x, y, shift, is_original)
                             || live.m_overview(x, y, false, shift)
                     } else {
-                        live.press_field(x, y) || live.click_banner(x, y)
+                        live.press_field(x, y) || live.click_banner_in(x, y, is_original)
                     };
                     if taken {
                         self.redraw = true;
@@ -160,8 +164,9 @@ impl Screen for BattlefieldScreen {
             }
             Event::DoubleClick { x, y } => {
                 let Some(live) = BattlefieldScreen::live(ctx) else { return Transition::Pop };
+                live.pointer = (x, y);
+                live.update_hover();
                 if live.is_modern() {
-                    live.update_hover();
                     live.m_double_click(shift);
                 } else {
                     live.double_click_field(x, y);

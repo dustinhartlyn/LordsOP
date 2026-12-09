@@ -525,3 +525,292 @@ fn ai_vs_ai_field_strategy_tournament() {
         "Tactical AI must compete fiercely against a fortified defensive line (wins={vs_fort_wins}/4, rem={vs_fort_b_rem} vs {vs_fort_a_rem})"
     );
 }
+
+#[test]
+fn rubble_counts_as_stairs_between_ground_and_ramparts() {
+    use l2_sim::siege::{FLAG_WALL, SURFACE_COLLAPSED};
+    use l2_sim::terrain::DIM;
+
+    // Build a stone rampart strip (elev = 2) with NO built-in stairs — ONLY a collapsed rubble tile!
+    let mut field = blank_field();
+    for x in 32..=48 {
+        for y in 26..=28 {
+            let c = &mut field.cells[y * DIM + x];
+            c.elevation = 2;
+            c.surface = 6;
+            c.flags = FLAG_WALL;
+        }
+    }
+    // Turn (40, 28) into collapsed wall rubble (elev=0, SURFACE_COLLAPSED) bridging ground (40, 29) and rampart (40, 27)!
+    {
+        let r = &mut field.cells[28 * DIM + 40];
+        r.elevation = 0;
+        r.surface = SURFACE_COLLAPSED;
+        r.flags = 0;
+    }
+
+    let mut runner = BattleRunner::deploy_muster(
+        field,
+        42,
+        Muster { troops: &[(Troop::Archers, 8)], owner: 1, human: true, mercenaries: None },
+        Muster { troops: &[(Troop::Peasants, 8)], owner: 2, human: true, mercenaries: None },
+    );
+    runner.set_tactical_ai(true);
+    let archer = runner
+        .fighters
+        .iter()
+        .position(|f| f.troop == Troop::Archers)
+        .expect("spawned archer");
+    let owner = runner.sim.figures[runner.fighters[archer].sim].owner;
+
+    // Order the archer from ground onto the rampart (44, 26) via the rubble tile!
+    runner.select_figure(archer, owner);
+    assert!(runner.order_selected(owner, 44, 26, None, false));
+
+    let mut reached_rampart = false;
+    for _ in 0..1400 {
+        runner.step();
+        let f = &runner.fighters[archer];
+        if runner.field.at(f.x as usize, f.y as usize).elevation == 2 && f.x >= 41 {
+            reached_rampart = true;
+            break;
+        }
+    }
+    assert!(
+        reached_rampart,
+        "archer must be able to climb collapsed rubble like stairs onto the rampart (ended at ({}, {}) elev={})",
+        runner.fighters[archer].x,
+        runner.fighters[archer].y,
+        runner.field.at(runner.fighters[archer].x as usize, runner.fighters[archer].y as usize).elevation
+    );
+}
+
+#[test]
+fn waypoint_pathing_avoids_two_tile_pacing_and_crosses_narrow_bridge_together() {
+    use l2_sim::terrain::{flag, id, DIM};
+
+    // Part A: Anti-2-tile-pacing when ordered to a tile permanently occupied by a stationary ally.
+    let mut runner = BattleRunner::deploy_muster(
+        blank_field(),
+        77,
+        Muster { troops: &[(Troop::Swordsmen, 16)], owner: 1, human: true, mercenaries: None },
+        Muster { troops: &[(Troop::Peasants, 8)], owner: 2, human: true, mercenaries: None },
+    );
+    runner.set_tactical_ai(true);
+    let my_figs: Vec<usize> = (0..runner.fighters.len())
+        .filter(|&i| runner.fighters[i].troop == Troop::Swordsmen)
+        .collect();
+    assert!(my_figs.len() >= 2);
+    let blocker = my_figs[0];
+    let walker = *my_figs.last().unwrap();
+    let owner = runner.sim.figures[runner.fighters[walker].sim].owner;
+    let dest = (runner.fighters[blocker].x, runner.fighters[blocker].y);
+
+    runner.select_figure(walker, owner);
+    runner.order_selected(owner, dest.0, dest.1, None, false);
+
+    let mut visited: Vec<(u8, u8)> = Vec::new();
+    for tick in 0..320 {
+        runner.step();
+        if tick >= 140 {
+            let p = (runner.fighters[walker].x, runner.fighters[walker].y);
+            if visited.last().copied() != Some(p) {
+                visited.push(p);
+            }
+        }
+    }
+    assert!(
+        visited.len() <= 2,
+        "walker must settle cleanly near stationary ally instead of pacing back and forth (moves after tick 140: {visited:?})"
+    );
+    let dist = (runner.fighters[walker].x as i32 - dest.0 as i32)
+        .abs()
+        .max((runner.fighters[walker].y as i32 - dest.1 as i32).abs());
+    assert!(dist <= 3, "walker must settle cleanly near the occupied target (dist={dist})");
+
+    // Part B: Two soldiers crossing a 1-tile narrow bridge together (transient blockage wait).
+    let mut field = blank_field();
+    for x in 0..DIM {
+        for y in 36..=38 {
+            let c = &mut field.cells[y * DIM + x];
+            c.surface = siege::SURFACE_WATER;
+            c.terrain = id::WATER;
+            c.flags = flag::IMPASSABLE;
+        }
+    }
+    for y in 36..=38 {
+        let c = &mut field.cells[y * DIM + 40];
+        c.surface = 1;
+        c.terrain = 0;
+        c.flags = 0;
+    }
+    let mut br = BattleRunner::deploy_muster(
+        field,
+        78,
+        Muster { troops: &[(Troop::Swordsmen, 16)], owner: 1, human: true, mercenaries: None },
+        Muster { troops: &[(Troop::Peasants, 8)], owner: 2, human: true, mercenaries: None },
+    );
+    br.set_tactical_ai(true);
+    let squad: Vec<usize> = (0..br.fighters.len())
+        .filter(|&i| br.fighters[i].troop == Troop::Swordsmen)
+        .take(2)
+        .collect();
+    assert_eq!(squad.len(), 2);
+    let br_owner = br.sim.figures[br.fighters[squad[0]].sim].owner;
+    let start_y = br.fighters[squad[0]].y;
+    let target_y = if start_y < 36 { 44 } else { 30 };
+    for &fi in &squad {
+        br.select_figure(fi, br_owner);
+    }
+    br.order_selected(br_owner, 40, target_y, None, false);
+
+    for _ in 0..1250 {
+        br.step();
+    }
+    assert!(
+        squad.iter().all(|&fi| if start_y < 36 { br.fighters[fi].y >= 39 } else { br.fighters[fi].y <= 35 }),
+        "both soldiers must cleanly cross the 1-tile bridge together (start_y={start_y}, pos={:?})",
+        squad.iter().map(|&fi| (br.fighters[fi].x, br.fighters[fi].y)).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn per_soldier_defensive_holds_post_while_offensive_seeks_next_target() {
+    let mut runner = BattleRunner::deploy_muster(
+        blank_field(),
+        99,
+        Muster { troops: &[(Troop::Knights, 16)], owner: 1, human: true, mercenaries: None },
+        Muster { troops: &[(Troop::Peasants, 16)], owner: 2, human: true, mercenaries: None },
+    );
+    runner.set_tactical_ai(true);
+
+    let friends: Vec<usize> = (0..runner.fighters.len())
+        .filter(|&i| runner.fighters[i].troop == Troop::Knights)
+        .collect();
+    assert!(friends.len() >= 2);
+    let def_man = friends[0];
+    let off_man = friends[1];
+    let owner = runner.sim.figures[runner.fighters[def_man].sim].owner;
+    let def_start = (runner.fighters[def_man].x, runner.fighters[def_man].y);
+    let off_start = (runner.fighters[off_man].x, runner.fighters[off_man].y);
+
+    assert!(runner.set_fighters_stance(owner, &[def_man], l2_sim::Stance::Defensive));
+    assert!(runner.set_fighters_stance(owner, &[off_man], l2_sim::Stance::Offensive));
+
+    for _ in 0..320 {
+        runner.step();
+        if runner.conclusion().is_some() {
+            break;
+        }
+    }
+
+    assert_eq!(
+        (runner.fighters[def_man].x, runner.fighters[def_man].y),
+        def_start,
+        "Defensive soldier must NOT move from its location"
+    );
+    let off_moved = (runner.fighters[off_man].x as i32 - off_start.0 as i32).abs()
+        + (runner.fighters[off_man].y as i32 - off_start.1 as i32).abs();
+    assert!(
+        off_moved >= 4,
+        "Offensive soldier must actively advance to seek an enemy target (moved only {off_moved} tiles)"
+    );
+}
+
+#[test]
+fn royal_castle_breach_ram_skips_front_gate_and_archers_support_inside() {
+    use l2_sim::siege::{FLAG_DRAWBRIDGE, FLAG_WALL, SURFACE_COLLAPSED};
+    use l2_sim::terrain::DIM;
+
+    // Start from `our_castle(4)` and smash an east wall breach so the castle has a dry breach
+    // while keeping the south front drawbridge intact!
+    let mut field = siege::our_castle(4);
+    // Find the intact drawbridge gate cell
+    let mut gate_xy = None;
+    for y in 0..DIM {
+        for x in 0..DIM {
+            if field.at(x, y).flags & FLAG_DRAWBRIDGE != 0 {
+                gate_xy = Some((x as i32, y as i32));
+                break;
+            }
+        }
+        if gate_xy.is_some() {
+            break;
+        }
+    }
+    let (gx, gy) = gate_xy.expect("castle has drawbridge gate");
+    // Open a clean dry breach 10 tiles east of the front gate along the same south outer wall!
+    let bx = (gx + 10).min(DIM as i32 - 4) as usize;
+    for dy in -2..=4i32 {
+        let ny = (gy + dy).clamp(1, DIM as i32 - 2) as usize;
+        for dx in -1..=1i32 {
+            let nx = (bx as i32 + dx).clamp(1, DIM as i32 - 2) as usize;
+            let c = &mut field.cells[ny * DIM + nx];
+            if c.flags & FLAG_WALL != 0 || c.elevation > 0 || c.surface == siege::SURFACE_WATER {
+                c.elevation = 0;
+                c.surface = SURFACE_COLLAPSED;
+                c.flags = 0;
+            }
+        }
+    }
+
+    let att = Muster {
+        troops: &[
+            (Troop::Swordsmen, 24),
+            (Troop::Archers, 24),
+            (Troop::BatteringRams, 1),
+        ],
+        owner: 1,
+        human: false,
+        mercenaries: None,
+    };
+    let def = Muster {
+        troops: &[(Troop::Swordsmen, 16), (Troop::Archers, 12)],
+        owner: 2,
+        human: true,
+        mercenaries: None,
+    };
+    let mut runner = BattleRunner::deploy_siege(field, 123, att, def, 4);
+    runner.set_tactical_ai(true);
+
+    let ram = runner
+        .fighters
+        .iter()
+        .position(|f| f.side == SIDE_B && f.troop == Troop::BatteringRams)
+        .expect("spawned ram");
+    let archer_start_y = runner
+        .fighters
+        .iter()
+        .filter(|f| f.side == SIDE_B && f.troop == Troop::Archers)
+        .map(|f| f.y)
+        .min()
+        .unwrap();
+
+    let mut min_ram_dist_to_front_gate = i32::MAX;
+    let mut archer_min_y = 99u8;
+    for _ in 0..900 {
+        runner.step();
+        if runner.is_alive(ram) {
+            let rp = (runner.fighters[ram].x as i32, runner.fighters[ram].y as i32);
+            min_ram_dist_to_front_gate =
+                min_ram_dist_to_front_gate.min((rp.0 - gx).abs() + (rp.1 - gy).abs());
+        }
+        for f in &runner.fighters {
+            if f.side == SIDE_B && f.troop == Troop::Archers && runner.sim.figures[f.sim].is_alive() {
+                archer_min_y = archer_min_y.min(f.y);
+            }
+        }
+        if runner.conclusion().is_some() {
+            break;
+        }
+    }
+
+    assert!(
+        min_ram_dist_to_front_gate > 4,
+        "battering ram must NOT drive to the intact outer front gate once the outer wall is already breached (min_dist={min_ram_dist_to_front_gate})"
+    );
+    assert!(
+        archer_min_y + 10 < archer_start_y,
+        "attacking archers must advance forward to support melee through the breach (start_y={archer_start_y}, min_y={archer_min_y})"
+    );
+}

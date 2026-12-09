@@ -20,6 +20,8 @@ pub enum BattleOp {
     /// C272: every Modern order. `units` are battle-unit ids; the sim refuses the whole op unless
     /// each is live and the issuing seat's. `at` is the clicked cell, `target` an enemy figure.
     Command { units: Vec<u8>, verb: Verb, at: (u8, u8), target: Option<usize>, queue: bool },
+    /// Per-soldier stance toggle (`Defensive` holds post, `Offensive` seeks next enemy on kill).
+    SetStance { figures: Vec<usize>, defensive: bool },
 }
 
 /// What a seat does when its own queued op lands, read from the applied
@@ -73,6 +75,9 @@ impl LiveBattle {
         let regroup = match op {
             BattleOp::Pick { lo, hi, commit } => {
                 self.runner.pick_box(realm, lo, hi, commit);
+                if realm == self.owner && self.runner.selected_count(realm) > 0 {
+                    self.inspected_enemy = None;
+                }
                 commit
             }
             BattleOp::Drop { figure } => {
@@ -86,6 +91,7 @@ impl LiveBattle {
                 self.runner.clear_selection(realm);
                 if realm == self.owner {
                     self.current_unit = 0;
+                    self.inspected_enemy = None;
                 }
                 false
             }
@@ -94,6 +100,9 @@ impl LiveBattle {
                 // `select_figure` refuses another realm's man.
                 for f in figures {
                     self.runner.select_figure(f, realm);
+                }
+                if realm == self.owner {
+                    self.inspected_enemy = None;
                 }
                 true
             }
@@ -153,6 +162,17 @@ impl LiveBattle {
                     return false;
                 }
                 self.outcome_ticks = OUTCOME_FRAMES + 1;
+                false
+            }
+            BattleOp::SetStance { figures, defensive } => {
+                let stance = if defensive {
+                    l2_sim::Stance::Defensive
+                } else {
+                    l2_sim::Stance::Offensive
+                };
+                if !self.runner.set_fighters_stance(realm, &figures, stance) {
+                    return false;
+                }
                 false
             }
         };

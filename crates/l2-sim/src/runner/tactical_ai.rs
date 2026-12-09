@@ -637,32 +637,70 @@ impl BattleRunner {
                     }
                 }
 
-                // --- BATTERING RAMS: Rush ANY intact breakable gate/door that has a clear reachable
-                //     dry path (including a 2nd inner door like Motte & Bailey!). Only when NO valid
-                //     reachable target remains, pull cleanly back to the ram's starting position! ---
+                // --- BATTERING RAMS: Smash intact outer gates ONLY when no dry breach exists yet,
+                //     and inner citadel doors ONLY when they still block access to the Keep!
+                //     Never pointlessly drive from inside a breached wall back to the front gate;
+                //     when no useful reachable gate remains, pull cleanly back to start! ---
                 Role::Ram => {
-                    // Reuse `attacker_reach` when this ram is already in that connected component
-                    // (avoiding redundant 6,400-cell BFS scans per ram!).
-                    let f_idx = f.y.clamp(0, 79) as usize * DIM + f.x.clamp(0, 79) as usize;
-                    let own_reach;
-                    let ram_reach: &[bool] = if attacker_reach[f_idx] {
-                        &attacker_reach
+                    // Battering rams are wheeled ground engines: compute ground-only reachability
+                    // (cannot climb stairs/ramparts or pass closed doors!) so we know exactly which
+                    // gates the ram can reach and whether breaking a gate actually opens new ground!
+                    let ram_reach = self.dry_reachable_grid_ex(&[(f.x, f.y)], true);
+                    let keep_already_reachable = self.dry_reaches_adjacent(&ram_reach, keep);
+                    let reachable_gate = if keep_already_reachable {
+                        None
                     } else {
-                        own_reach = self.dry_reachable_grid(&[(f.x, f.y)]);
-                        &own_reach
+                        intact_gates
+                            .iter()
+                            .copied()
+                            .filter(|&(gx, gy)| {
+                                if !self.dry_reaches_adjacent(&ram_reach, (gx, gy)) {
+                                    return false;
+                                }
+                                // Topological usefulness check: a gate is ONLY worth smashing if
+                                // at least one passable ground/courtyard cell right behind it is
+                                // NOT already reachable in `ram_reach`!
+                                // - If the outer wall is already breached, both sides of the outer
+                                //   front gate are already in `ram_reach` -> SKIP the pointless front gate!
+                                // - An intact inner gate (Motte & Bailey 2nd door, Royal Castle inner
+                                //   citadel door) still guards unreachable space -> SMASH it!
+                                let mut opens_new_space = false;
+                                for dy in -2..=2i32 {
+                                    for dx in -2..=2i32 {
+                                        let nx = gx + dx;
+                                        let ny = gy + dy;
+                                        if !(1..DIM as i32 - 1).contains(&nx)
+                                            || !(1..DIM as i32 - 1).contains(&ny)
+                                        {
+                                            continue;
+                                        }
+                                        let ni = ny as usize * DIM + nx as usize;
+                                        let c = self.field.cells[ni];
+                                        if !self.blocked[ni]
+                                            && c.flags & (FLAG_WALL | FLAG_DRAWBRIDGE) == 0
+                                            && c.elevation <= 1
+                                            && c.surface != SURFACE_WATER
+                                            && !ram_reach[ni]
+                                        {
+                                            opens_new_space = true;
+                                            break;
+                                        }
+                                    }
+                                    if opens_new_space {
+                                        break;
+                                    }
+                                }
+                                opens_new_space
+                            })
+                            .min_by_key(|&(gx, gy)| (gx - f.x).abs() + (gy - f.y).abs())
                     };
-                    let reachable_gate = intact_gates
-                        .iter()
-                        .copied()
-                        .filter(|&(gx, gy)| self.dry_reaches_adjacent(ram_reach, (gx, gy)))
-                        .min_by_key(|&(gx, gy)| (gx - f.x).abs() + (gy - f.y).abs());
 
                     if let Some((gx, gy)) = reachable_gate {
                         // Route around inner citadel walls if targeting an opposite-side inner door!
                         let wp = self.unified_castle_waypoint((f.x, f.y), (gx, gy), keep, inner_door);
                         self.issue_move(f.id, wp.0, wp.1, 1);
                     } else {
-                        // No valid breakable gate is currently reachable -> pull cleanly back to
+                        // No useful breakable gate is currently reachable -> pull cleanly back to
                         // the ram's starting position so it never blocks friendly troops!
                         let (home_x, home_y) = self.ram_start_pos(f.id, gate_ref);
                         self.issue_move(f.id, home_x, home_y, 2);
@@ -749,7 +787,17 @@ impl BattleRunner {
                                 score
                             });
 
-                        if let Some(target_e) = shootable_e {
+                        // Once a dry breach exists, archers MUST advance up to and THROUGH the
+                        // breach with the melee force instead of lingering far outside trading
+                        // distant shots with wall defenders! Only stop outside for sallies or
+                        // immediate close threats (`<= 8`).
+                        let urgent_outside_shot = shootable_e.filter(|e| {
+                            !has_dry_entry
+                                || sallies.iter().any(|s| s.id == e.id)
+                                || (e.x - f.x).abs().max((e.y - f.y).abs()) <= 8
+                        });
+
+                        if let Some(target_e) = urgent_outside_shot {
                             let _ = self.issue_focus_fire(f.id, target_e.id, range);
                         } else if has_dry_entry {
                             let my_entry = if !dry_entries.is_empty() {
@@ -1568,6 +1616,10 @@ impl BattleRunner {
     /// respecting `can_step_elevation`) starting from `seeds`. Ignores transient friendly figures so
     /// moving teammates never falsely look like permanent walls or water!
     fn dry_reachable_grid(&self, seeds: &[(i32, i32)]) -> Vec<bool> {
+        self.dry_reachable_grid_ex(seeds, false)
+    }
+
+    fn dry_reachable_grid_ex(&self, seeds: &[(i32, i32)], ground_only: bool) -> Vec<bool> {
         let mut visited = vec![false; DIM * DIM];
         let mut queue = std::collections::VecDeque::new();
         for &(sx, sy) in seeds {
@@ -1579,7 +1631,10 @@ impl BattleRunner {
                         let x = (sx + dx).clamp(1, DIM as i32 - 2) as usize;
                         let y = (sy + dy).clamp(1, DIM as i32 - 2) as usize;
                         let c = self.field.at(x, y);
-                        if !c.impassable() && c.surface != SURFACE_WATER {
+                        if !c.impassable()
+                            && c.surface != SURFACE_WATER
+                            && (!ground_only || c.elevation <= 1)
+                        {
                             found = Some(y * DIM + x);
                             break 'ring;
                         }
@@ -1596,7 +1651,6 @@ impl BattleRunner {
         while let Some(cur) = queue.pop_front() {
             let cx = (cur % DIM) as i32;
             let cy = (cur / DIM) as i32;
-            let elev_a = self.field.cells[cur].elevation as i32;
             for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
                 let nx = cx + dx;
                 let ny = cy + dy;
@@ -1611,7 +1665,18 @@ impl BattleRunner {
                 if nc.impassable() || nc.surface == SURFACE_WATER {
                     continue;
                 }
-                if !crate::movement::can_step_elevation(elev_a, nc.elevation as i32) {
+                if ground_only && nc.elevation >= 2 {
+                    continue;
+                }
+                // Closed gates and drawbridges (`elevation <= 1` with `FLAG_WALL`/`FLAG_DRAWBRIDGE`)
+                // block attacker movement until smashed open!
+                if nc.elevation <= 1
+                    && nc.surface != SURFACE_COLLAPSED
+                    && nc.flags & (FLAG_WALL | FLAG_DRAWBRIDGE) != 0
+                {
+                    continue;
+                }
+                if !self.can_step_cells(cur, nidx) {
                     continue;
                 }
                 visited[nidx] = true;
@@ -1929,7 +1994,7 @@ impl BattleRunner {
         for y in 2..DIM - 2 {
             for x in 2..DIM - 2 {
                 let c = self.field.at(x, y);
-                if c.elevation == 1 && !c.impassable() {
+                if (c.elevation == 1 || c.surface == SURFACE_COLLAPSED) && !c.impassable() {
                     let touches_wall = [(-1i32, 0), (1, 0), (0, -1), (0, 1)].iter().any(|&(dx, dy)| {
                         let nc = self.field.at((x as i32 + dx) as usize, (y as i32 + dy) as usize);
                         nc.elevation == 2 && !nc.impassable()

@@ -192,6 +192,7 @@ impl Decode for LiveBattle {
             armed: false,
             speed: 0,
             speed_beat: false,
+            inspected_enemy: None,
         })
     }
 }

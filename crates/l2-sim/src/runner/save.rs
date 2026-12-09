@@ -4,7 +4,7 @@
 
 use l2_net::{Canonical, CodecError, Decode, Encode, Reader};
 
-use super::{BattleRunner, Conclusion, End, Fighter, Modern};
+use super::{BattleRunner, Conclusion, End, Fighter, Modern, Stance};
 use crate::ai::{Ai, AiField};
 use crate::battle::Battle;
 use crate::missile::Missiles;
@@ -119,6 +119,12 @@ impl Encode for Fighter {
         out.u8(self.polar);
         out.u16(self.corpse);
         out.u8(self.delay);
+        out.u8(match self.stance {
+            Stance::Defensive => 0,
+            Stance::Offensive => 1,
+        });
+        out.u8(self.prev_pos.0);
+        out.u8(self.prev_pos.1);
     }
 }
 
@@ -159,6 +165,8 @@ impl Decode for Fighter {
             polar: input.u8()?,
             corpse: input.u16()?,
             delay: input.u8()?,
+            stance: if input.u8()? == 1 { Stance::Offensive } else { Stance::Defensive },
+            prev_pos: (input.u8()?, input.u8()?),
         })
     }
 }

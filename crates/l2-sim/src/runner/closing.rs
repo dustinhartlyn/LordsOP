@@ -70,8 +70,20 @@ impl BattleRunner {
         let range = class.map_or(0, |c| c.stats().range as i32);
         // `:2025-2039`
         if range < distance + 2 {
-            let straffed = self.sim.figures[sim].straffed;
+            let hold_ground = self.tactical_ai
+                && self.sim.figures[sim].owner_is_human
+                && self.fighters[i].stance == Stance::Defensive;
+            let straffed = self.sim.figures[sim].straffed || hold_ground;
             self.fighters[i].target = if straffed { (sx, sy) } else { (tx, ty) };
+            if !straffed && self.tactical_ai && self.fighters[i].path.is_empty() {
+                let start = Pos::new(sx, sy);
+                let goal = Pos::new(tx, ty);
+                if !self.direct_line_valid(start, goal) {
+                    if let Some(path) = self.find_shortest_path(i, start, goal, false) {
+                        self.fighters[i].path = path;
+                    }
+                }
+            }
             self.sim.figures[sim].engaged = true;
             return true;
         }

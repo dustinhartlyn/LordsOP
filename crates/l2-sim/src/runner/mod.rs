@@ -69,6 +69,16 @@ use crate::terrain::{self, Battlefield, DIM};
 use crate::unit::{chebyshev, Units, CATEGORY_OF_TROOP, MAX_UNITS};
 use crate::{Battle, Motion, Side, State, Troop, SIDE_A, SIDE_B};
 
+/// Per-soldier combat stance toggled from the battlefield selection panel.
+/// - `Defensive`: holds its current location (fights adjacent enemies & shoots in range, never leaves post).
+/// - `Offensive`: automatically seeks a new enemy target as soon as its current target dies (or when idle).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Stance {
+    #[default]
+    Defensive,
+    Offensive,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fighter {
     pub sim: usize,
@@ -191,6 +201,10 @@ pub struct Fighter {
     /// (`00480000.c:6461`) and the blocked arm's `delay = 100`
     /// (`00480000.c:6585`). `BattleMan_StateDelay` (`0x00482F91`) is the reader.
     pub delay: u8,
+    /// Per-soldier Offensive/Defensive combat stance.
+    pub stance: Stance,
+    /// Previous tile occupied before the last step (prevents 2-tile oscillation pacing loops).
+    pub prev_pos: (u8, u8),
 }
 
 pub const CORPSE_FRAMES: u16 = 80;

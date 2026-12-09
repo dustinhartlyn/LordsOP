@@ -42,6 +42,8 @@ fn pair(a_troop: Troop, b_troop: Troop, gap: u8) -> BattleRunner {
             polar: 0,
             corpse: 0,
             delay: 0,
+            stance: Stance::Defensive,
+            prev_pos: (x, 40),
         });
         r.occupant[40 * DIM + x as usize] = Some((r.fighters.len() - 1) as u16);
     }

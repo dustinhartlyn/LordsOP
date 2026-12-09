@@ -65,7 +65,61 @@ impl LiveBattle {
             armed: false,
             speed: 0,
             speed_beat: false,
+            inspected_enemy: None,
         }
+    }
+
+    /// Returns the living enemy fighter occupying the battlefield cell under pixel `(x, y)`.
+    pub fn enemy_at(&self, x: i32, y: i32) -> Option<usize> {
+        if !VIEW.contains(x, y) {
+            return None;
+        }
+        let cell = self.cell_at(x, y);
+        let fig = self.runner.occupant_of(cell.0, cell.1)?;
+        let sim = &self.runner.sim.figures[self.runner.fighters[fig].sim];
+        (sim.is_alive() && sim.owner != self.owner).then_some(fig)
+    }
+
+    /// Returns the currently inspected enemy fighter index if still alive and hostile.
+    pub fn live_inspected_enemy(&self) -> Option<usize> {
+        let ef = self.inspected_enemy?;
+        let fig = self.runner.fighters.get(ef)?;
+        let sim = &self.runner.sim.figures[fig.sim];
+        (sim.is_alive() && sim.owner != self.owner).then_some(ef)
+    }
+
+    /// Returns `(has_defensive, has_offensive)` across all currently selected friendly soldiers.
+    /// When a mixed group is selected, both booleans are `true` so both stance buttons highlight.
+    pub fn selection_stance(&self) -> (bool, bool) {
+        let mut has_def = false;
+        let mut has_off = false;
+        for f in self.picked_fighters() {
+            if let Some(fig) = self.runner.fighters.get(f) {
+                match fig.stance {
+                    l2_sim::Stance::Defensive => has_def = true,
+                    l2_sim::Stance::Offensive => has_off = true,
+                }
+            }
+        }
+        (has_def, has_off)
+    }
+
+    /// Click handler for the `Defensive` / `Offensive` stance buttons in the selection panel.
+    pub fn click_stance(&mut self, x: i32, y: i32) -> bool {
+        let figures = self.picked_fighters();
+        if figures.is_empty() {
+            return false;
+        }
+        let defensive = if STANCE_DEF_RECT.contains(x, y) {
+            true
+        } else if STANCE_OFF_RECT.contains(x, y) {
+            false
+        } else {
+            return false;
+        };
+        self.act(BattleOp::SetStance { figures, defensive });
+        self.redraw = true;
+        true
     }
 
     /// **`DAT_0055408C`** — the troop type most of the local player's picked

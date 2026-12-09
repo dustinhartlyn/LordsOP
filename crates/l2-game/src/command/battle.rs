@@ -69,6 +69,11 @@ impl Wire for BattleOp {
                 target.put(out);
                 queue.put(out);
             }
+            BattleOp::SetStance { figures, defensive } => {
+                out.u8(12);
+                figures.put(out);
+                defensive.put(out);
+            }
         }
     }
 
@@ -112,6 +117,10 @@ impl Wire for BattleOp {
                     queue: Wire::get(input)?,
                 }
             }
+            12 => BattleOp::SetStance {
+                figures: Wire::get(input)?,
+                defensive: Wire::get(input)?,
+            },
             tag => return Err(bad(tag, "battle order")),
         })
     }

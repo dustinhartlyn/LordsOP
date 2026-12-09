@@ -75,10 +75,15 @@ impl BattleRunner {
             return false;
         }
         let src = self.fighters[i].y as usize * DIM + self.fighters[i].x as usize;
-        if !crate::movement::can_step_elevation(
-            self.field.cells[src].elevation as i32,
-            self.field.cells[dst].elevation as i32,
-        ) {
+        if !self.can_step_cells(src, dst) {
+            return false;
+        }
+        // In live battles, never side-step directly back onto the tile we just stepped off
+        // (eliminates the classic 2-tile pacing oscillation loop!).
+        if self.tactical_ai
+            && (nx as u8, ny as u8) == self.fighters[i].prev_pos
+            && (nx as u8, ny as u8) != self.fighters[i].target
+        {
             return false;
         }
         let castle =
@@ -86,13 +91,44 @@ impl BattleRunner {
         !(self.siege.is_siege && self.field.cells[dst].flags & castle != 0)
     }
 
+    /// True iff a soldier may legally step from cell `src` to `dst`: standard elevation step rule
+    /// (`|eb - ea| <= 1 || eb == 5`), PLUS collapsed castle rubble (`SURFACE_COLLAPSED`) counts as
+    /// stairs (effective elevation `1`) bridging ground (`0`) and ramparts (`2`) so towers and
+    /// walls are NEVER stranded if catapults destroy stairs!
+    pub(crate) fn can_step_cells(&self, src: usize, dst: usize) -> bool {
+        let ca = self.field.cells[src];
+        let cb = self.field.cells[dst];
+        if crate::movement::can_step_elevation(ca.elevation as i32, cb.elevation as i32) {
+            return true;
+        }
+        let ea = if ca.surface == crate::siege::SURFACE_COLLAPSED {
+            1
+        } else {
+            ca.elevation as i32
+        };
+        let eb = if cb.surface == crate::siege::SURFACE_COLLAPSED {
+            1
+        } else {
+            cb.elevation as i32
+        };
+        crate::movement::can_step_elevation(ea, eb)
+    }
+
+    /// True iff friendly fighter `other` is actively moving through its current cell (transient
+    /// blockage that is expected to clear momentarily, such as teammates crossing a bridge!).
+    pub(crate) fn is_fighter_moving(&self, other: usize) -> bool {
+        let o = &self.fighters[other];
+        !o.at_target() && (o.anim == Motion::Walking || !o.progress.free || !o.path.is_empty())
+    }
+
     pub(crate) fn request_path(&mut self, i: usize) {
         self.request_path_with(i, true)
     }
 
-    /// Fast line-of-sight check along a Chebyshev walk from `start` to `dest` respecting BOTH
-    /// `self.blocked` AND `can_step_elevation`. Returns `true` iff a figure can walk straight
-    /// to `dest` without hitting any river, boulder, wall, or elevation cliff!
+    /// Fast line-of-sight check along the EXACT octant walk (`facing_from_delta`) that `next_step`
+    /// executes from `start` to `dest`, respecting BOTH `self.blocked` AND `can_step_cells`
+    /// (including rubble-as-stairs!). Returns `true` iff `next_step` will walk cleanly to `dest`
+    /// without hitting any river, boulder, wall, or cliff!
     pub(crate) fn direct_line_valid(&self, start: Pos, dest: Pos) -> bool {
         let mut x = start.x as i32;
         let mut y = start.y as i32;
@@ -102,26 +138,26 @@ impl BattleRunner {
             if x == tx && y == ty {
                 return true;
             }
-            let nx = x + (tx - x).signum();
-            let ny = y + (ty - y).signum();
-            let cur_idx = y as usize * DIM + x as usize;
-            let nxt_idx = ny as usize * DIM + nx as usize;
-            if self.blocked[nxt_idx] {
+            let Some(fc) = facing_from_delta(tx - x, ty - y) else {
+                return true;
+            };
+            let (sx, sy) = FACING_DELTA[fc as usize];
+            let nx = x + sx;
+            let ny = y + sy;
+            if !(0..DIM as i32).contains(&nx) || !(0..DIM as i32).contains(&ny) {
                 return false;
             }
-            let ea = self.field.cells[cur_idx].elevation as i32;
-            let eb = self.field.cells[nxt_idx].elevation as i32;
-            if !crate::movement::can_step_elevation(ea, eb) {
+            let cur_idx = y as usize * DIM + x as usize;
+            let nxt_idx = ny as usize * DIM + nx as usize;
+            if self.blocked[nxt_idx] || !self.can_step_cells(cur_idx, nxt_idx) {
                 return false;
             }
             // Prevent squeezing diagonally past an impassable wall/water corner
             if nx != x && ny != y {
                 let c1 = y as usize * DIM + nx as usize;
                 let c2 = ny as usize * DIM + x as usize;
-                let ok1 = !self.blocked[c1]
-                    && crate::movement::can_step_elevation(ea, self.field.cells[c1].elevation as i32);
-                let ok2 = !self.blocked[c2]
-                    && crate::movement::can_step_elevation(ea, self.field.cells[c2].elevation as i32);
+                let ok1 = !self.blocked[c1] && self.can_step_cells(cur_idx, c1);
+                let ok2 = !self.blocked[c2] && self.can_step_cells(cur_idx, c2);
                 if !ok1 && !ok2 {
                     return false;
                 }
@@ -132,11 +168,48 @@ impl BattleRunner {
         false
     }
 
-    /// Fast, allocation-minimal 8-connected shortest-path A* over the 80x80 battlefield.
-    /// Strictly respects `self.blocked` AND `can_step_elevation` (automatically climbing/descending
-    /// castle stairs to towers and routing directly to the nearest river bridge!), with soft
-    /// friendly-occupant avoidance so crowded doors/bridges stay routable without wrong-way detours!
-    pub(crate) fn find_shortest_path(&self, i: usize, start: Pos, dest: Pos) -> Option<Vec<Pos>> {
+    /// Compress a raw cell-by-cell shortest path (`start -> ... -> dest`) into minimal turning
+    /// **waypoints** using line-of-sight pruning (`direct_line_valid`), then reverse so `pop()`
+    /// yields the very next waypoint cleanly!
+    fn compress_waypoints(&self, start: Pos, cells_fwd: &[Pos]) -> Vec<Pos> {
+        if cells_fwd.len() <= 1 {
+            return cells_fwd.to_vec();
+        }
+        let mut waypoints: Vec<Pos> = Vec::new();
+        let mut anchor = start;
+        let mut idx = 0usize;
+        while idx < cells_fwd.len() {
+            // Walk forward as far as a clean direct line exists from `anchor`
+            let mut farthest = idx;
+            let limit = (idx + 14).min(cells_fwd.len());
+            for j in (idx + 1)..limit {
+                if self.direct_line_valid(anchor, cells_fwd[j]) {
+                    farthest = j;
+                } else {
+                    break;
+                }
+            }
+            waypoints.push(cells_fwd[farthest]);
+            anchor = cells_fwd[farthest];
+            idx = farthest + 1;
+        }
+        waypoints.reverse();
+        waypoints
+    }
+
+    /// Fast, allocation-minimal 8-connected shortest-path A* over the 80x80 battlefield producing
+    /// compressed **waypoints**.
+    /// - Strictly respects `self.blocked` AND `can_step_cells` (stairs + rubble-as-stairs!).
+    /// - Distinguishes **moving** teammates (low cost `+5`, expected to clear momentarily on bridges)
+    ///   from **stationary** teammates (`+28` normally, `+95` when `avoid_stationary` is true so
+    ///   alternative routes are actively chosen when a path is expected to remain blocked!).
+    pub(crate) fn find_shortest_path(
+        &self,
+        i: usize,
+        start: Pos,
+        dest: Pos,
+        avoid_stationary: bool,
+    ) -> Option<Vec<Pos>> {
         use std::cmp::Reverse;
         use std::collections::BinaryHeap;
 
@@ -202,7 +275,6 @@ impl BattleRunner {
             let cur_g = g_cost[cur];
             let cx = (cur % DIM) as i32;
             let cy = (cur / DIM) as i32;
-            let ea = self.field.cells[cur].elevation as i32;
 
             for &(dx, dy, base_step) in &DIRS {
                 let nx = cx + dx;
@@ -215,27 +287,32 @@ impl BattleRunner {
                 if self.blocked[n] && !(allow_blocked_dest && is_goal) {
                     continue;
                 }
-                let eb = self.field.cells[n].elevation as i32;
-                if !(is_goal && allow_blocked_dest) && !crate::movement::can_step_elevation(ea, eb) {
+                if !(is_goal && allow_blocked_dest) && !self.can_step_cells(cur, n) {
                     continue;
                 }
                 // Corner-cutting prevention on diagonal steps
                 if dx != 0 && dy != 0 {
                     let c1 = cy as usize * DIM + nx as usize;
                     let c2 = ny as usize * DIM + cx as usize;
-                    let ok1 = !self.blocked[c1]
-                        && crate::movement::can_step_elevation(ea, self.field.cells[c1].elevation as i32);
-                    let ok2 = !self.blocked[c2]
-                        && crate::movement::can_step_elevation(ea, self.field.cells[c2].elevation as i32);
+                    let ok1 = !self.blocked[c1] && self.can_step_cells(cur, c1);
+                    let ok2 = !self.blocked[c2] && self.can_step_cells(cur, c2);
                     if !ok1 && !ok2 {
                         continue;
                     }
                 }
-                // Soft penalty for friendly-occupied cells (avoid bumping teammates when open lane
-                // exists, while NEVER falsely blocking a narrow bridge or castle staircase!)
                 let occ_pen = if !is_goal {
                     match self.occupant[n] {
-                        Some(o) if self.fighters[o as usize].side == side && o as usize != i => 24u16,
+                        Some(o) if self.fighters[o as usize].side == side && o as usize != i => {
+                            if self.is_fighter_moving(o as usize) {
+                                // Momentary moving blocker (e.g. unit crossing a bridge together!)
+                                5u16
+                            } else if avoid_stationary {
+                                // Expected to remain blocked -> strongly prefer alternative route!
+                                95u16
+                            } else {
+                                28u16
+                            }
+                        }
                         _ => 0,
                     }
                 } else {
@@ -253,18 +330,18 @@ impl BattleRunner {
         if !reached {
             return None;
         }
-        let mut path = Vec::new();
+        let mut cells_rev = Vec::new();
         let mut cur = di;
-        while cur != si && path.len() < pathfind::MAX_WAYPOINTS {
-            path.push(Pos::new((cur % DIM) as u8, (cur / DIM) as u8));
+        while cur != si && cells_rev.len() < pathfind::MAX_WAYPOINTS {
+            cells_rev.push(Pos::new((cur % DIM) as u8, (cur / DIM) as u8));
             let p = parent[cur];
             if p == NONE {
                 return None;
             }
             cur = p as usize;
         }
-        // `path` is already stored dest -> start so `pop()` yields the very next step!
-        Some(path)
+        cells_rev.reverse();
+        Some(self.compress_waypoints(start, &cells_rev))
     }
 
     /// As above, with the side-step withheld when `may_side_step` is false. No
@@ -277,18 +354,42 @@ impl BattleRunner {
         // `BattleMen_SwapPlaces` in the friendly arm. **[V]**, decompiled.
         self.fighters[i].path.clear();
 
-        // Live battles (`tactical_ai == true`): ALWAYS plot the true shortest valid path FIRST
-        // across castle stairs/towers and open-field rivers/bridges before any blind side-stepping,
-        // so troops never walk into dead-end cliff pockets or drift away from river bridges!
+        // Live battles (`tactical_ai == true`): ALWAYS plot the true shortest valid waypoint path
+        // across castle stairs/rubble/towers and open-field rivers/bridges before side-stepping!
         if self.tactical_ai {
-            let (start, dest, hold, barred) = {
+            let (start, dest, hold, barred, side) = {
                 let f = &self.fighters[i];
-                (f.pos(), Pos::new(f.target.0, f.target.1), f.hold, f.barred)
+                (f.pos(), Pos::new(f.target.0, f.target.1), f.hold, f.barred, f.side)
             };
+            // Anti-2-tile-pacing check: if right beside our destination (`<= 2` tiles) and the
+            // destination itself is occupied by a STATIONARY ally or permanently blocked (and not
+            // water-filling / gate-ramming), settle cleanly right here instead of pacing forever!
+            let dist = chebyshev(start.x as i16, start.y as i16, dest.x as i16, dest.y as i16);
+            let di = dest.y as usize * DIM + dest.x as usize;
+            let special_goal = self.sim.figures[self.fighters[i].sim].state == State::FillingMoat
+                || (self.fighters[i].troop == Troop::BatteringRams
+                    && self.field.cells[di].flags
+                        & (crate::siege::FLAG_WALL | crate::siege::FLAG_DRAWBRIDGE)
+                        != 0);
+            if !special_goal && dist <= 2 {
+                let dest_stationary = self.blocked[di]
+                    || self.occupant[di].is_some_and(|o| {
+                        let o = o as usize;
+                        o != i && self.fighters[o].side == side && !self.is_fighter_moving(o)
+                    });
+                if dest_stationary {
+                    let pos = (start.x, start.y);
+                    self.fighters[i].target = pos;
+                    self.fighters[i].path.clear();
+                    self.fighters[i].barred = 0;
+                    self.stand(i);
+                    return;
+                }
+            }
             if hold == 0 && barred < 6 {
-                let found = self.find_shortest_path(i, start, dest);
+                let found = self.find_shortest_path(i, start, dest, true);
                 let f = &mut self.fighters[i];
-                f.hold = 18;
+                f.hold = 16;
                 f.reroutes = f.reroutes.saturating_add(1);
                 if let Some(path) = found {
                     if !path.is_empty() {
@@ -302,7 +403,7 @@ impl BattleRunner {
             if may_side_step && self.side_step(i) {
                 return;
             }
-            self.fighters[i].delay = 16;
+            self.fighters[i].delay = 14;
             return;
         }
 
@@ -423,6 +524,42 @@ impl BattleRunner {
     /// his own unit refuses stands a frame or two in formation and asks for no
     /// route.
     pub(crate) fn friendly_step(&mut self, i: usize, other: usize) {
+        if self.tactical_ai && self.is_alive(other) {
+            // 1. Momentary blockage (teammate is actively walking forward, e.g. unit crossing a
+            //    narrow bridge together!): PRESERVE our plotted waypoints and wait briefly!
+            if self.is_fighter_moving(other) && self.fighters[i].barred < 3 {
+                self.fighters[i].anim = Motion::Idle;
+                self.fighters[i].delay = 4 + ((i as u8) & 3);
+                self.fighters[i].barred = self.fighters[i].barred.saturating_add(1);
+                return;
+            }
+            // 2. Stationary teammate occupying our immediate destination (`<= 2` tiles away):
+            //    settle cleanly in place so the soldier NEVER enters a 2-tile pacing loop!
+            let (fx, fy) = (self.fighters[i].x, self.fighters[i].y);
+            let (tx, ty) = self.fighters[i].target;
+            let dist = chebyshev(fx as i16, fy as i16, tx as i16, ty as i16);
+            let special_goal = self.sim.figures[self.fighters[i].sim].state == State::FillingMoat
+                || (self.fighters[i].troop == Troop::BatteringRams
+                    && self.field.cells[ty as usize * DIM + tx as usize].flags
+                        & (crate::siege::FLAG_WALL | crate::siege::FLAG_DRAWBRIDGE)
+                        != 0);
+            if !special_goal && dist <= 2 && !self.is_fighter_moving(other) {
+                let di = ty as usize * DIM + tx as usize;
+                let dest_taken = self.blocked[di]
+                    || (self.fighters[other].x == tx && self.fighters[other].y == ty)
+                    || self.occupant[di].is_some_and(|o| {
+                        let o = o as usize;
+                        o != i && self.fighters[o].side == self.fighters[i].side && !self.is_fighter_moving(o)
+                    });
+                if dest_taken {
+                    self.fighters[i].target = (fx, fy);
+                    self.fighters[i].path.clear();
+                    self.fighters[i].barred = 0;
+                    self.stand(i);
+                    return;
+                }
+            }
+        }
         if self.is_alive(other) && self.unit_of(i) == self.unit_of(other) {
             // `cur.onRoute = 0`, `00480000.c:6444`, ahead of the call.
             self.fighters[i].path.clear();

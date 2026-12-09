@@ -98,6 +98,9 @@ impl Simulation for RunnerNetBattle {
             // `(other & 1) + 1`. Two peers that disagreed would disagree about
             // his cell a frame later.
             out.u8(f.delay);
+            out.u8(f.stance as u8);
+            out.u8(f.prev_pos.0);
+            out.u8(f.prev_pos.1);
         }
         out.end_section();
 

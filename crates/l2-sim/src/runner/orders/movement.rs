@@ -118,11 +118,50 @@ impl BattleRunner {
             let start = self.fighters[fighter].pos();
             let goal = Pos::new(dest.0, dest.1);
             if !self.direct_line_valid(start, goal) {
-                if let Some(path) = self.find_shortest_path(fighter, start, goal) {
+                if let Some(path) = self.find_shortest_path(fighter, start, goal, false) {
                     self.fighters[fighter].path = path;
                 }
             }
         }
+    }
+
+    /// Set the Offensive/Defensive stance on the specified friendly fighters (owned by `realm`).
+    pub fn set_fighters_stance(&mut self, realm: u8, fighters: &[usize], stance: Stance) -> bool {
+        let mut changed = false;
+        for &fi in fighters {
+            let Some(f) = self.fighters.get_mut(fi) else { continue };
+            let sim = f.sim;
+            if self.sim.figures[sim].owner != realm || !self.sim.figures[sim].is_alive() {
+                continue;
+            }
+            f.stance = stance;
+            changed = true;
+            if stance == Stance::Defensive {
+                // Defensive troops immediately stop chasing and hold their current spot!
+                if self.sim.figures[sim].state == State::Chasing {
+                    self.sim.figures[sim].state = State::Idle;
+                    self.sim.figures[sim].target = None;
+                    f.target = (f.x, f.y);
+                    f.path.clear();
+                } else if self.sim.figures[sim].state == State::Shooting {
+                    self.sim.figures[sim].straffed = true;
+                    f.target = (f.x, f.y);
+                    f.path.clear();
+                }
+            } else if stance == Stance::Offensive {
+                // Offensive troops immediately seek a target if idle (not siege/fighting/marching)!
+                if !f.troop.is_siege() && self.sim.figures[sim].state == State::Idle && f.at_target()
+                {
+                    if WEAPON_CLASS[f.troop.index()] == 0 {
+                        self.sim.figures[sim].state = State::Chasing;
+                        self.sim.figures[sim].target = None;
+                    } else {
+                        self.sim.figures[sim].straffed = false;
+                    }
+                }
+            }
+        }
+        changed
     }
 
 
@@ -187,8 +226,24 @@ impl BattleRunner {
                 other.owner != 0 && other.state == State::Melee
             });
             if !mutual {
-                self.sim.figures[sim].state = State::Chasing;
-                self.sim.figures[sim].opponent = None;
+                let hold_ground = self.tactical_ai
+                    && self.sim.figures[sim].owner_is_human
+                    && self.fighters[i].stance == Stance::Defensive;
+                if hold_ground {
+                    // Defensive human soldier holds its post once its melee opponent dies!
+                    self.sim.figures[sim].state = State::Idle;
+                    self.sim.figures[sim].opponent = None;
+                    self.sim.figures[sim].target = None;
+                    self.fighters[i].target = (self.fighters[i].x, self.fighters[i].y);
+                    self.fighters[i].path.clear();
+                } else {
+                    self.sim.figures[sim].state = State::Chasing;
+                    self.sim.figures[sim].opponent = None;
+                    if self.tactical_ai && self.sim.figures[sim].owner_is_human {
+                        // Offensive human soldier immediately seeks a new target!
+                        self.sim.figures[sim].target = None;
+                    }
+                }
                 // **And he stops swinging.** `BattleMan_StateMelee`
                 // (`0x004831D8`) runs `Anim_Strike` at its *top*, so the tick
                 // that drops a figure back to state 0 is the last tick that
@@ -335,13 +390,66 @@ impl BattleRunner {
                 return;
             }
         } else if self.fighters[i].at_target() {
-            // If an idle melee soldier stands right beside a friendly soldier who is under melee
-            // attack (2 tiles from that enemy), step into an open flanking cell to assist instead
-            // of watching passively (without dissolving the unit into `State::Chasing`).
-            if let Some(flank_cell) = self.nearby_ally_flank_cell(i) {
-                self.fighters[i].target = flank_cell;
-                self.fighters[i].path.clear();
+            let sim = self.fighters[i].sim;
+            let human_defensive = self.tactical_ai
+                && self.sim.figures[sim].owner_is_human
+                && self.fighters[i].stance == Stance::Defensive;
+            let human_offensive = self.tactical_ai
+                && self.sim.figures[sim].owner_is_human
+                && self.fighters[i].stance == Stance::Offensive
+                && !self.fighters[i].troop.is_siege();
+
+            if human_offensive && WEAPON_CLASS[troop.index()] == 0 {
+                // Offensive melee soldier automatically seeks the next live enemy target!
+                if let Some(next_enemy) = self.chase_target(i) {
+                    self.sim.figures[sim].state = State::Chasing;
+                    self.sim.figures[sim].target = Some(next_enemy);
+                    if let Some(ef) = self.fighters.iter().position(|f| f.sim == next_enemy) {
+                        let dest = (self.fighters[ef].x, self.fighters[ef].y);
+                        self.fighters[i].target = dest;
+                        let start = self.fighters[i].pos();
+                        let goal = Pos::new(dest.0, dest.1);
+                        if !self.direct_line_valid(start, goal) {
+                            if let Some(path) = self.find_shortest_path(i, start, goal, false) {
+                                self.fighters[i].path = path;
+                            }
+                        }
+                    }
+                } else {
+                    self.stand(i);
+                    self.fighters[i].progress = Progress::default();
+                    return;
+                }
+            } else if human_offensive && WEAPON_CLASS[troop.index()] != 0 {
+                // Offensive archer/crossbowman acquires the next enemy and advances into bowshot!
+                if let Some(next_enemy) = self.chase_target(i) {
+                    self.sim.figures[sim].state = State::Shooting;
+                    self.sim.figures[sim].target = Some(next_enemy);
+                    self.sim.figures[sim].straffed = false;
+                    self.stand(i);
+                    self.fighters[i].progress = Progress::default();
+                    return;
+                } else {
+                    self.stand(i);
+                    self.fighters[i].progress = Progress::default();
+                    self.fire_tick(i);
+                    return;
+                }
+            } else if !human_defensive {
+                // If an idle melee soldier stands right beside a friendly soldier who is under melee
+                // attack (2 tiles from that enemy), step into an open flanking cell to assist instead
+                // of watching passively (without dissolving the unit into `State::Chasing`).
+                if let Some(flank_cell) = self.nearby_ally_flank_cell(i) {
+                    self.fighters[i].target = flank_cell;
+                    self.fighters[i].path.clear();
+                } else {
+                    self.stand(i);
+                    self.fighters[i].progress = Progress::default();
+                    self.fire_tick(i);
+                    return;
+                }
             } else {
+                // Defensive soldier holds its exact position, still shooting any enemy in bowshot!
                 self.stand(i);
                 self.fighters[i].progress = Progress::default();
                 self.fire_tick(i);

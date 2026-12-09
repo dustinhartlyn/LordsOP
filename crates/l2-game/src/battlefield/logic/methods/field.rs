@@ -106,25 +106,17 @@ impl LiveBattle {
         self.redraw = true;
         let picked = match self.drag_kind(d, x, y) {
             DragKind::Box => {
-                // **`if (DAT_00553078 != 0)` wraps the whole kind-1 commit** —
-                // `Battle_DragSelect` (`0x00430000`, `00430000.c:6906`). With
-                // nothing held at the release the box commits **nothing**: no
-                // clear, no re-box, and (the regroup living inside
-                // `Battle_CommitSelection`'s `commit == 1`,
-                // `00430000.c:7009`) no regroup, no narrow, no recount. It
-                // still returns 1, so the order arm behind never sees it. The
-                // count is the one standing at the release — the held branch
-                // re-boxes live, but only for a gesture that already classified
-                // as something. `[V]`
                 if self.runner.selected_count(self.owner) == 0 {
                     return true;
                 }
+                self.inspected_enemy = None;
                 let (lo, hi) = self.box_corners(d.anchor_px, (x, y));
                 let follow = Follow::Cry { class: cry::SELECTED, if_held: true };
                 self.act_then(BattleOp::Pick { lo, hi, commit: true }, follow);
                 false
             }
             DragKind::Pick => {
+                self.inspected_enemy = None;
                 // `DAT_0057A0F4 -= 8; DAT_0057A0E8 -= 8; g_mouseX += 8;
                 //  g_mouseY += 8;` then the same commit.
                 let a = (d.anchor_px.0 - 8, d.anchor_px.1 - 8);
@@ -134,7 +126,17 @@ impl LiveBattle {
                 self.act_then(BattleOp::Pick { lo, hi, commit: true }, follow);
                 true
             }
-            DragKind::Nothing => return false,
+            DragKind::Nothing => {
+                // Clicking an enemy with no friendly troops selected inspects that enemy's health status!
+                if self.runner.selected_count(self.owner) == 0 {
+                    if let Some(enemy) = self.enemy_at(x, y) {
+                        self.inspected_enemy = Some(enemy);
+                        return true;
+                    }
+                    self.inspected_enemy = None;
+                }
+                return false;
+            }
         };
         // **The men answer.** Both committing arms call `Sound_PlayTroopCry(0)`
         // after the commit, so the troop is the new selection's. The box arm
@@ -153,16 +155,52 @@ impl LiveBattle {
         true
     }
 
-    /// `FUN_0043BF07`'s **double-click** clause, and the reason
-    /// `crate::input`'s claim that `Village_DoubleClick` is the only reader of
-    /// `g_mouseLeftDoubleClick` was false.
+    /// Double-click on a friendly soldier selects ALL visible friendly soldiers of that same
+    /// troop type currently inside the battlefield viewport.
     ///
     /// // arm: 0x0043BF07/double-click-commits double-click
     pub fn double_click_field(&mut self, x: i32, y: i32) -> bool {
-        if self.mode != Mode::Drag {
+        if self.mode == Mode::Drag {
+            self.drag = None;
+            self.mode = Mode::Field;
+        }
+        if !VIEW.contains(x, y) {
             return false;
         }
-        self.release_field(x, y)
+        let cell = self.cell_at(x, y);
+        let clicked = self.hover.friendly.or(self.hover.friendly_picked).or_else(|| {
+            self.runner.occupant_of(cell.0, cell.1).filter(|&fi| {
+                let sim = &self.runner.sim.figures[self.runner.fighters[fi].sim];
+                sim.is_alive() && sim.owner == self.owner
+            })
+        });
+        let Some(f) = clicked else {
+            return false;
+        };
+        let troop = self.runner.fighters[f].troop;
+        let cam = self.cam;
+        let figures: Vec<usize> = (0..self.runner.fighters.len())
+            .filter(|&fi| {
+                let m = &self.runner.fighters[fi];
+                let sim = &self.runner.sim.figures[m.sim];
+                sim.is_alive()
+                    && sim.owner == self.owner
+                    && m.troop == troop
+                    && (cam.0..cam.0 + VIEW_COLS).contains(&(m.x as i32))
+                    && (cam.1..cam.1 + VIEW_ROWS).contains(&(m.y as i32))
+            })
+            .collect();
+        if figures.is_empty() {
+            return false;
+        }
+        self.inspected_enemy = None;
+        let follow = Follow::Cry { class: cry::SELECTED, if_held: true };
+        self.act_then(BattleOp::Recall { figures }, follow);
+        if !self.deferred && self.runner.selected_count(self.owner) != 0 {
+            self.cry(cry::SELECTED);
+        }
+        self.redraw = true;
+        true
     }
 
     /// `FUN_0043C57D` (`0x0043C57D`) → `FUN_0043C634` — **the order**.
@@ -213,13 +251,18 @@ impl LiveBattle {
     ///
     /// // arm: 0x0043C2A9/banner-drop left-press
     pub fn click_banner(&mut self, x: i32, y: i32) -> bool {
+        self.click_banner_in(x, y, false)
+    }
+
+    pub fn click_banner_in(&mut self, x: i32, y: i32, detail: bool) -> bool {
         let picked = self.runner.selected_fighters(self.owner);
         let layout = BannerLayout::for_count(picked.len());
         for (slot, &fig) in picked.iter().enumerate() {
             if slot > 0x31 {
                 break;
             }
-            if layout.rect(slot).contains(x, y) {
+            let r = if detail { layout.detail_rect(slot) } else { layout.rect(slot) };
+            if r.contains(x, y) {
                 self.act(BattleOp::Drop { figure: fig });
                 return true;
             }

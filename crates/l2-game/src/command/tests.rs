@@ -79,6 +79,8 @@ fn every_battle_order_round_trips() {
         SkipOutcome,
         Command { units: vec![3, 80], verb: Verb::AttackMove, at: (79, 0), target: Some(1000), queue: true },
         Command { units: vec![], verb: Verb::Stop, at: (0, 0), target: None, queue: false },
+        SetStance { figures: vec![1, 5, 9], defensive: true },
+        SetStance { figures: vec![2], defensive: false },
     ];
     for op in ops {
         let cmd: GameCommand = super::BattleOrder { op }.into();

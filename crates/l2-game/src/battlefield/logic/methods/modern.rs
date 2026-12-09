@@ -148,6 +148,11 @@ impl LiveBattle {
             }
         }
         self.sel = sel;
+        if !boxed && found.is_empty() && !shift {
+            self.inspected_enemy = self.enemy_at(x, y);
+        } else {
+            self.inspected_enemy = None;
+        }
         if !found.is_empty() && !self.deferred {
             self.cry(cry::SELECTED);
         }
@@ -156,7 +161,14 @@ impl LiveBattle {
 
     /// Double-click: every unit of the clicked troop type in the view. `[I]` ours, C272.
     pub fn m_double_click(&mut self, shift: bool) -> bool {
-        let Some(f) = self.hover.friendly.or(self.hover.friendly_picked) else { return false };
+        let clicked = self.hover.friendly.or(self.hover.friendly_picked).or_else(|| {
+            if !VIEW.contains(self.pointer.0, self.pointer.1) {
+                return None;
+            }
+            let cell = self.cell_at(self.pointer.0, self.pointer.1);
+            self.runner.occupant_of(cell.0, cell.1).filter(|&fi| self.unit_of_man(fi).is_some())
+        });
+        let Some(f) = clicked else { return false };
         let troop = self.runner.fighters[f].troop;
         let cam = self.cam;
         let on_screen = |fi: usize| {
@@ -172,6 +184,10 @@ impl LiveBattle {
             }
         }
         self.sel = sel;
+        self.inspected_enemy = None;
+        if !self.sel.is_empty() && !self.deferred {
+            self.cry(cry::SELECTED);
+        }
         self.redraw = true;
         true
     }
@@ -179,15 +195,23 @@ impl LiveBattle {
     /// F2: the whole army.
     pub fn select_all(&mut self) -> bool {
         self.sel = (1..=80u8).filter(|&u| self.runner.units.get(u as usize).owner == self.owner).collect();
+        self.inspected_enemy = None;
         self.redraw = true;
         true
     }
 
     /// A tile in the right column: Shift drops that unit, plain keeps only it.
     pub fn m_click_banner(&mut self, x: i32, y: i32, shift: bool) -> bool {
+        self.m_click_banner_in(x, y, shift, false)
+    }
+
+    pub fn m_click_banner_in(&mut self, x: i32, y: i32, shift: bool, detail: bool) -> bool {
         let tiles = self.banner_tiles();
         let layout = BannerLayout::for_count(tiles.len());
-        let Some(slot) = (0..tiles.len().min(layout.slots)).find(|&s| layout.rect(s).contains(x, y)) else {
+        let Some(slot) = (0..tiles.len().min(layout.slots)).find(|&s| {
+            let r = if detail { layout.detail_rect(s) } else { layout.rect(s) };
+            r.contains(x, y)
+        }) else {
             return false;
         };
         let unit = self.runner.unit_of(tiles[slot].0) as u8;

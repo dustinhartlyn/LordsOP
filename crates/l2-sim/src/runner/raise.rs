@@ -179,6 +179,8 @@ impl BattleRunner {
                     polar: 0,
                     corpse: 0,
                     delay: 0,
+                    stance: Stance::Defensive,
+                    prev_pos: (x, y),
                 });
             }
             left -= unit_men;

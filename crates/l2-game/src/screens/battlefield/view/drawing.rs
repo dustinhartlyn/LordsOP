@@ -7,8 +7,8 @@ use l2_sim::runner::Formation;
 use l2_sim::terrain::DIM;
 use l2_view::{text, Canvas};
 use crate::battlefield::{
-    self, BannerLayout, Button, Cursor, LiveBattle, Mode, OVERVIEW, TILE, VIEW, VIEW_COLS,
-    VIEW_ROWS,
+    self, BannerLayout, Button, Cursor, LiveBattle, Mode, OVERVIEW, STANCE_DEF_RECT,
+    STANCE_OFF_RECT, TILE, VIEW, VIEW_COLS, VIEW_ROWS,
 };
 use crate::input::{Event, Key, Rect};
 use crate::press::{Press, Widget};
@@ -223,6 +223,150 @@ pub(super) fn draw_column_chrome(
 /// `g_screenId == 0x2A`. Being held shows in this column and nowhere else.
 ///
 /// **[V]** on the caller set.
+fn troop_label(troop: l2_sim::Troop) -> &'static str {
+    match troop {
+        l2_sim::Troop::Peasants => "Peasants",
+        l2_sim::Troop::Archers => "Archers",
+        l2_sim::Troop::Crossbowmen => "Crossbowmen",
+        l2_sim::Troop::Macemen => "Macemen",
+        l2_sim::Troop::Pikemen => "Pikemen",
+        l2_sim::Troop::Swordsmen => "Swordsmen",
+        l2_sim::Troop::Knights => "Knights",
+        l2_sim::Troop::Catapults => "Trebuchet",
+        l2_sim::Troop::SiegeTowers => "Siege Tower",
+        l2_sim::Troop::BatteringRams => "Battering Ram",
+        l2_sim::Troop::Oil => "Boiling Oil",
+    }
+}
+
+fn troop_icon_index(troop: l2_sim::Troop) -> usize {
+    match troop {
+        l2_sim::Troop::Peasants => 9,
+        l2_sim::Troop::Crossbowmen | l2_sim::Troop::Archers => 10,
+        t if t.is_siege() => 8,
+        _ => 7,
+    }
+}
+
+fn fighter_hp_pct(fig: &l2_sim::figure::Figure) -> u32 {
+    let hpc = u32::from(fig.hits_per_casualty.max(1));
+    let max_hp = u32::from(fig.full_men.max(fig.men).max(1)) * hpc;
+    let damage = u32::from(fig.hits).min(hpc.saturating_sub(1));
+    let cur_hp = (u32::from(fig.men) * hpc).saturating_sub(damage);
+    ((cur_hp * 100 + max_hp / 2) / max_hp).clamp(1, 100)
+}
+
+fn fighter_status_label(f: &l2_sim::runner::Fighter, sim: &l2_sim::figure::Figure) -> &'static str {
+    match (f.anim, sim.state) {
+        (l2_sim::Motion::Shovelling, _) => "Digging Moat",
+        (l2_sim::Motion::Attacking, _) | (_, l2_sim::State::Melee) => "In Melee",
+        (l2_sim::Motion::Shooting, _) | (_, l2_sim::State::Shooting) => "Shooting",
+        (l2_sim::Motion::Walking, _) => "Marching",
+        (_, l2_sim::State::Chasing) => "Advancing",
+        _ => "Holding",
+    }
+}
+
+fn draw_stance_bar(canvas: &mut Canvas, p: &Pen, live: &LiveBattle) {
+    let (has_def, has_off) = live.selection_stance();
+    if !has_def && !has_off {
+        return;
+    }
+    use crate::original::ui_chrome::{self, Surface};
+    ui_chrome::rule(canvas, 485, 379, 150, 1, [168, 134, 68, 220]);
+
+    let def_surf = if has_def { Surface::Gold } else { Surface::Bronze };
+    let off_surf = if has_off { Surface::Gold } else { Surface::Bronze };
+    ui_chrome::card(
+        canvas,
+        STANCE_DEF_RECT.x,
+        STANCE_DEF_RECT.y,
+        STANCE_DEF_RECT.w,
+        STANCE_DEF_RECT.h,
+        def_surf,
+        has_def,
+        None,
+    );
+    ui_chrome::card(
+        canvas,
+        STANCE_OFF_RECT.x,
+        STANCE_OFF_RECT.y,
+        STANCE_OFF_RECT.w,
+        STANCE_OFF_RECT.h,
+        off_surf,
+        has_off,
+        None,
+    );
+    let def_pen = if has_def { p.flat() } else { *p };
+    let off_pen = if has_off { p.flat() } else { *p };
+    let def_col = if has_def { 0x66 } else { font::TEXT };
+    let off_col = if has_off { 0x66 } else { font::TEXT };
+    def_pen.body_centred(
+        canvas,
+        STANCE_DEF_RECT.x,
+        STANCE_DEF_RECT.y + 5,
+        STANCE_DEF_RECT.w,
+        "Defensive",
+        def_col,
+    );
+    off_pen.body_centred(
+        canvas,
+        STANCE_OFF_RECT.x,
+        STANCE_OFF_RECT.y + 5,
+        STANCE_OFF_RECT.w,
+        "Offensive",
+        off_col,
+    );
+}
+
+fn draw_enemy_intel_card(canvas: &mut Canvas, p: &Pen, live: &LiveBattle, ef: usize) {
+    use crate::original::ui_chrome::{self, Border, Surface};
+    let fighter = &live.runner.fighters[ef];
+    let sim = &live.runner.sim.figures[fighter.sim];
+    let hp_pct = fighter_hp_pct(sim);
+    let full = sim.full_men.max(sim.men).max(1);
+
+    // Crimson-trimmed header banner
+    ui_chrome::panel(canvas, 486, 192, 148, 24, Surface::DarkOak, Border::Gold);
+    ui_chrome::rule(canvas, 488, 194, 144, 2, [196, 56, 48, 230]);
+    p.body_centred(canvas, 486, 198, 148, "ENEMY TROOP", font::HIGHLIGHT);
+
+    // Main intel body panel
+    ui_chrome::panel(canvas, 486, 222, 148, 182, Surface::DarkOak, Border::Bevel);
+    ui_chrome::icon_badge(canvas, 496, 232, 22, 22, troop_icon_index(fighter.troop));
+    p.body(canvas, 524, 236, troop_label(fighter.troop), font::HIGHLIGHT);
+
+    let men_text = format!("{} / {} men", sim.men, full);
+    p.body_centred(canvas, 488, 266, 144, &men_text, font::TEXT);
+
+    // Health bar track + fill
+    let bar_x = 498;
+    let bar_y = 290;
+    let bar_w = 124;
+    let bar_h = 14;
+    ui_chrome::rule(canvas, bar_x - 1, bar_y - 1, bar_w + 2, bar_h + 2, [20, 12, 8, 245]);
+    ui_chrome::rule(canvas, bar_x, bar_y, bar_w, bar_h, [54, 30, 24, 240]);
+    let fill_w = ((bar_w as u32 * hp_pct + 50) / 100).clamp(2, bar_w as u32) as i32;
+    let fill_col = if hp_pct >= 60 {
+        [118, 212, 82, 255]
+    } else if hp_pct >= 30 {
+        [240, 188, 66, 255]
+    } else {
+        [226, 68, 52, 255]
+    };
+    ui_chrome::rule(canvas, bar_x, bar_y, fill_w, bar_h, fill_col);
+    ui_chrome::rule(canvas, bar_x, bar_y, fill_w, 3, [255, 255, 255, 70]);
+
+    let hp_text = format!("Health: {hp_pct}%");
+    p.body_centred(canvas, 488, 312, 144, &hp_text, font::HIGHLIGHT);
+
+    let status = format!("Status: {}", fighter_status_label(fighter, sim));
+    p.body_centred(canvas, 488, 340, 144, &status, font::TEXT);
+
+    let hint = if live.is_modern() { "Click ground to clear" } else { "Right-click to clear" };
+    p.body_centred(canvas, 488, 376, 144, hint, font::DISABLED);
+}
+
 pub(super) fn draw_banner_plates(
     canvas: &mut Canvas,
     p: &Pen,
@@ -234,26 +378,41 @@ pub(super) fn draw_banner_plates(
     let layout = BannerLayout::for_count(tiles.len());
     if p.assets.original && canvas.has_detail() {
         use crate::original::ui_chrome::{self, Border, Surface};
+        if tiles.is_empty() {
+            if let Some(ef) = live.live_inspected_enemy() {
+                draw_enemy_intel_card(canvas, p, live, ef);
+                return true;
+            }
+            return false;
+        }
         for (slot, &(f, men)) in tiles.iter().enumerate() {
             if slot >= layout.slots || men == 0 {
                 continue;
             }
-            let r = layout.rect(slot);
+            let r = layout.detail_rect(slot);
             let fighter = &live.runner.fighters[f];
             ui_chrome::panel(canvas, r.x, r.y, r.w, r.h, Surface::DarkOak, Border::Gold);
-            let icon_idx = match fighter.troop {
-                l2_sim::Troop::Peasants => 9,
-                l2_sim::Troop::Crossbowmen | l2_sim::Troop::Archers => 10,
-                t if t.is_siege() => 8,
-                _ => 7,
-            };
             let s = (r.h - 4).clamp(10, 16);
-            ui_chrome::icon_badge(canvas, r.x + 2, r.y + (r.h - s) / 2, s, s, icon_idx);
+            ui_chrome::icon_badge(
+                canvas,
+                r.x + 2,
+                r.y + (r.h - s) / 2,
+                s,
+                s,
+                troop_icon_index(fighter.troop),
+            );
+            // Tiny stance pip in bottom-right corner: steel-blue = Defensive, crimson-gold = Offensive
+            let pip_col = match fighter.stance {
+                l2_sim::Stance::Defensive => [96, 174, 240, 245],
+                l2_sim::Stance::Offensive => [240, 108, 64, 245],
+            };
+            ui_chrome::rule(canvas, r.x + r.w - 6, r.y + r.h - 6, 4, 4, pip_col);
             if layout.slots < crate::battlefield::BANNERS_MANY.slots {
                 p.body(canvas, r.x + s + 4, r.y + 2, &men.to_string(), font::HIGHLIGHT);
             }
         }
-        return !tiles.is_empty();
+        draw_stance_bar(canvas, p, live);
+        return true;
     }
     let Some(c) = chrome.filter(|c| c.misc_bat().is_some()) else {
         draw_banners(canvas, live, ink);
@@ -346,6 +505,44 @@ pub(super) fn draw_selection_markers(
         let drawn = chrome.is_some_and(|c| c.draw_misc_bat(canvas, frame, sx + dx, sy + dy));
         if !drawn && chrome.is_none() {
             crate::widget::frame(canvas, Rect::new(sx, sy, TILE, TILE), ink.highlight);
+        }
+    }
+
+    // Highlight an inspected enemy soldier with a crimson selection oval + live health bar!
+    if live.picked_count() == 0 {
+        if let Some(ef) = live.live_inspected_enemy() {
+            let fig = &live.runner.fighters[ef];
+            let (sx, sy) = l2_view::scene::figure_origin(fig, cam);
+            if VIEW.contains(sx, sy) {
+                let sim = &live.runner.sim.figures[fig.sim];
+                let hp_pct = fighter_hp_pct(sim);
+                if canvas.has_detail() {
+                    let (_, dx, dy) = selection_marker(class, sim.men, fig.troop.index());
+                    let fill = ((16 * hp_pct + 50) / 100).clamp(2, 16) as i32;
+                    crate::original::ui_chrome::selection_ring(
+                        canvas,
+                        sx + 16,
+                        sy + 24,
+                        if fig.troop == l2_sim::Troop::Knights { 15.0 } else { 11.5 },
+                        if fig.troop == l2_sim::Troop::Knights { 7.5 } else { 5.8 },
+                        [232, 72, 60, 240],
+                    );
+                    let bx = sx + dx;
+                    let by = (sy + dy).max(VIEW.y + 2);
+                    crate::original::ui_chrome::rule(canvas, bx - 1, by - 1, 18, 5, [22, 12, 8, 240]);
+                    crate::original::ui_chrome::rule(canvas, bx, by, 16, 3, [58, 28, 24, 230]);
+                    let bar_col = if hp_pct >= 60 {
+                        [124, 218, 86, 255]
+                    } else if hp_pct >= 30 {
+                        [244, 196, 72, 255]
+                    } else {
+                        [234, 78, 58, 255]
+                    };
+                    crate::original::ui_chrome::rule(canvas, bx, by, fill, 3, bar_col);
+                } else if chrome.is_none() {
+                    crate::widget::frame(canvas, Rect::new(sx, sy, TILE, TILE), ink.highlight);
+                }
+            }
         }
     }
 }

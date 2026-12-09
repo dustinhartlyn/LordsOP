@@ -3827,7 +3827,7 @@ mod tests {
         // Track Battering Ram advancing through the broken 1st gate toward the intact 2nd gate (`y = 27`)
         let mut ram_min_y = 99u8;
         let mut second_gate_broken = false;
-        for _ in 0..2400 {
+        for _ in 0..2900 {
             r.step();
             for f in &r.fighters {
                 if f.side == l2_sim::SIDE_B

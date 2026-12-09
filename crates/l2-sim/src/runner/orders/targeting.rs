@@ -21,11 +21,34 @@ impl BattleRunner {
         // :1661 `if (target == 0 || target.owner == 0) target = Melee_ChooseChaseTarget();`
         let held = self.sim.figures[sim].target.filter(|&t| self.sim.figures[t].owner != 0);
         if held.is_none() {
+            if self.tactical_ai
+                && self.sim.figures[sim].owner_is_human
+                && self.fighters[i].stance == Stance::Defensive
+            {
+                // Defensive human soldier never auto-acquires a new chase target once its target dies!
+                self.sim.figures[sim].target = None;
+                self.sim.figures[sim].state = State::Idle;
+                self.fighters[i].target = (self.fighters[i].x, self.fighters[i].y);
+                self.fighters[i].path.clear();
+                self.stand(i);
+                return true;
+            }
             let chosen = self.chase_target(i);
             self.sim.figures[sim].target = chosen;
             if let Some(t) = chosen {
                 // 00490000.c:2043 `targeted + 2`: a byte, wraps [V]
                 self.sim.figures[t].targeted = self.sim.figures[t].targeted.wrapping_add(2);
+                if self.tactical_ai {
+                    if let Some(ef) = self.fighters.iter().position(|f| f.sim == t) {
+                        let start = self.fighters[i].pos();
+                        let goal = Pos::new(self.fighters[ef].x, self.fighters[ef].y);
+                        if !self.direct_line_valid(start, goal) {
+                            if let Some(path) = self.find_shortest_path(i, start, goal, false) {
+                                self.fighters[i].path = path;
+                            }
+                        }
+                    }
+                }
             }
         }
         // :1665-1669 `if (target.state == 2) target = 0; if (target == 0) {Anim_Stand(); state = 5;}`
