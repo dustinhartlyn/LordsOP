@@ -331,3 +331,197 @@ fn tactical_ai_is_100_percent_deterministic_and_save_roundtrip_safe() {
     loaded.run(200);
     assert_eq!(r1.fighters, loaded.fighters, "Loaded Tactical AI battle must remain bit-identical!");
 }
+
+/// Build an open-field map split east-west by a river (`y = 38..=41`) with two 4-wide wooden bridges.
+fn river_bridges_field() -> l2_sim::terrain::Battlefield {
+    let mut f = blank_field();
+    for y in 38..=41usize {
+        for x in 0..80usize {
+            let is_bridge = (24..=27).contains(&x) || (52..=55).contains(&x);
+            let c = &mut f.cells[y * 80 + x];
+            if is_bridge {
+                c.surface = l2_sim::siege::SURFACE_FIELD;
+                c.terrain = l2_sim::terrain::id::OPEN;
+                c.flags = 0;
+            } else {
+                c.surface = l2_sim::siege::SURFACE_WATER;
+                c.terrain = l2_sim::terrain::id::WATER;
+                c.flags = l2_sim::terrain::flag::IMPASSABLE;
+            }
+        }
+    }
+    f
+}
+
+/// Measure longitudinal spread (along y-axis) of live SIDE_B units at first melee contact.
+fn side_y_spread(r: &BattleRunner, side: l2_sim::Side) -> i32 {
+    let mut min_y = 99i32;
+    let mut max_y = 0i32;
+    for f in &r.fighters {
+        if f.side == side && r.sim.figures[f.sim].is_alive() {
+            min_y = min_y.min(f.y as i32);
+            max_y = max_y.max(f.y as i32);
+        }
+    }
+    if min_y <= max_y { max_y - min_y } else { 0 }
+}
+
+/// Headless AI-vs-AI Self-Play Tournament across open field, river bridges, fortified
+/// human-style defensive lines, and mirror matches!
+#[test]
+fn ai_vs_ai_field_strategy_tournament() {
+    let balanced = &[
+        (Troop::Peasants, 24),
+        (Troop::Pikemen, 28),
+        (Troop::Swordsmen, 32),
+        (Troop::Macemen, 24),
+        (Troop::Archers, 36),
+        (Troop::Crossbowmen, 20),
+        (Troop::Knights, 16),
+    ];
+
+    // 1. Tactical AI (SIDE_B) vs Fortified Human-Style Defensive Line (SIDE_A) on open field!
+    //    SIDE_A holds a disciplined shield wall (melee at y=28, archers behind at y=23, knights at flanks).
+    let mut vs_fort_wins = 0usize;
+    let mut vs_fort_b_rem = 0u32;
+    let mut vs_fort_a_rem = 0u32;
+    let mut contact_spreads = Vec::new();
+    for seed in [17u64, 31, 53, 89] {
+        let mut r = BattleRunner::deploy_muster(
+            blank_field(),
+            seed,
+            Muster { troops: balanced, owner: 1, human: false, mercenaries: None },
+            Muster { troops: balanced, owner: 2, human: true, mercenaries: None },
+        );
+        r.set_tactical_ai(true);
+        // Set SIDE_A into a fortified defensive line on tick 1
+        for u in 1..=l2_sim::unit::MAX_UNITS {
+            let unit = *r.units.get(u);
+            if unit.is_live() && unit.side == SIDE_A {
+                // Inspect first member's troop type
+                if let Some(f) = r.fighters.iter().find(|f| r.sim.figures[f.sim].unit as usize == u) {
+                    let (tx, ty) = match f.troop {
+                        Troop::Archers | Troop::Crossbowmen => (f.x.clamp(28, 52), 22),
+                        Troop::Knights => (if f.x < 40 { 24 } else { 56 }, 27),
+                        _ => (f.x.clamp(28, 52), 27),
+                    };
+                    r.order_unit(u, tx, ty);
+                }
+            }
+        }
+        let mut recorded_spread = false;
+        for _ in 0..3200 {
+            r.step();
+            if !recorded_spread
+                && r.fighters.iter().any(|f| r.sim.figures[f.sim].state == State::Melee)
+            {
+                contact_spreads.push(side_y_spread(&r, SIDE_B));
+                recorded_spread = true;
+            }
+            if r.conclusion().is_some() {
+                break;
+            }
+        }
+        let b_men = r.men_of_side(SIDE_B);
+        let a_men = r.men_of_side(SIDE_A);
+        vs_fort_b_rem += b_men;
+        vs_fort_a_rem += a_men;
+        if b_men > a_men {
+            vs_fort_wins += 1;
+        }
+        eprintln!(
+            "  [VS FORTIFIED LINE seed={seed}] AI(B)={b_men} vs Fortified(A)={a_men} (spread_at_contact={:?})",
+            contact_spreads.last()
+        );
+    }
+    eprintln!(
+        "[TOURNAMENT 1: VS FORTIFIED LINE] AI wins={vs_fort_wins}/4, total_rem AI={vs_fort_b_rem} vs Fortified={vs_fort_a_rem}"
+    );
+
+    // 2. River & Bridges Map: Tactical AI (SIDE_B) vs Fortified Bridgehead (SIDE_A)!
+    let mut bridge_wins = 0usize;
+    let mut bridge_b_rem = 0u32;
+    let mut bridge_a_rem = 0u32;
+    for seed in [19u64, 41, 67, 97] {
+        let mut r = BattleRunner::deploy_muster(
+            river_bridges_field(),
+            seed,
+            Muster { troops: balanced, owner: 1, human: false, mercenaries: None },
+            Muster { troops: balanced, owner: 2, human: true, mercenaries: None },
+        );
+        r.set_tactical_ai(true);
+        for u in 1..=l2_sim::unit::MAX_UNITS {
+            let unit = *r.units.get(u);
+            if unit.is_live() && unit.side == SIDE_A {
+                if let Some(f) = r.fighters.iter().find(|f| r.sim.figures[f.sim].unit as usize == u) {
+                    let (tx, ty) = match f.troop {
+                        Troop::Archers | Troop::Crossbowmen => (if f.x < 40 { 26 } else { 54 }, 31),
+                        _ => (if f.x < 40 { 26 } else { 54 }, 35),
+                    };
+                    r.order_unit(u, tx, ty);
+                }
+            }
+        }
+        for _ in 0..3600 {
+            r.step();
+            if r.conclusion().is_some() {
+                break;
+            }
+        }
+        let b_men = r.men_of_side(SIDE_B);
+        let a_men = r.men_of_side(SIDE_A);
+        bridge_b_rem += b_men;
+        bridge_a_rem += a_men;
+        if b_men > a_men {
+            bridge_wins += 1;
+        }
+        eprintln!("  [RIVER BRIDGES seed={seed}] AI(B)={b_men} vs BridgeDef(A)={a_men}");
+    }
+    eprintln!(
+        "[TOURNAMENT 2: RIVER BRIDGES] AI wins={bridge_wins}/4, total_rem AI={bridge_b_rem} vs BridgeDef={bridge_a_rem}"
+    );
+
+    // 3. Tactical AI vs Tactical AI Mirror Match (both sides AI, verifying decisive engagement & no stalemate!)
+    let mut mirror_decisive = 0usize;
+    let mut mirror_a_wins = 0usize;
+    let mut mirror_b_wins = 0usize;
+    for seed in [23u64, 47, 71, 103] {
+        let mut r = BattleRunner::deploy_muster(
+            blank_field(),
+            seed,
+            Muster { troops: balanced, owner: 1, human: false, mercenaries: None },
+            Muster { troops: balanced, owner: 2, human: false, mercenaries: None },
+        );
+        r.set_tactical_ai(true);
+        for _ in 0..3500 {
+            r.step();
+            if r.conclusion().is_some() {
+                break;
+            }
+        }
+        let b_men = r.men_of_side(SIDE_B);
+        let a_men = r.men_of_side(SIDE_A);
+        let start_total: u32 = balanced.iter().map(|(_, n)| *n).sum();
+        if a_men + b_men < start_total {
+            mirror_decisive += 1;
+        }
+        if a_men > b_men {
+            mirror_a_wins += 1;
+        } else if b_men > a_men {
+            mirror_b_wins += 1;
+        }
+        eprintln!("  [AI vs AI MIRROR seed={seed}] SideA={a_men} vs SideB={b_men} (end={:?})", r.conclusion().map(|c| c.winner));
+    }
+    eprintln!(
+        "[TOURNAMENT 3: AI vs AI MIRROR] decisive={mirror_decisive}/4, SideA_wins={mirror_a_wins}, SideB_wins={mirror_b_wins}"
+    );
+
+    assert!(
+        mirror_decisive >= 3,
+        "AI vs AI mirror matches must decisively engage rather than stalemating (decisive={mirror_decisive}/4)"
+    );
+    assert!(
+        vs_fort_wins >= 2 || vs_fort_b_rem * 10 >= vs_fort_a_rem * 7,
+        "Tactical AI must compete fiercely against a fortified defensive line (wins={vs_fort_wins}/4, rem={vs_fort_b_rem} vs {vs_fort_a_rem})"
+    );
+}

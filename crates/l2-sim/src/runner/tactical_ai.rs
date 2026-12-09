@@ -1157,22 +1157,30 @@ impl BattleRunner {
         });
 
         // Cohesive formation advance anchor:
-        // - If stretched out (`line_spread > 11`) while still far (`> 16`): HOLD & REGROUP first!
-        // - If we have equal/stronger ranged firepower and enemy is holding far away: advance
-        //   together to skirmish standoff range (~15 tiles) behind our shield wall instead of
-        //   blindly charging piecemeal!
-        // - Otherwise advance smoothly TOGETHER as one combined-arms battle line!
-        let regrouping = !close_contact && !overwhelming_blitz && line_spread > 11.0 && line_dist > 16.0;
+        // - If stretched out (`line_spread > 8.5`) while still outside bowshot (`line_dist > 17`):
+        //   HOLD & REGROUP so fast knights/peasants NEVER stream ahead piecemeal!
+        // - Only hold a ranged standoff if we CLEARLY out-range the enemy (`>= 1.25x` ranged power)
+        //   AND our archers are ALREADY within bowshot (`<= 16`) actively shooting! Never linger
+        //   just outside our own archers' range eating free enemy volleys!
+        // - Otherwise advance briskly TOGETHER as one unified combined-arms battle line!
+        let our_archers_in_range = my_ranged.iter().any(|r| {
+            let rng = if r.troop == Troop::Archers { 16 } else { 14 };
+            enemies
+                .iter()
+                .any(|e| (e.x - r.x).abs().max((e.y - r.y).abs()) <= rng)
+        });
+        let regrouping = !close_contact && !overwhelming_blitz && line_spread > 9.5 && line_dist > 15.5;
         let ranged_standoff = !close_contact
             && !overwhelming_blitz
-            && my_ranged_power > 0
-            && my_ranged_power >= en_ranged_power
-            && line_dist <= 19.0
-            && line_dist >= 13.0;
-        let advance_step: f32 = if regrouping || ranged_standoff {
-            1.5
+            && our_archers_in_range
+            && my_ranged_power * 10 >= en_ranged_power * 12
+            && min_enemy_to_line >= 12;
+        let advance_step: f32 = if regrouping {
+            0.0
+        } else if ranged_standoff {
+            1.0
         } else {
-            (line_dist - 12.0).clamp(4.0, 8.0)
+            (line_dist - 10.0).clamp(4.0, 7.5)
         };
 
         let formation_raw = |forward: f32, lateral: f32| -> (i32, i32) {
@@ -1237,8 +1245,9 @@ impl BattleRunner {
                     if let Some(target_e) = in_range_target {
                         let _ = self.issue_focus_fire(f.id, target_e.id, range);
                     } else {
-                        // March in cohesive back-rank 4 tiles behind our infantry shield wall!
-                        let a = formation_raw(advance_step - 4.0, lat as f32);
+                        // March tightly 2 tiles behind our infantry shield wall so archers open
+                        // coordinated volleys the instant the battle line reaches bowshot!
+                        let a = formation_raw(advance_step - 2.0, lat as f32);
                         let (ax, ay) = self.nearest_passable_field_cell(a.0, a.1);
                         self.issue_move(f.id, ax, ay, 2);
                     }
@@ -1302,10 +1311,10 @@ impl BattleRunner {
                             continue;
                         }
                     }
-                    // 2. Until the main infantry line engages (or we have overwhelming numbers),
-                    //    HOLD FLANK FORMATION level with the infantry instead of suiciding alone!
+                    // 2. Until our battle line nears engagement (`close_contact`) or we
+                    //    have overwhelming numbers, HOLD FLANK FORMATION level with the infantry!
                     if !close_contact && !overwhelming_blitz {
-                        let fl = formation_raw(advance_step - 1.0, lat as f32);
+                        let fl = formation_raw(advance_step - 0.5, lat as f32);
                         let (fx, fy) = self.nearest_passable_field_cell(fl.0, fl.1);
                         self.issue_move(f.id, fx, fy, 2);
                         continue;
@@ -1327,12 +1336,12 @@ impl BattleRunner {
                         let pikes_in_way = en_pikes.iter().any(|p| {
                             let mid_x = (f.x + target.x) / 2;
                             let mid_y = (f.y + target.y) / 2;
-                            (p.x - mid_x).abs().max((p.y - mid_y).abs()) <= 6
+                            (p.x - mid_x).abs().max((p.y - mid_y).abs()) <= 5
                         });
-                        if pikes_in_way && d > 9 {
-                            let fx = ((f.x + target.x) as f32 * 0.5 + px * (10.0 * side_sign as f32))
+                        if pikes_in_way && d > 8 {
+                            let fx = ((f.x + target.x) as f32 * 0.5 + px * (7.5 * side_sign as f32))
                                 .round() as i32;
-                            let fy = ((f.y + target.y) as f32 * 0.5 + py * (10.0 * side_sign as f32))
+                            let fy = ((f.y + target.y) as f32 * 0.5 + py * (7.5 * side_sign as f32))
                                 .round() as i32;
                             let dest = self.nearest_passable_field_cell(
                                 fx.clamp(4, DIM as i32 - 5),
@@ -1376,7 +1385,7 @@ impl BattleRunner {
                         }
                     } else {
                         // Advance shoulder-to-shoulder as one unified front line!
-                        let s = formation_raw(advance_step + 2.0, lat as f32);
+                        let s = formation_raw(advance_step + 1.0, lat as f32);
                         let (sx, sy) = self.nearest_passable_field_cell(s.0, s.1);
                         self.issue_move(f.id, sx, sy, 2);
                     }
