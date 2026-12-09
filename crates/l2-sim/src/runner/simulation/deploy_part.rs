@@ -136,8 +136,92 @@ impl BattleRunner {
                 side_scale(men, class)
             }
         };
-        let mpf_a = scale_for(army_a.men());
-        let mpf_b = scale_for(army_b.men());
+        let mut mpf_a = scale_for(army_a.men());
+        let mut mpf_b = scale_for(army_b.men());
+        if per_side_scaling {
+            // Guarantee BOTH sides fit strictly inside MAX_FIGURES (80) and MAX_UNITS (80)
+            // so a large opposing army raised first can NEVER silently truncate or drop
+            // the smaller army's chosen troop types or men!
+            let is_siege = castle_level.is_some();
+            let figures_needed = |army: &Muster, mpf: u32| -> usize {
+                let mut counts = [0u32; 11];
+                for &(t, n) in army.troops {
+                    counts[t.index()] += n;
+                }
+                let mut total = 0usize;
+                for (idx, &count) in counts.iter().enumerate() {
+                    if count == 0 {
+                        continue;
+                    }
+                    if idx > 6 {
+                        total += count as usize;
+                    } else {
+                        total += count.div_ceil(mpf) as usize;
+                    }
+                }
+                if let Some((_, m)) = army.mercenaries {
+                    if m > 0 {
+                        total += m.div_ceil(mpf) as usize;
+                    }
+                }
+                total
+            };
+            let units_needed = |army: &Muster, mpf: u32, siege_def: bool| -> usize {
+                let mut counts = [0u32; 11];
+                for &(t, n) in army.troops {
+                    counts[t.index()] += n;
+                }
+                let mut total = 0usize;
+                for (idx, &count) in counts.iter().enumerate() {
+                    if count == 0 {
+                        continue;
+                    }
+                    let per_unit = if siege_def && (idx == Troop::Archers.index() || idx == Troop::Crossbowmen.index()) {
+                        3u32
+                    } else {
+                        crate::formation::MAX_FIGURES_PER_UNIT[idx] as u32
+                    };
+                    let left = if idx > 6 { count * mpf } else { count };
+                    total += left.div_ceil(per_unit * mpf) as usize;
+                }
+                if let Some((t, m)) = army.mercenaries {
+                    if m > 0 {
+                        let per_unit = crate::formation::MAX_FIGURES_PER_UNIT[t.index()] as u32;
+                        total += m.div_ceil(per_unit * mpf) as usize;
+                    }
+                }
+                total
+            };
+            let next_mpf = |cur: u32| -> u32 {
+                if cur < 4 {
+                    cur + 1
+                } else if cur < 16 {
+                    cur + 2
+                } else if cur < 64 {
+                    cur + 4
+                } else {
+                    cur.saturating_mul(2)
+                }
+            };
+            for _ in 0..128 {
+                let fa = figures_needed(&army_a, mpf_a);
+                let fb = figures_needed(&army_b, mpf_b);
+                let ua = units_needed(&army_a, mpf_a, false);
+                let ub = units_needed(&army_b, mpf_b, is_siege);
+                if fa + fb <= crate::MAX_FIGURES && ua + ub <= crate::MAX_UNITS {
+                    break;
+                }
+                let can_a = army_a.men() > mpf_a;
+                let can_b = army_b.men() > mpf_b;
+                if can_a && (!can_b || fa >= fb) {
+                    mpf_a = next_mpf(mpf_a);
+                } else if can_b {
+                    mpf_b = next_mpf(mpf_b);
+                } else {
+                    break;
+                }
+            }
+        }
         let mut field = field;
         // Battlefield_BuildRandom 0x0047AAA3 00470000.c:4672-4727 and BuildFromSkr :4944-4982 write them.
         field.keep_unwritten(session.markers);

@@ -180,6 +180,17 @@ impl BattleRunner {
         }
 
         if counter + missile::ACQUIRE_LEAD == stats.reload {
+            if self.tactical_ai
+                && self.sim.figures[sim].owner_is_human
+                && self.sim.figures[sim].state == State::Shooting
+                && self
+                    .sim
+                    .figures[sim]
+                    .target
+                    .is_some_and(|t| self.sim.figures.get(t).is_some_and(|tf| tf.is_alive()))
+            {
+                return;
+            }
             match self.missile_target(i, stats.range as i32) {
                 Some(t) => self.sim.figures[sim].target = Some(t),
                 None => {

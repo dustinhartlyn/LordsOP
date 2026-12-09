@@ -169,10 +169,16 @@ impl BattleRunner {
             if (m.launch_elevation as i32) + 1 < elevation as i32 {
                 m.blocked = true;
             }
-            // Open moat water never stops arrows in flight, and a castle
-            // parapet/battlement at or below the archer's own rampart height
-            // never blocks shots fired outward from the wall.
-            let is_moat = cell_data.surface == crate::siege::SURFACE_WATER;
+            // Open water (moats, rivers, lakes), bridge decks/sides/railings, and a
+            // castle parapet/battlement at or below the archer's own rampart height
+            // never block arrows or bolts in flight.
+            let is_water = cell_data.surface == crate::siege::SURFACE_WATER
+                || cell_data.terrain == crate::terrain::id::WATER;
+            let is_bridge = cell_data.surface == fire::SURFACE_BRIDGE
+                || cell_data.surface == fire::SURFACE_BURNT_BRIDGE
+                || (!self.siege.is_siege
+                    && ((0x8C..=0x9F).contains(&cell_data.gfx)
+                        || matches!(cell_data.gfx, 0xA0 | 0xA8 | 0xB4)));
             let is_own_parapet = self.siege.is_siege
                 && matches!(
                     cell_data.surface,
@@ -183,7 +189,7 @@ impl BattleRunner {
                         | 7
                 )
                 && elevation <= m.launch_elevation;
-            if self.blocked[cell] && !is_moat && !is_own_parapet {
+            if self.blocked[cell] && !is_water && !is_bridge && !is_own_parapet {
                 m.blocked = true;
             }
         }

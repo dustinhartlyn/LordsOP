@@ -74,10 +74,23 @@ impl LiveBattle {
         if !VIEW.contains(x, y) {
             return None;
         }
+        let check = |cx: u8, cy: u8| -> Option<usize> {
+            let fig = self.runner.occupant_of(cx, cy)?;
+            let sim = &self.runner.sim.figures[self.runner.fighters[fig].sim];
+            (sim.is_alive() && sim.owner != self.owner).then_some(fig)
+        };
         let cell = self.cell_at(x, y);
-        let fig = self.runner.occupant_of(cell.0, cell.1)?;
-        let sim = &self.runner.sim.figures[self.runner.fighters[fig].sim];
-        (sim.is_alive() && sim.owner != self.owner).then_some(fig)
+        if let Some(fig) = check(cell.0, cell.1) {
+            return Some(fig);
+        }
+        // Soldier sprites visually rise slightly above their foot tile; if the click landed
+        // on the upper torso/head in the lower half of the tile directly above, still resolve it!
+        if (y % TILE) >= TILE / 2 && cell.1 + 1 < DIM as u8 {
+            if let Some(fig) = check(cell.0, cell.1 + 1) {
+                return Some(fig);
+            }
+        }
+        None
     }
 
     /// Returns the currently inspected enemy fighter index if still alive and hostile.

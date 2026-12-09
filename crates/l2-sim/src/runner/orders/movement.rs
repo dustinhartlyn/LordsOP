@@ -35,8 +35,21 @@ impl BattleRunner {
         let gate = self.units.get(unit).reform_gate;
         let state = self.sim.figures[sim].state;
         // A figure already filling in the moat is left alone unless the unit's
-        // `+0x13` gate is set.
+        // `+0x13` gate is set. Similarly, a human archer holding an explicit focus-fire
+        // lock under live tactical rules is never interrupted by periodic housekeeping reforms.
         if state == State::FillingMoat && !gate {
+            return;
+        }
+        if self.tactical_ai
+            && self.sim.figures[sim].owner_is_human
+            && state == State::Shooting
+            && !gate
+            && self
+                .sim
+                .figures[sim]
+                .target
+                .is_some_and(|t| self.sim.figures.get(t).is_some_and(|tf| tf.is_alive()))
+        {
             return;
         }
         let x = x.clamp(0, DIM as i32 - 1);
@@ -207,7 +220,13 @@ impl BattleRunner {
                 self.fighters[i].delay -= 1;
                 self.fighters[i].anim = Motion::Idle;
                 // `BattleMan_StateDelay` (`0x00482F91`): a waiting archer/crossbowman still shoots!
-                if d > 5 && WEAPON_CLASS[self.fighters[i].troop.index()] != 0 {
+                // Never run `fire_tick` (which calls `missile_target`) on a human archer holding an
+                // explicit focus-fire lock (`State::Shooting`), or it would overwrite their target!
+                let sim = self.fighters[i].sim;
+                let locked_focus = self.tactical_ai
+                    && self.sim.figures[sim].owner_is_human
+                    && self.sim.figures[sim].state == State::Shooting;
+                if d > 5 && WEAPON_CLASS[self.fighters[i].troop.index()] != 0 && !locked_focus {
                     self.fire_tick(i);
                 }
                 return;

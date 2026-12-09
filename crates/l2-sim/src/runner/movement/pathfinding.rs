@@ -335,15 +335,17 @@ impl BattleRunner {
         self.units.order(&mut self.sim.figures, unit, (dest.0 as i16, dest.1 as i16), Some(surface));
 
         // Direct focus fire for human-commanded archers & crossbowmen when an explicit enemy
-        // target was clicked: `pull_back_to_range` shifts the unit's ground destination to an
-        // empty tile short of the target, so `send_figure`'s occupant check misses the enemy and
-        // leaves them Idle. Lock every human bowman/crossbowman straight onto the clicked enemy!
+        // target was clicked: lock EVERY human bowman/crossbowman straight onto the clicked
+        // enemy (moving into range if needed and shooting ONLY that target until it dies), and
+        // cancel the pending 20-tick reform so `reform_unit` never wipes the lock!
+        // Conversely, ordering them to a ground position without a target releases any fire lock.
         if self.tactical_ai && self.units.get(unit).human {
             if let Some(t) = target {
                 if t < self.fighters.len() && self.is_alive(t) {
                     let enemy_sim = self.fighters[t].sim;
                     let (ex, ey) = (self.fighters[t].x as i32, self.fighters[t].y as i32);
                     let members = self.members(unit);
+                    let mut locked_any = false;
                     for m in members {
                         let troop = self.fighters[m].troop;
                         let weapon = WEAPON_CLASS[troop.index()];
@@ -360,7 +362,28 @@ impl BattleRunner {
                             if let Some(fc) = facing_from_delta(ex - mx as i32, ey - my as i32) {
                                 self.fighters[m].facing = fc;
                             }
+                            locked_any = true;
                         }
+                    }
+                    if locked_any {
+                        let u = self.units.get_mut(unit);
+                        u.reform = crate::unit::REFORM_INTERVAL;
+                        u.reform_gate = false;
+                    }
+                }
+            } else {
+                // Ground move without a target explicitly releases any active archer fire lock!
+                let members = self.members(unit);
+                for m in members {
+                    let troop = self.fighters[m].troop;
+                    let weapon = WEAPON_CLASS[troop.index()];
+                    if (1..3).contains(&weapon) {
+                        let sim = self.fighters[m].sim;
+                        if self.sim.figures[sim].state == State::Shooting {
+                            self.sim.figures[sim].state = State::Idle;
+                        }
+                        self.sim.figures[sim].target = None;
+                        self.sim.figures[sim].straffed = false;
                     }
                 }
             }

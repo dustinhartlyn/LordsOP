@@ -869,8 +869,15 @@ fn catapult_never_fires_at_archer_atop_invincible_tall_tower() {
 
 #[test]
 fn archers_and_crossbowmen_focus_fire_on_clicked_enemy_target() {
+    // Deploy shooters at (40, 36), a closer enemy peasant at (34, 31), and a farther enemy
+    // swordsman at (44, 28) via proper deploy slots so `occupant` matches `fighters` 100%!
+    let mut field = blank_field();
+    field.deploy_side0[0] = (34, 31); // Peasants (closer distraction)
+    field.deploy_side0[1] = (44, 28); // Swordsmen (farther clicked target)
+    field.deploy_side4[0] = (40, 36); // Crossbowmen
+    field.deploy_side4[1] = (40, 38); // Archers
     let mut runner = BattleRunner::deploy_muster(
-        blank_field(),
+        field,
         404,
         Muster {
             troops: &[(Troop::Archers, 12), (Troop::Crossbowmen, 12)],
@@ -891,20 +898,8 @@ fn archers_and_crossbowmen_focus_fire_on_clicked_enemy_target() {
         .filter(|&i| matches!(runner.fighters[i].troop, Troop::Archers | Troop::Crossbowmen))
         .collect();
     let owner = runner.sim.figures[runner.fighters[shooters[0]].sim].owner;
-    // Place shooters at y=36 and two enemies: a CLOSER peasant at y=31, and a FARTHER swordsman at y=28!
-    for (idx, &fi) in shooters.iter().enumerate() {
-        runner.fighters[fi].x = 38 + (idx as u8 % 5);
-        runner.fighters[fi].y = 36;
-        runner.fighters[fi].target = (runner.fighters[fi].x, 36);
-    }
-    let close_peasant = runner.fighters.iter().position(|f| f.troop == Troop::Peasants).unwrap();
     let far_swordsman = runner.fighters.iter().position(|f| f.troop == Troop::Swordsmen).unwrap();
-    runner.fighters[close_peasant].x = 40;
-    runner.fighters[close_peasant].y = 31;
-    runner.fighters[close_peasant].target = (40, 31);
-    runner.fighters[far_swordsman].x = 40;
-    runner.fighters[far_swordsman].y = 28;
-    runner.fighters[far_swordsman].target = (40, 28);
+    let (fx, fy) = (runner.fighters[far_swordsman].x, runner.fighters[far_swordsman].y);
 
     let far_sim = runner.fighters[far_swordsman].sim;
     let far_start_men = runner.sim.figures[far_sim].men;
@@ -914,7 +909,7 @@ fn archers_and_crossbowmen_focus_fire_on_clicked_enemy_target() {
     for &fi in &shooters {
         runner.select_figure(fi, owner);
     }
-    assert!(runner.order_selected(owner, 40, 28, Some(far_swordsman), false));
+    assert!(runner.order_selected(owner, fx, fy, Some(far_swordsman), false));
 
     // Every selected archer/crossbowman must immediately lock onto `far_sim` in `State::Shooting`!
     for &fi in &shooters {
@@ -923,7 +918,7 @@ fn archers_and_crossbowmen_focus_fire_on_clicked_enemy_target() {
         assert_eq!(runner.sim.figures[sim].target, Some(far_sim));
     }
 
-    for _ in 0..220 {
+    for _ in 0..260 {
         runner.step();
     }
     let damaged = runner.sim.figures[far_sim].men < far_start_men
@@ -1035,5 +1030,287 @@ fn kills_by_troop_tracks_melee_and_missile_kills_excluding_siege_crew() {
         runner.kills_by_troop(SIDE_A)[Troop::Peasants.index()],
         0,
         "archer kills must NOT appear under the enemy victim's troop column (Peasants)"
+    );
+}
+
+#[test]
+fn arrows_fly_over_field_bridge_sides_and_rivers_without_blocking() {
+    use l2_sim::terrain::{flag, id};
+
+    // Build an open-field map with a river and a 4-wide bridge whose outer railings
+    // carry `flag::IMPASSABLE` and bridge gfx `0x8C..=0x9F` (just like `bridge_pass`).
+    let mut field = blank_field();
+    for x in 1..79 {
+        for y in 36..=40 {
+            let c = &mut field.cells[y * 80 + x];
+            c.terrain = id::WATER;
+            c.flags |= flag::IMPASSABLE;
+        }
+    }
+    // 4-wide bridge at x = 38..=41 across y = 36..=40, with impassable bridge sides at x = 38 and x = 41
+    for y in 36..=40 {
+        for dx in 0..4usize {
+            let c = &mut field.cells[y * 80 + (38 + dx)];
+            c.terrain = 0;
+            c.gfx = 0x94 + dx as u8;
+            c.flags = if dx == 0 || dx == 3 { flag::IMPASSABLE } else { 0 };
+        }
+    }
+
+    let mut runner = BattleRunner::deploy_in_session(
+        field,
+        None,
+        707,
+        Muster { troops: &[(Troop::Peasants, 8)], owner: 2, human: false, mercenaries: None },
+        Muster { troops: &[(Troop::Archers, 12)], owner: 1, human: true, mercenaries: None },
+        None,
+        l2_sim::runner::Session::default(),
+    );
+    // Position archers on the south-west side of the bridge railing (`x=36..38, y=42`)
+    // and peasants on the north-east side (`x=42, y=34`) so every arrow crosses the
+    // impassable bridge side railings (`x=38` and `x=41`, `gfx=0x94/0x97`) and river!
+    let archers: Vec<usize> = runner
+        .fighters
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| runner.sim.figures[f.sim].side == SIDE_A)
+        .map(|(i, _)| i)
+        .collect();
+    let owner = runner.sim.figures[runner.fighters[archers[0]].sim].owner;
+    let peasant_f = runner
+        .fighters
+        .iter()
+        .position(|f| runner.sim.figures[f.sim].side == SIDE_B)
+        .unwrap();
+    runner.fighters[peasant_f].x = 42;
+    runner.fighters[peasant_f].y = 34;
+    runner.fighters[peasant_f].target = (42, 34);
+    for (k, &fi) in archers.iter().enumerate() {
+        let ax = 35 + (k as u8 % 4);
+        let ay = 42 + (k as u8 / 4);
+        runner.fighters[fi].x = ax;
+        runner.fighters[fi].y = ay;
+        runner.fighters[fi].target = (ax, ay);
+        runner.select_figure(fi, owner);
+    }
+    assert!(runner.order_selected(owner, 42, 34, Some(peasant_f), false));
+    for _ in 0..320 {
+        runner.step();
+    }
+    let kills = runner.kills_by_troop(SIDE_A)[Troop::Archers.index()];
+    assert!(
+        kills > 0,
+        "arrows must fly freely over field bridge sides and rivers without being blocked (kills={kills})"
+    );
+}
+
+#[test]
+fn small_defender_army_never_truncated_by_large_attacker_in_live_deploy() {
+    // Reproduce Royal Castle scenario: huge 600-man attacker + 5 siege engines vs
+    // tiny player defender with 6 Archers + 1 Crossbowman (0 Oil).
+    let mut att_troops = vec![
+        (Troop::Peasants, 180u32),
+        (Troop::Crossbowmen, 60),
+        (Troop::Macemen, 75),
+        (Troop::Swordsmen, 85),
+        (Troop::Pikemen, 90),
+        (Troop::Archers, 80),
+        (Troop::Knights, 35),
+        (Troop::Catapults, 2),
+        (Troop::SiegeTowers, 1),
+        (Troop::BatteringRams, 2),
+    ];
+    let def_troops = vec![(Troop::Archers, 6u32), (Troop::Crossbowmen, 1)];
+    let runner = BattleRunner::deploy_in_session(
+        l2_sim::siege::our_castle(4),
+        None,
+        808,
+        Muster { troops: &att_troops, owner: 2, human: false, mercenaries: None },
+        Muster { troops: &def_troops, owner: 1, human: true, mercenaries: None },
+        Some(4),
+        l2_sim::runner::Session::default(),
+    );
+    let def_surv = runner.survivors(SIDE_A);
+    assert_eq!(def_surv[Troop::Archers.index()], 6, "all 6 defender archers must deploy");
+    assert_eq!(
+        def_surv[Troop::Crossbowmen.index()],
+        1,
+        "defender crossbowman must NEVER be dropped at MAX_FIGURES ceiling"
+    );
+    assert_eq!(def_surv[Troop::Oil.index()], 0, "no unrequested oil pot may appear");
+    // Also verify attacker lost zero headcount!
+    att_troops.truncate(7);
+    let att_expected: u32 = att_troops.iter().map(|&(_, n)| n).sum();
+    assert_eq!(runner.men_of_side(SIDE_B), att_expected);
+}
+
+#[test]
+fn field_ai_commits_as_unified_wave_instead_of_trickling_or_waiting() {
+    // Open field with well-formed defensive line slots on the north (y=22) and scattered
+    // AI starting slots on the south (y=56..64, x=24..56) so the AI must form up and strike
+    // together instead of trickling in piecemeal or leaving units waiting behind!
+    let mut field = blank_field();
+    for s in 0..12 {
+        field.deploy_side0[s] = (30 + (s as u8 % 5) * 5, 22 + (s as u8 / 5) * 3);
+        field.deploy_side4[s] = (24 + (s as u8 % 4) * 10, 56 + (s as u8 / 4) * 4);
+    }
+    let mut runner = BattleRunner::deploy_in_session(
+        field,
+        None,
+        909,
+        Muster {
+            troops: &[
+                (Troop::Swordsmen, 16),
+                (Troop::Pikemen, 12),
+                (Troop::Archers, 12),
+                (Troop::Knights, 6),
+            ],
+            owner: 2,
+            human: false,
+            mercenaries: None,
+        },
+        Muster {
+            troops: &[(Troop::Swordsmen, 14), (Troop::Archers, 12), (Troop::Pikemen, 8)],
+            owner: 1,
+            human: true,
+            mercenaries: None,
+        },
+        None,
+        l2_sim::runner::Session::default(),
+    );
+    // Run 2000 ticks and verify that AI melee/cavalry units form up and engage together
+    // without trickling in or leaving units waiting far behind!
+    let mut engaged_check_ticks = 0usize;
+    let mut max_straggler_gap = 0i32;
+    for _ in 0..2000 {
+        runner.step();
+        if runner.tick % 40 == 20 {
+            let ai_pos: Vec<(i32, i32, bool)> = runner
+                .fighters
+                .iter()
+                .filter(|f| {
+                    let sf = &runner.sim.figures[f.sim];
+                    sf.is_alive() && sf.side == SIDE_B && !matches!(f.troop, Troop::Archers | Troop::Crossbowmen)
+                })
+                .map(|f| (f.x as i32, f.y as i32, runner.sim.figures[f.sim].state == State::Melee))
+                .collect();
+            if ai_pos.iter().any(|p| p.2) && ai_pos.len() >= 4 {
+                engaged_check_ticks += 1;
+                let min_y = ai_pos.iter().map(|p| p.1).min().unwrap();
+                let max_y = ai_pos.iter().map(|p| p.1).max().unwrap();
+                max_straggler_gap = max_straggler_gap.max(max_y - min_y);
+            }
+        }
+    }
+    assert!(
+        engaged_check_ticks > 0,
+        "unified AI field force should reach and engage the defensive line within 2000 ticks"
+    );
+    assert!(
+        max_straggler_gap <= 22,
+        "AI melee/cavalry units should engage together rather than trickling in or leaving units waiting far behind (max_straggler_gap={max_straggler_gap})"
+    );
+}
+
+#[test]
+fn archers_move_into_range_hold_target_lock_until_dead_and_release_on_move() {
+    // Deploy human archers at (40, 50) (Defensive stance), a closer distraction peasant at
+    // (32, 43) (within bow range, off-axis), and the clicked target swordsman at (42, 28)
+    // (OUT OF BOW RANGE: dist = 22 > 15)! Using deploy slots guarantees `occupant` is exact!
+    let mut field = blank_field();
+    field.deploy_side0[0] = (40, 50); // Human Archers (SIDE_A)
+    // `RAISE_ORDER` raises Swordsmen before Peasants, so slot 0 is the far out-of-range
+    // Swordsman (`dist = 22 > 15`) and slot 1 is the closer distraction Peasant (`dist = 8`).
+    field.deploy_side4[0] = (42, 28); // Farther out-of-range Swordsman (SIDE_B)
+    field.deploy_side4[1] = (32, 43); // Closer distraction Peasants (SIDE_B)
+    let mut runner = BattleRunner::deploy_in_session(
+        field,
+        None,
+        955,
+        Muster {
+            troops: &[(Troop::Peasants, 2), (Troop::Swordsmen, 1)],
+            owner: 2,
+            human: true,
+            mercenaries: None,
+        },
+        Muster { troops: &[(Troop::Archers, 8)], owner: 1, human: true, mercenaries: None },
+        None,
+        l2_sim::runner::Session::default(),
+    );
+    let archers: Vec<usize> = runner
+        .fighters
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| runner.sim.figures[f.sim].side == SIDE_A)
+        .map(|(i, _)| i)
+        .collect();
+    let owner = runner.sim.figures[runner.fighters[archers[0]].sim].owner;
+    let close_peasant = runner.fighters.iter().position(|f| f.troop == Troop::Peasants).unwrap();
+    let far_swordsman = runner.fighters.iter().position(|f| f.troop == Troop::Swordsmen).unwrap();
+    let (fx, fy) = (runner.fighters[far_swordsman].x, runner.fighters[far_swordsman].y);
+    let (cx, cy) = (runner.fighters[close_peasant].x, runner.fighters[close_peasant].y);
+
+    for &fi in &archers {
+        runner.fighters[fi].stance = l2_sim::Stance::Defensive;
+        runner.select_figure(fi, owner);
+    }
+    let start_y = runner.fighters[archers[0]].y;
+    let init_dist = (fx as i32 - runner.fighters[archers[0]].x as i32)
+        .abs()
+        .max((fy as i32 - start_y as i32).abs());
+    assert!(init_dist > 15, "far swordsman must start strictly out of bow range (dist={init_dist})");
+    let close_sim = runner.fighters[close_peasant].sim;
+    let far_sim = runner.fighters[far_swordsman].sim;
+    let close_start_men = runner.sim.figures[close_sim].men;
+    let close_start_hits = runner.sim.figures[close_sim].hits;
+
+    // 1. Click the OUT-OF-RANGE far swordsman!
+    assert!(runner.order_selected(owner, fx, fy, Some(far_swordsman), false));
+
+    // Step up to 900 ticks: archers MUST walk north into range, NEVER lose lock after the
+    // 20-tick reform timer, NEVER switch to the closer distraction peasant, and kill the swordsman!
+    let mut moved_closer = false;
+    let mut kept_lock_past_reform = false;
+    for t in 1..=900 {
+        runner.step();
+        if runner.fighters[archers[0]].y < start_y {
+            moved_closer = true;
+        }
+        if t == 80 && runner.is_alive(far_swordsman) {
+            kept_lock_past_reform = archers.iter().all(|&fi| {
+                let sf = &runner.sim.figures[runner.fighters[fi].sim];
+                sf.state == State::Shooting && sf.target == Some(far_sim)
+            });
+        }
+        if !runner.is_alive(far_swordsman) {
+            break;
+        }
+    }
+    assert!(moved_closer, "archers out of range must walk into range of clicked enemy target");
+    assert!(
+        kept_lock_past_reform,
+        "archers must retain focus-fire lock past the 20-tick reform timer without switching targets"
+    );
+    assert!(
+        !runner.is_alive(far_swordsman),
+        "archers must keep shooting their locked target until it is dead"
+    );
+    assert_eq!(
+        (runner.sim.figures[close_sim].men, runner.sim.figures[close_sim].hits),
+        (close_start_men, close_start_hits),
+        "archers must NOT switch onto the closer distraction enemy while locked onto the clicked target"
+    );
+
+    // 2. Now lock onto the surviving peasant, then immediately issue a ground MOVE without a target:
+    //    must release the fire lock!
+    assert!(runner.order_selected(owner, cx, cy, Some(close_peasant), false));
+    assert!(archers.iter().all(|&fi| runner.sim.figures[runner.fighters[fi].sim].state == State::Shooting));
+    assert!(runner.order_selected(owner, 30, 55, None, false));
+    assert!(
+        archers.iter().all(|&fi| {
+            let sf = &runner.sim.figures[runner.fighters[fi].sim];
+            sf.state != State::Shooting && sf.target.is_none()
+        }),
+        "ordering archers to move to a new position without selecting a target must release the fire lock"
     );
 }

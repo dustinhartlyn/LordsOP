@@ -740,3 +740,58 @@ fn skirmish_battle_ratings_displays_per_troop_kills_instead_of_enemy_lost() {
         "RatingsScreen must render actual per-troop kills rather than echoing the opposing army's Lost counts"
     );
 }
+
+#[test]
+fn royal_castle_reduced_points_custom_archers_and_crossbowman_deploy_exact_troops() {
+    let platform = Platform::builder().build().unwrap();
+    let assets = Assets::load_original(&platform.vfs).unwrap();
+
+    let mut game = Game::new(1);
+    let mut setup = SetupScreen::new(SetupPage::Skirmish);
+    {
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        setup.update(&mut ctx);
+    }
+    // Select Sieges -> Royal Castle (row 4) with player as Defender
+    press_and_release(&mut setup, &mut game, &assets, 540, 305);
+    press_and_release(&mut setup, &mut game, &assets, 520, 185 + 4 * 16 + 7);
+
+    // Reduce player's points all the way down to 200 pts via the [-500] button (x=265, y=315)
+    for _ in 0..10 {
+        press_and_release(&mut setup, &mut game, &assets, 265, 315);
+    }
+    let (mine_scaled, _) = setup.skirmish().fill_armies(setup.troops());
+    assert_eq!(
+        mine_scaled.counts[10], 0,
+        "reducing Royal Castle defender points to 200 must NOT force a 150-pt Oil Pot (counts={:?})",
+        mine_scaled.counts
+    );
+
+    // Clear all rows using [<<] (x=100, y=106+row*30) and buy 6 Archers (row 5) + 1 Crossbowman (row 1)
+    for row in 0..11 {
+        press_and_release(&mut setup, &mut game, &assets, 100, 106 + row * 30 + 8);
+    }
+    for _ in 0..6 {
+        press_and_release(&mut setup, &mut game, &assets, 138, 106 + 5 * 30 + 8); // +1 Archer
+    }
+    press_and_release(&mut setup, &mut game, &assets, 138, 106 + 1 * 30 + 8); // +1 Crossbowman
+
+    let (chosen, _) = setup.skirmish().fill_armies(setup.troops());
+    assert_eq!(chosen.counts[5], 6, "setup screen must show 6 Archers");
+    assert_eq!(chosen.counts[1], 1, "setup screen must show 1 Crossbowman");
+    assert_eq!(chosen.counts[10], 0, "setup screen must show 0 Boil Oil");
+
+    // Click Fight (x=500, y=442) and verify EXACT deployed battlefield troops!
+    let t = press_and_release(&mut setup, &mut game, &assets, 500, 442);
+    assert_eq!(t, Transition::Push(ScreenId::Battlefield));
+    let live = game.battle.as_ref().expect("battle must start");
+    let deployed = live.runner.survivors(l2_sim::SIDE_A);
+    assert_eq!(deployed[l2_sim::Troop::Archers.index()], 6, "battlefield must start with exact 6 Archers");
+    assert_eq!(
+        deployed[l2_sim::Troop::Crossbowmen.index()],
+        1,
+        "battlefield must start with exact 1 Crossbowman (never dropped or replaced by oil)"
+    );
+    assert_eq!(deployed[l2_sim::Troop::Oil.index()], 0, "battlefield must have 0 Oil Pots");
+    assert_eq!(live.runner.men_of_side(l2_sim::SIDE_A), 7, "exact total fighting men must match setup");
+}

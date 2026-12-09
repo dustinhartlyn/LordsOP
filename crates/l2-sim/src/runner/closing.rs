@@ -37,8 +37,9 @@ impl BattleRunner {
         // `:1995-1998`
         if has_unit {
             let engaged = self.sim.figures[sim].engaged;
+            let keep_human_lock = self.tactical_ai && self.sim.figures[sim].owner_is_human;
             let u = self.units.get_mut(unit);
-            if u.reform > 0 && !u.human && !engaged {
+            if u.reform > 0 && ((!u.human && !engaged) || keep_human_lock) {
                 u.reform = CLOSING_REFORM;
             }
         }
@@ -50,10 +51,12 @@ impl BattleRunner {
                 return true;
             }
             // `:2000-2010`: at its own cell with nothing to shoot, `stepFlags &
-            // 2`, state 5.
+            // 2`, state 5. Also clear the dead target so the fire lock releases cleanly.
             let f = &mut self.fighters[i];
             f.target = (f.x, f.y);
+            f.path.clear();
             f.anim = Motion::Idle;
+            self.sim.figures[sim].target = None;
             self.sim.figures[sim].state = State::Idle;
             return false;
         };
@@ -63,22 +66,28 @@ impl BattleRunner {
         }
 
         let (sx, sy) = (self.fighters[i].x, self.fighters[i].y);
+        let dx = tx as i32 - sx as i32;
+        let dy = ty as i32 - sy as i32;
         // `Dist_Chebyshev`, `:2021`.
-        let distance = (tx as i32 - sx as i32).abs().max((ty as i32 - sy as i32).abs());
+        let distance = dx.abs().max(dy.abs());
         let class = WeaponClass::for_troop(self.fighters[i].troop);
         // `range >> 3`, in cells. No weapon is range 0, so it walks for ever.
         let range = class.map_or(0, |c| c.stats().range as i32);
         // `:2025-2039`
+        // Under live tactical rules, require Euclidean distance <= `range - 1` so shots fired
+        // along diagonals or off-axis angles ALWAYS have enough flight ticks to reach the target!
         let need_closer = if self.tactical_ai && self.sim.figures[sim].owner_is_human {
-            range < distance
+            let reach = (range - 1).max(1);
+            dx * dx + dy * dy > reach * reach
         } else {
             range < distance + 2
         };
         if need_closer {
-            let hold_ground = self.tactical_ai
-                && self.sim.figures[sim].owner_is_human
-                && self.fighters[i].stance == Stance::Defensive;
-            let straffed = self.sim.figures[sim].straffed || hold_ground;
+            // An explicit human focus-fire target (`State::Shooting` under `tactical_ai`)
+            // ALWAYS moves into weapon range to engage that locked target until it dies or
+            // the player clicks a ground move without a target.
+            let human_focus_lock = self.tactical_ai && self.sim.figures[sim].owner_is_human;
+            let straffed = !human_focus_lock && self.sim.figures[sim].straffed;
             self.fighters[i].target = if straffed { (sx, sy) } else { (tx, ty) };
             if !straffed && self.tactical_ai && self.fighters[i].path.is_empty() {
                 let start = Pos::new(sx, sy);
@@ -103,6 +112,10 @@ impl BattleRunner {
             f.anim = Motion::Shooting;
             f.facing_drawn = f.facing;
             f.progress = Progress::default();
+            if self.tactical_ai && self.sim.figures[sim].owner_is_human {
+                f.target = (sx, sy);
+                f.path.clear();
+            }
         }
         let Some(class) = class else {
             return false;
@@ -119,10 +132,13 @@ impl BattleRunner {
         // `:2050-2057`. The unit's destination becomes the shooter's own cell,
         // so its next reform forms it up where it last shot from.
         {
+            let keep_pursuing_lock = self.tactical_ai && self.sim.figures[sim].owner_is_human;
             let f = &mut self.sim.figures[sim];
             f.engaged = false;
             f.reload_counter = 0;
-            f.straffed = true;
+            if !keep_pursuing_lock {
+                f.straffed = true;
+            }
         }
         if has_unit {
             let u = self.units.get_mut(unit);

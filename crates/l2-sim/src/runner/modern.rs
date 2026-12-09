@@ -256,7 +256,18 @@ impl BattleRunner {
                 continue;
             }
             if self.engages(unit) {
-                self.engage(unit);
+                let has_focus_fire_lock = self.tactical_ai
+                    && self.units.get(unit).human
+                    && self.members(unit).iter().any(|&m| {
+                        let sf = &self.sim.figures[self.fighters[m].sim];
+                        sf.state == State::Shooting
+                            && sf
+                                .target
+                                .is_some_and(|t| self.sim.figures.get(t).is_some_and(|tf| tf.is_alive()))
+                    });
+                if !has_focus_fire_lock {
+                    self.engage(unit);
+                }
             }
             if !self.modern.modes[unit].queue.is_empty() && self.arrived(unit) {
                 let q = self.modern.modes[unit].queue.remove(0);

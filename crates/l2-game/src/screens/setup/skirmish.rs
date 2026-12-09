@@ -89,9 +89,9 @@ pub fn scale_roster_to_points(
         let base_total = strength_of(&base).max(1);
         let ratio = (target as f32 / base_total as f32).min(1.5);
         let max_engine_pts = if is_defender {
-            ((target * 14) / 100).clamp(150, 450)
+            ((target * 14) / 100).min(450)
         } else {
-            ((target * 14) / 100).clamp(100, 500)
+            ((target * 14) / 100).min(500)
         };
         let slot_cap = [0i32, 0, 0, 0, 0, 0, 0, 3, 1, 2, 3];
         for slot in 7..11 {
@@ -108,7 +108,13 @@ pub fn scale_roster_to_points(
             while n > 0 && engine_pts + n * STRENGTH_WEIGHT[slot] > max_engine_pts {
                 n -= 1;
             }
-            if n == 0 && slot != 8 && b > 0 && engine_pts + STRENGTH_WEIGHT[slot] <= target - 150 {
+            if n == 0
+                && !is_defender
+                && slot != 8
+                && b > 0
+                && target >= 500
+                && engine_pts + STRENGTH_WEIGHT[slot] <= target - 150
+            {
                 n = 1;
             }
             out[slot] = n as i16;
@@ -411,7 +417,6 @@ impl Skirmish {
     pub fn toggle_custom(&mut self) {
         self.custom = !self.custom;
         self.difficulty = [2, 2];
-        self.points_budget = [None, None];
     }
 
     /// **A row of page 13's file list** — `FUN_00434174`

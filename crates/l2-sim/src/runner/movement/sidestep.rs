@@ -615,7 +615,11 @@ impl BattleRunner {
         // `BattleMan_StateFillMoat`; 6 is `BattleMan_StateAttackWall`
         // (`0x00483A88`), which no fighter of ours holds as a state. `[D]` on
         // that one missing row.
-        if matches!(state, State::Melee | State::FillingMoat) {
+        if matches!(state, State::Melee | State::FillingMoat)
+            || (self.tactical_ai
+                && state == State::Shooting
+                && self.fighters[other].target == (self.fighters[other].x, self.fighters[other].y))
+        {
             return 1;
         }
         // `00490000.c:53-56`: `if (cur.tgX == other.tgX && cur.tgY ==
