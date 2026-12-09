@@ -96,6 +96,9 @@ struct SiegeCache {
     castle_sig: u64,
     initial_water: Vec<bool>,
     initial_gates: Vec<bool>,
+    /// Previous dynamic cell state `[surface, terrain, flags, elevation]` for dirty-rect updates!
+    prev_cells: Vec<[u8; 4]>,
+    prev_gate_state: GateState,
     cam_x: usize,
     cam_y: usize,
     analysis: SiegeAnalysis,
@@ -127,43 +130,132 @@ pub(crate) fn draw_siege_detail(
         };
 
         if needs_rebuild {
-            let (mut initial_water, mut initial_gates) = match guard.as_ref() {
-                Some(prev) if prev.castle_sig == sig => {
-                    (prev.initial_water.clone(), prev.initial_gates.clone())
-                }
-                _ => (vec![false; CELLS], vec![false; CELLS]),
-            };
-            for (i, c) in field.cells.iter().enumerate() {
-                if c.surface == siege::SURFACE_WATER || c.terrain == id::WATER {
-                    initial_water[i] = true;
-                }
-                if c.flags & (siege::FLAG_WALL | siege::FLAG_DRAWBRIDGE) != 0
-                    || c.surface == siege::SURFACE_WALL
-                    || c.surface == siege::SURFACE_DRAWBRIDGE
-                {
-                    initial_gates[i] = true;
-                }
-            }
-            let analysis = analyze_siege(field, siege, stone, &initial_water, &initial_gates);
-            let mut pix = Pixmap::new(VIEW_PW as u32, VIEW_PH as u32).unwrap();
-            render_siege_rect(
-                &mut pix,
-                field,
-                &analysis,
-                cam,
-                defender_team,
-                (0, 0, VIEW_PW as i32, VIEW_PH as i32),
-            );
-            *guard = Some(SiegeCache {
-                fingerprint: fp,
-                castle_sig: sig,
-                initial_water,
-                initial_gates,
-                cam_x: cam.x,
-                cam_y: cam.y,
-                analysis,
-                pix,
+            // Fast path: same castle & same camera viewport -> diff changed cells and re-render
+            // ONLY the tiny dirty bounding box (padded by ±2 tiles for water/mud/shadow blending)!
+            // Eliminates the 1.94-million-pixel full-viewport stall every time troops shovel dirt!
+            let can_incremental = guard.as_ref().is_some_and(|prev| {
+                prev.castle_sig == sig && prev.cam_x == cam.x && prev.cam_y == cam.y
             });
+
+            if can_incremental {
+                let cache = guard.as_mut().unwrap();
+                let mut min_cx = DIM;
+                let mut min_cy = DIM;
+                let mut max_cx = 0usize;
+                let mut max_cy = 0usize;
+                let mut any_cell_changed = false;
+                for (i, c) in field.cells.iter().enumerate() {
+                    let cur = [c.surface, c.terrain, c.flags, c.elevation];
+                    if cache.prev_cells[i] != cur {
+                        cache.prev_cells[i] = cur;
+                        let x = i % DIM;
+                        let y = i / DIM;
+                        min_cx = min_cx.min(x);
+                        min_cy = min_cy.min(y);
+                        max_cx = max_cx.max(x);
+                        max_cy = max_cy.max(y);
+                        any_cell_changed = true;
+                    }
+                    if c.surface == siege::SURFACE_WATER || c.terrain == id::WATER {
+                        cache.initial_water[i] = true;
+                    }
+                    if c.flags & (siege::FLAG_WALL | siege::FLAG_DRAWBRIDGE) != 0
+                        || c.surface == siege::SURFACE_WALL
+                        || c.surface == siege::SURFACE_DRAWBRIDGE
+                    {
+                        cache.initial_gates[i] = true;
+                    }
+                }
+                let analysis = analyze_siege(
+                    field,
+                    siege,
+                    stone,
+                    &cache.initial_water,
+                    &cache.initial_gates,
+                );
+                let gate_changed = analysis.gate_state != cache.prev_gate_state;
+                cache.prev_gate_state = analysis.gate_state;
+                cache.analysis = analysis;
+                cache.fingerprint = fp;
+
+                if gate_changed {
+                    render_siege_rect(
+                        &mut cache.pix,
+                        field,
+                        &cache.analysis,
+                        cam,
+                        defender_team,
+                        (0, 0, VIEW_PW as i32, VIEW_PH as i32),
+                    );
+                } else if any_cell_changed {
+                    let pad = 2i32;
+                    let rx0 = ((min_cx as i32 - pad - cam.x as i32) * CELL_PX as i32)
+                        .clamp(0, VIEW_PW as i32);
+                    let ry0 = ((min_cy as i32 - pad - cam.y as i32) * CELL_PX as i32)
+                        .clamp(0, VIEW_PH as i32);
+                    let rx1 = ((max_cx as i32 + 1 + pad - cam.x as i32) * CELL_PX as i32)
+                        .clamp(0, VIEW_PW as i32);
+                    let ry1 = ((max_cy as i32 + 1 + pad - cam.y as i32) * CELL_PX as i32)
+                        .clamp(0, VIEW_PH as i32);
+                    if rx1 > rx0 && ry1 > ry0 {
+                        render_siege_rect(
+                            &mut cache.pix,
+                            field,
+                            &cache.analysis,
+                            cam,
+                            defender_team,
+                            (rx0, ry0, rx1, ry1),
+                        );
+                    }
+                }
+            } else {
+                let (mut initial_water, mut initial_gates, mut pix) = match guard.take() {
+                    Some(prev) if prev.castle_sig == sig => {
+                        (prev.initial_water, prev.initial_gates, prev.pix)
+                    }
+                    Some(prev) => (vec![false; CELLS], vec![false; CELLS], prev.pix),
+                    None => (
+                        vec![false; CELLS],
+                        vec![false; CELLS],
+                        Pixmap::new(VIEW_PW as u32, VIEW_PH as u32).unwrap(),
+                    ),
+                };
+                let mut prev_cells = Vec::with_capacity(CELLS);
+                for (i, c) in field.cells.iter().enumerate() {
+                    prev_cells.push([c.surface, c.terrain, c.flags, c.elevation]);
+                    if c.surface == siege::SURFACE_WATER || c.terrain == id::WATER {
+                        initial_water[i] = true;
+                    }
+                    if c.flags & (siege::FLAG_WALL | siege::FLAG_DRAWBRIDGE) != 0
+                        || c.surface == siege::SURFACE_WALL
+                        || c.surface == siege::SURFACE_DRAWBRIDGE
+                    {
+                        initial_gates[i] = true;
+                    }
+                }
+                let analysis = analyze_siege(field, siege, stone, &initial_water, &initial_gates);
+                let prev_gate_state = analysis.gate_state;
+                render_siege_rect(
+                    &mut pix,
+                    field,
+                    &analysis,
+                    cam,
+                    defender_team,
+                    (0, 0, VIEW_PW as i32, VIEW_PH as i32),
+                );
+                *guard = Some(SiegeCache {
+                    fingerprint: fp,
+                    castle_sig: sig,
+                    initial_water,
+                    initial_gates,
+                    prev_cells,
+                    prev_gate_state,
+                    cam_x: cam.x,
+                    cam_y: cam.y,
+                    analysis,
+                    pix,
+                });
+            }
         } else if let Some(cache) = guard.as_mut() {
             if cache.cam_x != cam.x || cache.cam_y != cam.y {
                 let dx_cells = cam.x as isize - cache.cam_x as isize;
@@ -3776,6 +3868,135 @@ mod tests {
         assert!(
             ram_retreat_max_y >= 50,
             "Once all gates are broken and no reachable target remains, ram must pull back toward starting position (got max_y={ram_retreat_max_y})!"
+        );
+    }
+
+    #[test]
+    fn small_defender_garrison_gets_all_15_archers_and_shortest_path_reaches_tower_and_bridge() {
+        let bytes = crate::original::data_sheets::asset("stnfield.pl8").unwrap();
+        let sheets = l2_sim::CastleSheets::parse(&bytes).unwrap();
+        let fld = l2_sim::castle::build(4, sheets.get(4).unwrap());
+
+        // 1. Troop allotment: 15 defender archers vs 500 attackers on Royal Castle must spawn
+        //    ALL 15 individual archers (mpf = 1), NOT shrink to 4 figures!
+        let att = l2_sim::Muster {
+            troops: &[(l2_sim::Troop::Peasants, 250), (l2_sim::Troop::Swordsmen, 250)],
+            owner: 1,
+            human: false,
+            mercenaries: None,
+        };
+        let def = l2_sim::Muster {
+            troops: &[(l2_sim::Troop::Archers, 15)],
+            owner: 2,
+            human: true,
+            mercenaries: None,
+        };
+        let r = l2_sim::BattleRunner::deploy_in_session(
+            fld.clone(),
+            Some(&l2_sim::castle::tables(sheets.get(4).unwrap())),
+            101,
+            att,
+            def,
+            Some(4),
+            l2_sim::Session::default(),
+        );
+        let def_figs: Vec<usize> = r
+            .fighters
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.side == l2_sim::SIDE_A && r.sim.figures[f.sim].is_alive())
+            .map(|(i, _)| i)
+            .collect();
+        let def_men: u32 = def_figs.iter().map(|&i| r.sim.figures[r.fighters[i].sim].men as u32).sum();
+        assert_eq!(def_figs.len(), 15, "15 bought archers must spawn 15 visible archers (not 4!)");
+        assert_eq!(def_men, 15, "total defender men must remain exactly 15");
+
+        // 2. Castle tower shortest-path routing: order a single archer standing in Royal Castle's
+        //    low bailey courtyard (`elevation == 0`) directly onto a high barbican/corner tower
+        //    deck (`elevation == 4`). It must automatically plot through the stairs and reach the tower!
+        let solo_def = l2_sim::Muster {
+            troops: &[(l2_sim::Troop::Archers, 1)],
+            owner: 2,
+            human: true,
+            mercenaries: None,
+        };
+        let solo_att = l2_sim::Muster {
+            troops: &[(l2_sim::Troop::Peasants, 1)],
+            owner: 1,
+            human: false,
+            mercenaries: None,
+        };
+        let mut fld_tower = fld;
+        // Deploy the solo defender archer cleanly on flat bailey floor `(39, 44)` (`elevation == 0`)
+        fld_tower.deploy_side0[1] = (39, 44);
+        let mut r_tower = l2_sim::BattleRunner::deploy_in_session(
+            fld_tower,
+            None,
+            102,
+            solo_att,
+            solo_def,
+            Some(4),
+            l2_sim::Session::default(),
+        );
+        let arch_i = r_tower
+            .fighters
+            .iter()
+            .position(|f| f.side == l2_sim::SIDE_A)
+            .unwrap();
+        let arch_unit = r_tower.sim.figures[r_tower.fighters[arch_i].sim].unit as usize;
+        assert_eq!(
+            r_tower.field.at(r_tower.fighters[arch_i].x as usize, r_tower.fighters[arch_i].y as usize).elevation,
+            0,
+            "archer starts on flat bailey ground"
+        );
+
+        // Pick a passable high tower deck (`elevation == 4`) on the west/SW outer bastion `(17, 45)`
+        let tower_cell = (14..36usize)
+            .find_map(|x| {
+                (40..52usize).find_map(|y| {
+                    let c = r_tower.field.at(x, y);
+                    (c.elevation == 4 && !c.impassable()).then_some((x as u8, y as u8))
+                })
+            })
+            .expect("Royal Castle has passable elevation=4 tower deck");
+        r_tower.order_unit(arch_unit, tower_cell.0, tower_cell.1);
+        assert!(
+            !r_tower.fighters[arch_i].path.is_empty(),
+            "ordering archer up to a castle tower must immediately plot a valid shortest stair path!"
+        );
+        for _ in 0..900 {
+            r_tower.step();
+            let fx = r_tower.fighters[arch_i].x as usize;
+            let fy = r_tower.fighters[arch_i].y as usize;
+            if r_tower.field.at(fx, fy).elevation >= 4 {
+                break;
+            }
+        }
+        let fx = r_tower.fighters[arch_i].x as usize;
+        let fy = r_tower.fighters[arch_i].y as usize;
+        assert!(
+            r_tower.field.at(fx, fy).elevation >= 4,
+            "archer must climb stairs and reach elevation=4 tower without getting stuck in a pocket (ended at ({fx},{fy}) elev={})!",
+            r_tower.field.at(fx, fy).elevation
+        );
+
+        // 3. Incremental dirty-rect moat-dig update must match a full fresh render pixel-for-pixel!
+        let mut fld_dig = l2_sim::castle::build(4, sheets.get(4).unwrap());
+        let mut st_dig = SiegeState::default();
+        st_dig.is_siege = true;
+        st_dig.castle_level = 4;
+        let cam = Camera::clamped(23, 43);
+        CACHE.with(|slot| *slot.borrow_mut() = None);
+        let _ = render_to_buf(&fld_dig, &st_dig, cam, Ground::Stone, Colour::Red, 1);
+        // Simulate 1 shovel load of dirt on moat cell `(26, 51)`
+        fld_dig.cells[51 * DIM + 26].terrain = id::WATER + 4;
+        let incremental = render_to_buf(&fld_dig, &st_dig, cam, Ground::Stone, Colour::Red, 2);
+        CACHE.with(|slot| *slot.borrow_mut() = None);
+        let fresh = render_to_buf(&fld_dig, &st_dig, cam, Ground::Stone, Colour::Red, 2);
+        assert_eq!(
+            diff_bytes(&incremental, &fresh),
+            0,
+            "dirty-rect incremental moat-dig render must be pixel-identical to a fresh full render!"
         );
     }
 }

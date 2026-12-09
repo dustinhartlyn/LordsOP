@@ -103,12 +103,26 @@ impl BattleRunner {
         }
 
         self.sim.figures[sim].state = new_state;
-        let f = &mut self.fighters[fighter];
-        if f.target != dest {
-            f.path.clear();
-            f.barred = 0;
+        let changed = self.fighters[fighter].target != dest;
+        if changed {
+            self.fighters[fighter].path.clear();
+            self.fighters[fighter].barred = 0;
+            self.fighters[fighter].hold = 0;
         }
-        f.target = dest;
+        self.fighters[fighter].target = dest;
+        // In live battles, when the straight line to a newly ordered destination crosses a
+        // river, wall, or castle elevation cliff, plot the shortest valid path up front so the
+        // soldier heads straight for the nearest bridge or staircase instead of walking into a
+        // dead-end pocket first!
+        if self.tactical_ai && changed && (self.fighters[fighter].x, self.fighters[fighter].y) != dest {
+            let start = self.fighters[fighter].pos();
+            let goal = Pos::new(dest.0, dest.1);
+            if !self.direct_line_valid(start, goal) {
+                if let Some(path) = self.find_shortest_path(fighter, start, goal) {
+                    self.fighters[fighter].path = path;
+                }
+            }
+        }
     }
 
 

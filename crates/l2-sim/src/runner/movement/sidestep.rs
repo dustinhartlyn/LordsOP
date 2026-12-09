@@ -90,6 +90,183 @@ impl BattleRunner {
         self.request_path_with(i, true)
     }
 
+    /// Fast line-of-sight check along a Chebyshev walk from `start` to `dest` respecting BOTH
+    /// `self.blocked` AND `can_step_elevation`. Returns `true` iff a figure can walk straight
+    /// to `dest` without hitting any river, boulder, wall, or elevation cliff!
+    pub(crate) fn direct_line_valid(&self, start: Pos, dest: Pos) -> bool {
+        let mut x = start.x as i32;
+        let mut y = start.y as i32;
+        let tx = dest.x as i32;
+        let ty = dest.y as i32;
+        for _ in 0..80 {
+            if x == tx && y == ty {
+                return true;
+            }
+            let nx = x + (tx - x).signum();
+            let ny = y + (ty - y).signum();
+            let cur_idx = y as usize * DIM + x as usize;
+            let nxt_idx = ny as usize * DIM + nx as usize;
+            if self.blocked[nxt_idx] {
+                return false;
+            }
+            let ea = self.field.cells[cur_idx].elevation as i32;
+            let eb = self.field.cells[nxt_idx].elevation as i32;
+            if !crate::movement::can_step_elevation(ea, eb) {
+                return false;
+            }
+            // Prevent squeezing diagonally past an impassable wall/water corner
+            if nx != x && ny != y {
+                let c1 = y as usize * DIM + nx as usize;
+                let c2 = ny as usize * DIM + x as usize;
+                let ok1 = !self.blocked[c1]
+                    && crate::movement::can_step_elevation(ea, self.field.cells[c1].elevation as i32);
+                let ok2 = !self.blocked[c2]
+                    && crate::movement::can_step_elevation(ea, self.field.cells[c2].elevation as i32);
+                if !ok1 && !ok2 {
+                    return false;
+                }
+            }
+            x = nx;
+            y = ny;
+        }
+        false
+    }
+
+    /// Fast, allocation-minimal 8-connected shortest-path A* over the 80x80 battlefield.
+    /// Strictly respects `self.blocked` AND `can_step_elevation` (automatically climbing/descending
+    /// castle stairs to towers and routing directly to the nearest river bridge!), with soft
+    /// friendly-occupant avoidance so crowded doors/bridges stay routable without wrong-way detours!
+    pub(crate) fn find_shortest_path(&self, i: usize, start: Pos, dest: Pos) -> Option<Vec<Pos>> {
+        use std::cmp::Reverse;
+        use std::collections::BinaryHeap;
+
+        let si = start.y as usize * DIM + start.x as usize;
+        let di = dest.y as usize * DIM + dest.x as usize;
+        if si == di {
+            return Some(Vec::new());
+        }
+        let side = self.fighters[i].side;
+        let troop = self.fighters[i].troop;
+        let sim = self.fighters[i].sim;
+        let filling_water_dest = self.sim.figures[sim].state == State::FillingMoat
+            && self.field.cells[di].surface == crate::siege::SURFACE_WATER;
+        let ram_gate_dest = troop == Troop::BatteringRams
+            && self.field.cells[di].flags
+                & (crate::siege::FLAG_WALL | crate::siege::FLAG_DRAWBRIDGE)
+                != 0;
+        let allow_blocked_dest = filling_water_dest || ram_gate_dest;
+
+        if self.blocked[di] && !allow_blocked_dest {
+            return None;
+        }
+
+        const INF: u16 = u16::MAX;
+        const NONE: u16 = u16::MAX;
+        let mut g_cost = [INF; pathfind::CELLS];
+        let mut parent = [NONE; pathfind::CELLS];
+        let mut heap: BinaryHeap<Reverse<(u32, u16)>> = BinaryHeap::with_capacity(256);
+
+        let tx = dest.x as i32;
+        let ty = dest.y as i32;
+        let heuristic = |idx: usize| -> u32 {
+            let cx = (idx % DIM) as i32;
+            let cy = (idx / DIM) as i32;
+            let dx = (cx - tx).unsigned_abs();
+            let dy = (cy - ty).unsigned_abs();
+            let diag = dx.min(dy);
+            let straight = dx.max(dy) - diag;
+            diag * 14 + straight * 10
+        };
+
+        g_cost[si] = 0;
+        heap.push(Reverse((heuristic(si), si as u16)));
+
+        const DIRS: [(i32, i32, u16); 8] = [
+            (0, -1, 10),
+            (1, 0, 10),
+            (0, 1, 10),
+            (-1, 0, 10),
+            (-1, -1, 14),
+            (1, -1, 14),
+            (-1, 1, 14),
+            (1, 1, 14),
+        ];
+
+        let mut reached = false;
+        while let Some(Reverse((_f, cur_u16))) = heap.pop() {
+            let cur = cur_u16 as usize;
+            if cur == di {
+                reached = true;
+                break;
+            }
+            let cur_g = g_cost[cur];
+            let cx = (cur % DIM) as i32;
+            let cy = (cur / DIM) as i32;
+            let ea = self.field.cells[cur].elevation as i32;
+
+            for &(dx, dy, base_step) in &DIRS {
+                let nx = cx + dx;
+                let ny = cy + dy;
+                if nx < 0 || ny < 0 || nx >= DIM as i32 || ny >= DIM as i32 {
+                    continue;
+                }
+                let n = ny as usize * DIM + nx as usize;
+                let is_goal = n == di;
+                if self.blocked[n] && !(allow_blocked_dest && is_goal) {
+                    continue;
+                }
+                let eb = self.field.cells[n].elevation as i32;
+                if !(is_goal && allow_blocked_dest) && !crate::movement::can_step_elevation(ea, eb) {
+                    continue;
+                }
+                // Corner-cutting prevention on diagonal steps
+                if dx != 0 && dy != 0 {
+                    let c1 = cy as usize * DIM + nx as usize;
+                    let c2 = ny as usize * DIM + cx as usize;
+                    let ok1 = !self.blocked[c1]
+                        && crate::movement::can_step_elevation(ea, self.field.cells[c1].elevation as i32);
+                    let ok2 = !self.blocked[c2]
+                        && crate::movement::can_step_elevation(ea, self.field.cells[c2].elevation as i32);
+                    if !ok1 && !ok2 {
+                        continue;
+                    }
+                }
+                // Soft penalty for friendly-occupied cells (avoid bumping teammates when open lane
+                // exists, while NEVER falsely blocking a narrow bridge or castle staircase!)
+                let occ_pen = if !is_goal {
+                    match self.occupant[n] {
+                        Some(o) if self.fighters[o as usize].side == side && o as usize != i => 24u16,
+                        _ => 0,
+                    }
+                } else {
+                    0
+                };
+                let ng = cur_g.saturating_add(base_step).saturating_add(occ_pen);
+                if ng < g_cost[n] {
+                    g_cost[n] = ng;
+                    parent[n] = cur as u16;
+                    heap.push(Reverse((ng as u32 + heuristic(n), n as u16)));
+                }
+            }
+        }
+
+        if !reached {
+            return None;
+        }
+        let mut path = Vec::new();
+        let mut cur = di;
+        while cur != si && path.len() < pathfind::MAX_WAYPOINTS {
+            path.push(Pos::new((cur % DIM) as u8, (cur / DIM) as u8));
+            let p = parent[cur];
+            if p == NONE {
+                return None;
+            }
+            cur = p as usize;
+        }
+        // `path` is already stored dest -> start so `pop()` yields the very next step!
+        Some(path)
+    }
+
     /// As above, with the side-step withheld when `may_side_step` is false. No
     /// caller passes `false` now that the swap arm's refusal is the wait
     /// (`00480000.c:6459-6463`).
@@ -99,6 +276,36 @@ impl BattleRunner {
         // || local_10 == 3`, before `FUN_004904EC`, and again before
         // `BattleMen_SwapPlaces` in the friendly arm. **[V]**, decompiled.
         self.fighters[i].path.clear();
+
+        // Live battles (`tactical_ai == true`): ALWAYS plot the true shortest valid path FIRST
+        // across castle stairs/towers and open-field rivers/bridges before any blind side-stepping,
+        // so troops never walk into dead-end cliff pockets or drift away from river bridges!
+        if self.tactical_ai {
+            let (start, dest, hold, barred) = {
+                let f = &self.fighters[i];
+                (f.pos(), Pos::new(f.target.0, f.target.1), f.hold, f.barred)
+            };
+            if hold == 0 && barred < 6 {
+                let found = self.find_shortest_path(i, start, dest);
+                let f = &mut self.fighters[i];
+                f.hold = 18;
+                f.reroutes = f.reroutes.saturating_add(1);
+                if let Some(path) = found {
+                    if !path.is_empty() {
+                        f.path = path;
+                        f.barred = 0;
+                        return;
+                    }
+                }
+                f.barred = f.barred.saturating_add(1);
+            }
+            if may_side_step && self.side_step(i) {
+                return;
+            }
+            self.fighters[i].delay = 16;
+            return;
+        }
+
         // **The side-step comes first** — before the cooldown, before `barred`,
         // before any search: `DAT_00554474 = FUN_004904EC(); if (DAT_00554474
         // != 8) local_10 = 1;`, and `local_10 == 1` is the tail that moves him.
@@ -124,6 +331,7 @@ impl BattleRunner {
             if *blocked && !(filling_water_dest && c == dest_idx) {
                 grid.blocked[c] = true;
             }
+            grid.elevation[c] = self.field.cells[c].elevation;
         }
         for (c, occ) in self.occupant.iter().enumerate() {
             if let Some(o) = occ {

@@ -57,7 +57,7 @@ impl BattleRunner {
         tables: Option<&crate::CastleTables>,
     ) -> Self {
         let session = Session::default();
-        Self::deploy_prepared(field, seed, army_a, army_b, castle_level, tables, session, |_| {})
+        Self::deploy_prepared_mode(field, seed, army_a, army_b, castle_level, tables, session, false, |_| {})
     }
 
     /// Any of the three fields, opened from the last battle's [`Session`].
@@ -71,7 +71,7 @@ impl BattleRunner {
         castle_level: Option<u8>,
         session: Session,
     ) -> Self {
-        let mut r = Self::deploy_prepared(field, seed, army_a, army_b, castle_level, tables, session, |_| {});
+        let mut r = Self::deploy_prepared_mode(field, seed, army_a, army_b, castle_level, tables, session, true, |_| {});
         r.tactical_ai = true;
         r
     }
@@ -102,10 +102,42 @@ impl BattleRunner {
         session: Session,
         prep: impl FnOnce(&mut BattleRunner),
     ) -> Self {
+        Self::deploy_prepared_mode(field, seed, army_a, army_b, castle_level, tables, session, false, prep)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn deploy_prepared_mode(
+        field: Battlefield,
+        seed: u64,
+        army_a: Muster,
+        army_b: Muster,
+        castle_level: Option<u8>,
+        tables: Option<&crate::CastleTables>,
+        session: Session,
+        per_side_scaling: bool,
+        prep: impl FnOnce(&mut BattleRunner),
+    ) -> Self {
         let sized = battle_size_class(&army_a, &army_b);
         let class = MEN_PER_FIGURE_TABLE[sized];
-        let mpf_a = side_scale(army_a.men(), class);
-        let mpf_b = side_scale(army_b.men(), class);
+        let scale_for = |men: u32| -> u32 {
+            if !per_side_scaling {
+                return side_scale(men, class);
+            }
+            // In live battles, never shrink a small garrison (e.g. 15 archers) down to
+            // 4 sprites just because the opposing host is huge: give small forces 1 man
+            // per figure so the player gets every soldier they bought!
+            if men <= 40 {
+                1
+            } else if men <= 100 {
+                2.min(class)
+            } else if men <= 220 {
+                4.min(class)
+            } else {
+                side_scale(men, class)
+            }
+        };
+        let mpf_a = scale_for(army_a.men());
+        let mpf_b = scale_for(army_b.men());
         let mut field = field;
         // Battlefield_BuildRandom 0x0047AAA3 00470000.c:4672-4727 and BuildFromSkr :4944-4982 write them.
         field.keep_unwritten(session.markers);

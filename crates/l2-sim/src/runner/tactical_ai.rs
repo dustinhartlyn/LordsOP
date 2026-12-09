@@ -641,11 +641,20 @@ impl BattleRunner {
                 //     dry path (including a 2nd inner door like Motte & Bailey!). Only when NO valid
                 //     reachable target remains, pull cleanly back to the ram's starting position! ---
                 Role::Ram => {
-                    let ram_reach = self.dry_reachable_grid(&[(f.x, f.y)]);
+                    // Reuse `attacker_reach` when this ram is already in that connected component
+                    // (avoiding redundant 6,400-cell BFS scans per ram!).
+                    let f_idx = f.y.clamp(0, 79) as usize * DIM + f.x.clamp(0, 79) as usize;
+                    let own_reach;
+                    let ram_reach: &[bool] = if attacker_reach[f_idx] {
+                        &attacker_reach
+                    } else {
+                        own_reach = self.dry_reachable_grid(&[(f.x, f.y)]);
+                        &own_reach
+                    };
                     let reachable_gate = intact_gates
                         .iter()
                         .copied()
-                        .filter(|&(gx, gy)| self.dry_reaches_adjacent(&ram_reach, (gx, gy)))
+                        .filter(|&(gx, gy)| self.dry_reaches_adjacent(ram_reach, (gx, gy)))
                         .min_by_key(|&(gx, gy)| (gx - f.x).abs() + (gy - f.y).abs());
 
                     if let Some((gx, gy)) = reachable_gate {
@@ -1051,8 +1060,82 @@ impl BattleRunner {
             return;
         }
 
+        let role_weight = |r: Role| -> i32 {
+            match r {
+                Role::Cavalry => 22,
+                Role::Ranged => 14,
+                Role::HeavyMelee => 13,
+                Role::AntiCav => 10,
+                Role::Peasant => 3,
+                _ => 8,
+            }
+        };
+        let unit_men = |u: &UnitInfo| -> i32 {
+            u.figures as i32 * self.men_per_figure(u.side).max(1) as i32
+        };
+        let my_power: i32 = friends.iter().map(|u| unit_men(u) * role_weight(u.role)).sum();
+        let en_power: i32 = enemies.iter().map(|u| unit_men(u) * role_weight(u.role)).sum();
+        let my_ranged_power: i32 = friends
+            .iter()
+            .filter(|u| u.role == Role::Ranged)
+            .map(|u| unit_men(u) * 14)
+            .sum();
+        let en_ranged_power: i32 = enemies
+            .iter()
+            .filter(|u| u.role == Role::Ranged)
+            .map(|u| unit_men(u) * 14)
+            .sum();
+        let my_cav_power: i32 = friends
+            .iter()
+            .filter(|u| u.role == Role::Cavalry)
+            .map(|u| unit_men(u) * 22)
+            .sum();
+
+        // Only launch an immediate aggressive cavalry blitz when we vastly outnumber the foe!
+        let overwhelming_blitz = my_power * 10 >= en_power * 16 && my_cav_power * 4 >= my_power;
+
         let (my_cx, my_cy) = centroid(&friends);
         let (en_cx, en_cy) = centroid(&enemies);
+
+        // Anchor the battle line on our main infantry body (so fast knights/peasants NEVER
+        // outrun our line and stream piecemeal into enemy fire!)
+        let infantry: Vec<&UnitInfo> = friends
+            .iter()
+            .filter(|u| matches!(u.role, Role::HeavyMelee | Role::AntiCav | Role::Peasant))
+            .collect();
+        let (line_cx, line_cy) = if !infantry.is_empty() {
+            let sx: i32 = infantry.iter().map(|u| u.x).sum();
+            let sy: i32 = infantry.iter().map(|u| u.y).sum();
+            (sx / infantry.len() as i32, sy / infantry.len() as i32)
+        } else {
+            (my_cx, my_cy)
+        };
+
+        let dx = (en_cx - line_cx) as f32;
+        let dy = (en_cy - line_cy) as f32;
+        let line_dist = (dx * dx + dy * dy).sqrt().max(1.0);
+        let ux = dx / line_dist;
+        let uy = dy / line_dist;
+        let px = -uy;
+        let py = ux;
+
+        // Measure longitudinal spread of our army along the advance axis (`ux, uy`)
+        let mut min_proj = f32::MAX;
+        let mut max_proj = f32::MIN;
+        for u in &friends {
+            let proj = (u.x - line_cx) as f32 * ux + (u.y - line_cy) as f32 * uy;
+            min_proj = min_proj.min(proj);
+            max_proj = max_proj.max(proj);
+        }
+        let line_spread = (max_proj - min_proj).max(0.0);
+
+        let any_melee = friends.iter().any(|u| u.in_melee);
+        let min_enemy_to_line = enemies
+            .iter()
+            .map(|e| (e.x - line_cx).abs().max((e.y - line_cy).abs()))
+            .min()
+            .unwrap_or(99);
+        let close_contact = any_melee || min_enemy_to_line <= 14 || line_dist <= 15.0;
 
         // Identify key friendly & enemy assets for live counter-matching
         let my_ranged: Vec<&UnitInfo> = friends.iter().filter(|u| u.role == Role::Ranged).collect();
@@ -1060,104 +1143,174 @@ impl BattleRunner {
         let en_ranged: Vec<&UnitInfo> = enemies.iter().filter(|u| u.role == Role::Ranged).collect();
         let en_pikes: Vec<&UnitInfo> = enemies.iter().filter(|u| u.role == Role::AntiCav).collect();
 
-        // Perpendicular flank vector from our center toward enemy center
-        let dx = en_cx - my_cx;
-        let dy = en_cy - my_cy;
-        let len = ((dx * dx + dy * dy) as f32).sqrt().max(1.0);
-        let perp_x = (-dy as f32 / len * 13.0).round() as i32;
-        let perp_y = (dx as f32 / len * 13.0).round() as i32;
+        // Shared focus target for archers so ranged volleys delete one enemy unit at a time!
+        let shared_ranged_focus = enemies.iter().max_by_key(|e| {
+            let d = (e.x - line_cx).abs().max((e.y - line_cy).abs());
+            let mut score = 140 - d * 3;
+            match e.role {
+                Role::Ranged => score += 75,
+                Role::Cavalry => score += 65,
+                Role::HeavyMelee => score += 35,
+                _ => {}
+            }
+            score
+        });
+
+        // Cohesive formation advance anchor:
+        // - If stretched out (`line_spread > 11`) while still far (`> 16`): HOLD & REGROUP first!
+        // - If we have equal/stronger ranged firepower and enemy is holding far away: advance
+        //   together to skirmish standoff range (~15 tiles) behind our shield wall instead of
+        //   blindly charging piecemeal!
+        // - Otherwise advance smoothly TOGETHER as one combined-arms battle line!
+        let regrouping = !close_contact && !overwhelming_blitz && line_spread > 11.0 && line_dist > 16.0;
+        let ranged_standoff = !close_contact
+            && !overwhelming_blitz
+            && my_ranged_power > 0
+            && my_ranged_power >= en_ranged_power
+            && line_dist <= 19.0
+            && line_dist >= 13.0;
+        let advance_step: f32 = if regrouping || ranged_standoff {
+            1.5
+        } else {
+            (line_dist - 12.0).clamp(4.0, 8.0)
+        };
+
+        let formation_raw = |forward: f32, lateral: f32| -> (i32, i32) {
+            let fx = (line_cx as f32 + ux * forward + px * lateral).round() as i32;
+            let fy = (line_cy as f32 + uy * forward + py * lateral).round() as i32;
+            (fx.clamp(4, DIM as i32 - 5), fy.clamp(4, DIM as i32 - 5))
+        };
+
+        let mut front_idx = 0i32;
+        let mut pike_idx = 0i32;
+        let mut ranged_idx = 0i32;
+        let mut cav_idx = 0i32;
 
         for f in &friends {
             match f.role {
-                // --- ARCHERS & CROSSBOWMEN: Focus-fire high-value targets & kite closing melee! ---
+                // --- ARCHERS & CROSSBOWMEN: Stay behind our shield wall, focus-fire together, kite melee! ---
                 Role::Ranged => {
                     let range = if f.troop == Troop::Archers { 16 } else { 14 };
-                    // If enemy melee or cavalry is closing right on top of us, KITE BACK toward our melee!
+                    let lat = ((ranged_idx % 2) * 2 - 1) * ((ranged_idx / 2 + 1) * 3);
+                    ranged_idx += 1;
+
+                    // If enemy melee or cavalry is closing right on top of us, KITE BACK behind our melee!
                     let urgent_threat = enemies
                         .iter()
                         .filter(|e| !matches!(e.role, Role::Ranged | Role::Catapult))
                         .min_by_key(|e| (e.x - f.x).abs().max((e.y - f.y).abs()))
                         .filter(|e| (e.x - f.x).abs().max((e.y - f.y).abs()) <= 5);
                     if let Some(threat) = urgent_threat {
-                        let rx = (f.x + (f.x - threat.x).signum() * 6).clamp(4, DIM as i32 - 5);
-                        let ry = (f.y + (f.y - threat.y).signum() * 6).clamp(4, DIM as i32 - 5);
-                        self.issue_move(f.id, rx, ry, 2);
+                        let b = formation_raw(-6.0, lat as f32);
+                        let back = self.nearest_passable_field_cell(b.0, b.1);
+                        let rx = (f.x + (f.x - threat.x).signum() * 5).clamp(4, DIM as i32 - 5);
+                        let ry = (f.y + (f.y - threat.y).signum() * 5).clamp(4, DIM as i32 - 5);
+                        let dest = if (back.0 - threat.x).abs() + (back.1 - threat.y).abs()
+                            > (rx - threat.x).abs() + (ry - threat.y).abs()
+                        {
+                            back
+                        } else {
+                            (rx, ry)
+                        };
+                        self.issue_move(f.id, dest.0, dest.1, 2);
                         continue;
                     }
 
-                    // Priority focus-fire: Enemy Ranged -> Enemy Cavalry -> Enemy Heavy Melee -> Nearest
-                    let best_e = enemies.iter().max_by_key(|e| {
-                        let d = (e.x - f.x).abs().max((e.y - f.y).abs());
-                        let mut score = 120 - d * 3;
-                        if d <= range {
-                            score += 120;
-                        }
-                        match e.role {
-                            Role::Ranged => score += 70,
-                            Role::Cavalry => score += 60,
-                            Role::HeavyMelee => score += 35,
-                            _ => {}
-                        }
-                        score
-                    });
-                    if let Some(target_e) = best_e {
-                        let d = (target_e.x - f.x).abs().max((target_e.y - f.y).abs());
-                        if d <= range {
-                            let _ = self.issue_focus_fire(f.id, target_e.id, range);
-                        } else {
-                            // Advance smoothly just into firing range (keep behind melee front!)
-                            let (ax, ay) = step_toward((f.x, f.y), (target_e.x, target_e.y), (d - range + 3).max(4));
-                            self.issue_move(f.id, ax, ay, 3);
-                        }
+                    // Shoot priority target if already within bowshot!
+                    let in_range_target = shared_ranged_focus
+                        .filter(|e| (e.x - f.x).abs().max((e.y - f.y).abs()) <= range)
+                        .or_else(|| {
+                            enemies
+                                .iter()
+                                .filter(|e| (e.x - f.x).abs().max((e.y - f.y).abs()) <= range)
+                                .max_by_key(|e| {
+                                    let d = (e.x - f.x).abs().max((e.y - f.y).abs());
+                                    let bonus = match e.role {
+                                        Role::Ranged => 70,
+                                        Role::Cavalry => 60,
+                                        Role::HeavyMelee => 35,
+                                        _ => 10,
+                                    };
+                                    100 - d * 2 + bonus
+                                })
+                        });
+                    if let Some(target_e) = in_range_target {
+                        let _ = self.issue_focus_fire(f.id, target_e.id, range);
+                    } else {
+                        // March in cohesive back-rank 4 tiles behind our infantry shield wall!
+                        let a = formation_raw(advance_step - 4.0, lat as f32);
+                        let (ax, ay) = self.nearest_passable_field_cell(a.0, a.1);
+                        self.issue_move(f.id, ax, ay, 2);
                     }
                 }
 
-                // --- PIKEMEN: Actively screen our archers & intercept enemy Knights! ---
+                // --- PIKEMEN: Flank & archer anti-cavalry screen, advancing with the battle line! ---
                 Role::AntiCav => {
+                    let side_sign = if pike_idx % 2 == 0 { -1 } else { 1 };
+                    let lat = side_sign * (5 + (pike_idx / 2) * 3);
+                    pike_idx += 1;
                     if f.in_melee {
                         continue;
                     }
-                    // 1. If enemy Knights are on the field, intercept them (especially if near our archers!)
+                    // 1. Intercept enemy Knights ONLY when they threaten our line or archers (`<= 14`)
                     if let Some(cav) = en_cavalry
                         .iter()
                         .copied()
                         .min_by_key(|c| (c.x - f.x).abs() + (c.y - f.y).abs())
                     {
                         let d = (cav.x - f.x).abs().max((cav.y - f.y).abs());
-                        if d <= 22 {
+                        if d <= 14 {
                             self.issue_attack_unit(f.id, cav);
                             continue;
                         }
                     }
-                    // 2. Otherwise screen any friendly archer threatened by melee
+                    // 2. Screen any friendly archer threatened by melee
                     if let Some(threat) = enemy_threatening_archers(&my_ranged, &enemies) {
                         self.issue_attack_unit(f.id, threat);
                         continue;
                     }
-                    // 3. Otherwise advance with the main battle line
-                    if let Some(e) = nearest_enemy(f, &enemies) {
-                        let d = (e.x - f.x).abs().max((e.y - f.y).abs());
-                        if d <= 9 {
-                            self.issue_charge(f.id);
-                        } else {
-                            self.issue_move(f.id, e.x, e.y, 3);
+                    // 3. Coordinated engagement or cohesive flank march!
+                    if close_contact || overwhelming_blitz {
+                        if let Some(e) = nearest_enemy(f, &enemies) {
+                            let d = (e.x - f.x).abs().max((e.y - f.y).abs());
+                            if d <= 8 {
+                                self.issue_charge(f.id);
+                            } else {
+                                self.issue_attack_unit(f.id, e);
+                            }
                         }
+                    } else {
+                        let s = formation_raw(advance_step + 1.0, lat as f32);
+                        let (sx, sy) = self.nearest_passable_field_cell(s.0, s.1);
+                        self.issue_move(f.id, sx, sy, 2);
                     }
                 }
 
-                // --- KNIGHTS: Flank wide around Pikemen to crush exposed enemy Archers/Peasants! ---
+                // --- KNIGHTS: Hold on the flanks with the infantry line, then HAMMER-AND-ANVIL
+                //     around Pikemen into enemy Archers once the main line engages! ---
                 Role::Cavalry => {
+                    let side_sign = if cav_idx % 2 == 0 { 1 } else { -1 };
+                    let lat = side_sign * (9 + (cav_idx / 2) * 3);
+                    cav_idx += 1;
                     if f.in_melee {
                         continue;
                     }
-                    // 1. Protect our own archers if enemy cavalry dives them
+                    // 1. Protect our archers if enemy non-pike troops dive them
                     if let Some(threat) = enemy_threatening_archers(&my_ranged, &enemies) {
                         if threat.role != Role::AntiCav {
                             self.issue_attack_unit(f.id, threat);
                             continue;
                         }
                     }
-                    // 2. Pick juicy soft target (enemy Ranged > Peasants > HeavyMelee, avoiding Pikemen!)
+                    // 2. Until the main infantry line engages (or we have overwhelming numbers),
+                    //    HOLD FLANK FORMATION level with the infantry instead of suiciding alone!
+                    if !close_contact && !overwhelming_blitz {
+                        let fl = formation_raw(advance_step - 1.0, lat as f32);
+                        let (fx, fy) = self.nearest_passable_field_cell(fl.0, fl.1);
+                        self.issue_move(f.id, fx, fy, 2);
+                        continue;
+                    }
+                    // 3. Coordinated hammer-and-anvil flank charge onto soft targets avoiding Pikemen!
                     let best_target = en_ranged
                         .iter()
                         .copied()
@@ -1171,43 +1324,61 @@ impl BattleRunner {
                         .or_else(|| nearest_enemy(f, &enemies));
                     if let Some(target) = best_target {
                         let d = (target.x - f.x).abs().max((target.y - f.y).abs());
-                        // Check if enemy Pikemen sit directly between our Knights and the target
                         let pikes_in_way = en_pikes.iter().any(|p| {
                             let mid_x = (f.x + target.x) / 2;
                             let mid_y = (f.y + target.y) / 2;
-                            (p.x - mid_x).abs().max((p.y - mid_y).abs()) <= 7
+                            (p.x - mid_x).abs().max((p.y - mid_y).abs()) <= 6
                         });
-                        if pikes_in_way && d > 10 {
-                            // Swing wide around the flank!
-                            let sign = if f.id % 2 == 0 { 1 } else { -1 };
-                            let fx = ((f.x + target.x) / 2 + perp_x * sign).clamp(4, DIM as i32 - 5);
-                            let fy = ((f.y + target.y) / 2 + perp_y * sign).clamp(4, DIM as i32 - 5);
-                            self.issue_move(f.id, fx, fy, 3);
+                        if pikes_in_way && d > 9 {
+                            let fx = ((f.x + target.x) as f32 * 0.5 + px * (10.0 * side_sign as f32))
+                                .round() as i32;
+                            let fy = ((f.y + target.y) as f32 * 0.5 + py * (10.0 * side_sign as f32))
+                                .round() as i32;
+                            let dest = self.nearest_passable_field_cell(
+                                fx.clamp(4, DIM as i32 - 5),
+                                fy.clamp(4, DIM as i32 - 5),
+                            );
+                            self.issue_move(f.id, dest.0, dest.1, 2);
                         } else {
                             self.issue_attack_unit(f.id, target);
                         }
                     }
                 }
 
-                // --- HEAVY MELEE & PEASANTS: Cohesive frontline advance, peel flankers, decisive charge! ---
+                // --- HEAVY MELEE & PEASANTS: Unified shield wall marching shoulder-to-shoulder,
+                //     charging TOGETHER once within engagement distance! ---
                 Role::HeavyMelee | Role::Peasant => {
+                    let lat = if front_idx == 0 {
+                        0
+                    } else {
+                        let sign = if front_idx % 2 == 1 { -1 } else { 1 };
+                        sign * (((front_idx + 1) / 2) * 3)
+                    };
+                    front_idx += 1;
                     if f.in_melee {
                         continue;
                     }
                     // Peel enemies diving our archers
                     if let Some(threat) = enemy_threatening_archers(&my_ranged, &enemies) {
-                        if (threat.x - f.x).abs().max((threat.y - f.y).abs()) <= 16 {
+                        if (threat.x - f.x).abs().max((threat.y - f.y).abs()) <= 14 {
                             self.issue_attack_unit(f.id, threat);
                             continue;
                         }
                     }
-                    if let Some(e) = nearest_enemy(f, &enemies) {
-                        let d = (e.x - f.x).abs().max((e.y - f.y).abs());
-                        if d <= 9 {
-                            self.issue_charge(f.id);
-                        } else {
-                            self.issue_move(f.id, e.x, e.y, 3);
+                    if close_contact || overwhelming_blitz {
+                        if let Some(e) = nearest_enemy(f, &enemies) {
+                            let d = (e.x - f.x).abs().max((e.y - f.y).abs());
+                            if d <= 9 {
+                                self.issue_charge(f.id);
+                            } else {
+                                self.issue_attack_unit(f.id, e);
+                            }
                         }
+                    } else {
+                        // Advance shoulder-to-shoulder as one unified front line!
+                        let s = formation_raw(advance_step + 2.0, lat as f32);
+                        let (sx, sy) = self.nearest_passable_field_cell(s.0, s.1);
+                        self.issue_move(f.id, sx, sy, 2);
                     }
                 }
 
@@ -1219,6 +1390,27 @@ impl BattleRunner {
                 Role::Ram | Role::Tower | Role::Oil => {}
             }
         }
+    }
+
+    /// Snap a formation waypoint to the nearest passable non-water cell so formation slots
+    /// never point into a river, lake, or boulder outcrop!
+    fn nearest_passable_field_cell(&self, x: i32, y: i32) -> (i32, i32) {
+        for r in 0..=8i32 {
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx.abs() != r && dy.abs() != r {
+                        continue;
+                    }
+                    let nx = (x + dx).clamp(2, DIM as i32 - 3) as usize;
+                    let ny = (y + dy).clamp(2, DIM as i32 - 3) as usize;
+                    let c = self.field.at(nx, ny);
+                    if !c.impassable() && c.surface != SURFACE_WATER {
+                        return (nx as i32, ny as i32);
+                    }
+                }
+            }
+        }
+        (x.clamp(2, DIM as i32 - 3), y.clamp(2, DIM as i32 - 3))
     }
 
     // =========================================================================
@@ -1922,13 +2114,4 @@ fn enemy_threatening_archers<'a>(
         }
     }
     best.map(|(_, e)| e)
-}
-
-fn step_toward(from: (i32, i32), to: (i32, i32), dist: i32) -> (i32, i32) {
-    let dx = to.0 - from.0;
-    let dy = to.1 - from.1;
-    let len = ((dx * dx + dy * dy) as f32).sqrt().max(1.0);
-    let sx = (from.0 as f32 + dx as f32 / len * dist as f32).round() as i32;
-    let sy = (from.1 as f32 + dy as f32 / len * dist as f32).round() as i32;
-    (sx.clamp(3, DIM as i32 - 4), sy.clamp(3, DIM as i32 - 4))
 }
