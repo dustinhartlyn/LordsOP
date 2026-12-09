@@ -249,7 +249,8 @@ impl LiveBattle {
         if std::mem::take(&mut self.armed) {
             return true;
         }
-        let (cell, target) = (self.cell_at(x, y), self.hover.enemy);
+        let cell = self.cell_at(x, y);
+        let target = self.hover.enemy.or_else(|| self.enemy_at(x, y));
         self.issue(Verb::Move, cell, target, shift)
     }
 

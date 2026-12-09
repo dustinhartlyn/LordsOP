@@ -217,17 +217,23 @@ impl LiveBattle {
             return false;
         }
         let cell = self.cell_at(x, y);
-        self.order_selection(cell)
+        let enemy = self.hover.enemy.or_else(|| self.enemy_at(x, y));
+        self.order_selection_with(cell, enemy)
     }
 
     /// Battle_OrderSelection 0x0043C634, from the field and from BattleMap_Click 0x00432443
     /// (`00430000.c:241`); both hand it the hover of the moment. [V]
     fn order_selection(&mut self, cell: (u8, u8)) -> bool {
+        let enemy = self.hover.enemy;
+        self.order_selection_with(cell, enemy)
+    }
+
+    fn order_selection_with(&mut self, cell: (u8, u8), target: Option<usize>) -> bool {
         l2_net::trace!("call", 0x0043C634, "Battle_OrderSelection", at = format!("{cell:?}"));
         // **`FUN_0043C634` cries before it orders**, from the hover it was
         // handed: an enemy under the pointer first, then surface 2, then
         // anything else. `[V]`
-        let class = if self.hover.enemy.is_some() {
+        let class = if target.is_some() {
             // sfx: Battle_OrderSelection#3
             cry::ATTACK
         } else if self.hover.surface == cry::MOAT_SURFACE {
@@ -241,7 +247,6 @@ impl LiveBattle {
             self.cry(class);
         }
         self.mark_order(cell);
-        let target = self.hover.enemy;
         let woodland = self.hover.woodland;
         self.act_then(BattleOp::Order { cell, target, woodland }, Follow::Cry { class, if_held: false })
     }

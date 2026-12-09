@@ -257,9 +257,14 @@ impl BattleRunner {
         // dropped, always, because that buffer started a statement earlier — and
         // `FUN_004262CF(0xD)` when it was the last man. `[V]`.
         self.sim.cues.missile_hit(weapon);
+        let victim_troop = self.sim.figures[vsim].troop;
         let killed = missile::apply_hit(&mut self.sim.figures[vsim], resolved);
         if killed > 0 {
             self.sim.cues.missile_casualty(weapon);
+            if let Some(sfig) = self.sim.figures.get(shooter) {
+                let (killer_side, killer_troop) = (sfig.side, sfig.troop);
+                self.sim.record_kill(killer_side, killer_troop, victim_troop, killed as u32);
+            }
         }
         if !self.sim.figures[vsim].is_alive() {
             self.sim.cues.missile_death();

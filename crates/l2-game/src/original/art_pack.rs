@@ -1021,6 +1021,18 @@ static PROP_SIEGE_TOWER: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-siege-tower.qoi")));
 static PROP_GATE_WRECKAGE: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-gate-wreckage.qoi")));
+static CINE_BAT_WIN: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-bat-win.qoi")));
+static CINE_BAT_LOS: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-bat-los.qoi")));
+static CINE_CAS_WIN: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-cas-win.qoi")));
+static CINE_CAS_LOS: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-cas-los.qoi")));
+static CINE_SGE_WIN: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-sge-win.qoi")));
+static CINE_SGE_LOS: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-sge-los.qoi")));
 
 #[allow(dead_code)]
 pub(crate) fn grass() -> &'static Texture { &TEX_GRASS }
@@ -1080,3 +1092,9 @@ pub(crate) fn prop_siege_ram() -> &'static RawImage { &PROP_SIEGE_RAM }
 pub(crate) fn prop_siege_ram_log() -> &'static RawImage { &PROP_SIEGE_RAM_LOG }
 pub(crate) fn prop_siege_tower() -> &'static RawImage { &PROP_SIEGE_TOWER }
 pub(crate) fn prop_gate_wreckage() -> &'static RawImage { &PROP_GATE_WRECKAGE }
+pub(crate) fn cine_bat_win() -> &'static RawImage { &CINE_BAT_WIN }
+pub(crate) fn cine_bat_los() -> &'static RawImage { &CINE_BAT_LOS }
+pub(crate) fn cine_cas_win() -> &'static RawImage { &CINE_CAS_WIN }
+pub(crate) fn cine_cas_los() -> &'static RawImage { &CINE_CAS_LOS }
+pub(crate) fn cine_sge_win() -> &'static RawImage { &CINE_SGE_WIN }
+pub(crate) fn cine_sge_los() -> &'static RawImage { &CINE_SGE_LOS }

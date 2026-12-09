@@ -98,6 +98,13 @@ impl Screen for BattlefieldScreen {
             // (`FUN_0043C57D`), then the unit panel (`FUN_0043C2A9`), then the
             // epilogue. Each `return` is one of its `goto LAB_00431F25`s.
             Event::Click { x, y } => {
+                if mode == Mode::Outcome && x < OVERVIEW.x {
+                    if let Some(live) = BattlefieldScreen::live(ctx) {
+                        live.skip_outcome();
+                        self.redraw = true;
+                        return Transition::Stay;
+                    }
+                }
                 if mode == Mode::Field {
                     // `Screen_FrameInput`'s arm opens
                     // `Menu_OpenDropdown(&g_menuBarItems, 3)` *before*

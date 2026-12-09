@@ -73,9 +73,11 @@ impl Screen for RatingsScreen {
 
         let r = self.shown(ctx);
         let (mine, theirs) = score(&r);
-        let blocks =
-            [(r.mine, r.theirs, r.realms.0, mine), (r.theirs, r.mine, r.realms.1, theirs)];
-        for (b, &((before, after), (their_before, their_after), realm, points)) in
+        let blocks = [
+            (r.mine, r.theirs, r.mine_kills, r.realms.0, mine),
+            (r.theirs, r.mine, r.theirs_kills, r.realms.1, theirs),
+        ];
+        for (b, &((before, after), (their_before, their_after), kills, realm, points)) in
             blocks.iter().enumerate()
         {
             let top = BLOCK_Y[b];
@@ -132,12 +134,14 @@ impl Screen for RatingsScreen {
                     " ",
                     hue,
                 );
+                let troop_kills =
+                    kills.map_or_else(|| their_before.troops[c] - their_after.troops[c], |k| k[c]);
                 pen.number_centred(
                     canvas,
                     x,
                     top + ROW_DY[2],
                     COL_W,
-                    their_before.troops[c] - their_after.troops[c],
+                    troop_kills,
                     ' ',
                     " ",
                     0xF9,

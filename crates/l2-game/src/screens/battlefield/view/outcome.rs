@@ -30,10 +30,18 @@ pub(super) fn draw_outcome(p: &Pen, canvas: &mut Canvas, ctx: &Ctx, live: &LiveB
             ctx.assets.shell.palette(l2_view::scene::TILE_PALETTE).unwrap_or(&ctx.assets.palette);
         canvas.shade(palette);
         p.window(canvas, 0x10, 0x30, 0x1C, 0x16, BOX_SET);
-        p.inset(canvas, crate::input::Rect::new(0x27, 0x48, 0x192, 0xC2));
-        p.ok_button(canvas, 0x1A0, 0x160, 0);
-        p.heading(canvas, 0x30, 0x138, &head, font::TEXT);
-        p.body_wrapped(canvas, 0x30, 0x158, 0x180, &body, font::TEXT);
+        if ctx.assets.is_original() && canvas.has_detail() {
+            // Fit the 16:9 realistic battle cinematic cleanly above the outcome caption
+            p.inset(canvas, crate::input::Rect::new(39, 70, 402, 228));
+            p.ok_button(canvas, 0x1A0, 0x160, 0);
+            p.heading(canvas, 0x30, 308, &head, font::HIGHLIGHT);
+            p.body_wrapped(canvas, 0x30, 336, 360, &body, font::TEXT);
+        } else {
+            p.inset(canvas, crate::input::Rect::new(0x27, 0x48, 0x192, 0xC2));
+            p.ok_button(canvas, 0x1A0, 0x160, 0);
+            p.heading(canvas, 0x30, 0x138, &head, font::TEXT);
+            p.body_wrapped(canvas, 0x30, 0x158, 0x180, &body, font::TEXT);
+        }
         return;
     }
     p.window(canvas, OUTCOME_BOX.x, OUTCOME_BOX.y, OUTCOME_COLS, OUTCOME_ROWS, BOX_SET);

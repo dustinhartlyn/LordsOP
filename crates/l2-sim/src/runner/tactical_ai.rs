@@ -1813,11 +1813,13 @@ impl BattleRunner {
                     && c.surface != SURFACE_BAILEY;
             }
             if s < steps {
-                for (ox, oy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                    let nx = (sx + ox).clamp(0, DIM as i32 - 1) as usize;
-                    let ny = (sy + oy).clamp(0, DIM as i32 - 1) as usize;
-                    if self.field.at(nx, ny).elevation >= crate::missile::WALL_TOO_HIGH {
-                        return false;
+                for oy in -1..=1i32 {
+                    for ox in -1..=1i32 {
+                        let nx = (sx + ox).clamp(0, DIM as i32 - 1) as usize;
+                        let ny = (sy + oy).clamp(0, DIM as i32 - 1) as usize;
+                        if self.field.at(nx, ny).elevation >= crate::missile::WALL_TOO_HIGH {
+                            return false;
+                        }
                     }
                 }
             }

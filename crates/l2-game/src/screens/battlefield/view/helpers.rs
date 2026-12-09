@@ -96,10 +96,10 @@ pub(crate) fn side_shields(game: &crate::Game, live: &LiveBattle) -> (u8, u8) {
 }
 
 /// `g_battleMenA` and `g_battleMenB` in the order `FUN_00423530` draws them —
-/// the count under the left shield first. `BattleRunner::men` is
-/// `Battle_CountMenByType`'s census, troop types 0 … 6.
+/// the count under the left shield first. Uses `men_of_side` (troop types 0..7 only)
+/// so siege engines never count toward army strength.
 pub(crate) fn side_men(live: &LiveBattle) -> (u32, u32) {
-    (live.runner.men(l2_sim::SIDE_B), live.runner.men(l2_sim::SIDE_A))
+    (live.runner.men_of_side(l2_sim::SIDE_B), live.runner.men_of_side(l2_sim::SIDE_A))
 }
 
 pub fn cursor_of(live: &LiveBattle) -> Cursor {

@@ -78,18 +78,18 @@ pub(super) fn asset(name: &str) -> Option<Vec<u8>> {
     })
 }
 
-/// Placement rectangle `(x, y, w, h)` for painted event tableaux in `MovieScreen`.
+/// Placement rectangle `(x, y, w, h)` for painted event tableaux / animated cinematics in `MovieScreen`.
 pub(crate) fn tableau_rect(film: crate::movie::Film) -> Option<(i32, i32, i32, i32)> {
     use crate::movie::Film;
     let (w, h) = match film {
         Film::Castle(_) => (320, 200),
         Film::Capture { .. } => (400, 192),
         Film::Ending { .. } => (296, 184),
-        Film::Battle { .. } => (360, 224),
+        Film::Battle { .. } => (398, 224),
         _ => return None,
     };
     let (x, y) = match film {
-        Film::Battle { .. } => (60, 118),
+        Film::Battle { .. } => (41, 72),
         Film::Castle(_) => (160, 140),
         _ => film.at(),
     };

@@ -333,6 +333,38 @@ impl BattleRunner {
         }
         // 00470000.c:4403 `targX = x` then BattleUnit_Order's tail
         self.units.order(&mut self.sim.figures, unit, (dest.0 as i16, dest.1 as i16), Some(surface));
+
+        // Direct focus fire for human-commanded archers & crossbowmen when an explicit enemy
+        // target was clicked: `pull_back_to_range` shifts the unit's ground destination to an
+        // empty tile short of the target, so `send_figure`'s occupant check misses the enemy and
+        // leaves them Idle. Lock every human bowman/crossbowman straight onto the clicked enemy!
+        if self.tactical_ai && self.units.get(unit).human {
+            if let Some(t) = target {
+                if t < self.fighters.len() && self.is_alive(t) {
+                    let enemy_sim = self.fighters[t].sim;
+                    let (ex, ey) = (self.fighters[t].x as i32, self.fighters[t].y as i32);
+                    let members = self.members(unit);
+                    for m in members {
+                        let troop = self.fighters[m].troop;
+                        let weapon = WEAPON_CLASS[troop.index()];
+                        if (1..3).contains(&weapon) {
+                            let sim = self.fighters[m].sim;
+                            self.sim.figures[sim].target = Some(enemy_sim);
+                            self.sim.figures[sim].state = State::Shooting;
+                            self.sim.figures[sim].straffed = false;
+                            let (mx, my) = (self.fighters[m].x, self.fighters[m].y);
+                            self.fighters[m].target = (mx, my);
+                            self.fighters[m].path.clear();
+                            self.fighters[m].barred = 0;
+                            self.fighters[m].hold = 0;
+                            if let Some(fc) = facing_from_delta(ex - mx as i32, ey - my as i32) {
+                                self.fighters[m].facing = fc;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// `FUN_0047A76D` (`0x0047A76D`) — **the charge button**, battle button 3.

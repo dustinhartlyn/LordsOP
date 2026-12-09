@@ -266,6 +266,11 @@ impl Encode for Battle {
         self.troops.encode(out);
         out.seq(&self.figures, |c, f| f.encode(c));
         self.cues.encode(out);
+        for side_kills in &self.kills_by_troop {
+            for &count in side_kills {
+                out.u32(count);
+            }
+        }
         out.end_section();
     }
 }
@@ -276,6 +281,12 @@ impl Decode for Battle {
         let troops = TroopTable::decode(input)?;
         let figures = input.seq(Figure::decode)?;
         let cues = Cues::decode(input)?;
-        Ok(Battle { figures, tick, troops, cues })
+        let mut kills_by_troop = [[0u32; 11]; 2];
+        for side_kills in &mut kills_by_troop {
+            for slot in side_kills.iter_mut() {
+                *slot = input.u32()?;
+            }
+        }
+        Ok(Battle { figures, tick, troops, cues, kills_by_troop })
     }
 }

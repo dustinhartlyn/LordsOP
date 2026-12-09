@@ -245,6 +245,12 @@ impl BattleRunner {
         out
     }
 
+    /// Enemy fighting men killed by each troop type of `side`, indexed by
+    /// [`Troop::index`].
+    pub fn kills_by_troop(&self, side: Side) -> [u32; 11] {
+        self.sim.kills_by_troop(side)
+    }
+
     /// The band's living men — `Battle_WriteBackCasualties` (`0x0047F474`):
     /// `if (mercenary) mercMen += men` in place of the troop slot.
     pub fn band_survivors(&self, side: Side) -> u32 {

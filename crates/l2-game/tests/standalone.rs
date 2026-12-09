@@ -527,3 +527,216 @@ fn battlefield_double_click_enemy_inspect_and_stance_controls() {
         "Modern left-click on enemy must inspect its health status"
     );
 }
+
+#[test]
+fn skirmish_siege_balance_outcome_banner_and_clickable_cinematics() {
+    use l2_game::movie::{Film, BATTLE_FILMS};
+    use l2_game::screens::battlefield::BattlefieldScreen;
+    use l2_game::screens::movie::MovieScreen;
+
+    let platform = Platform::builder().build().unwrap();
+    let assets = Assets::load_original(&platform.vfs).unwrap();
+    let dump_dir = std::env::var("L2_DUMP_CINE").ok();
+
+    let mut game = Game::new(1);
+    let mut setup = SetupScreen::new(SetupPage::Skirmish);
+    {
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        setup.update(&mut ctx);
+    }
+    // Select Sieges -> Royal Castle (row 4) with player as Defender!
+    press_and_release(&mut setup, &mut game, &assets, 540, 305);
+    press_and_release(&mut setup, &mut game, &assets, 520, 185 + 4 * 16 + 7);
+    let (mine, theirs) = setup.skirmish().fill_armies(setup.troops());
+    let att_engines: i16 = theirs.counts[7..10].iter().sum();
+    let att_engine_pts: i32 = theirs.counts[7..10].iter().map(|&c| c as i32 * 100).sum();
+    assert!(
+        att_engines <= 5 && theirs.counts[7] <= 3 && theirs.counts[8] <= 1 && theirs.counts[9] <= 2,
+        "attacking AI must not spam siege engines on Royal Castle (counts={:?})",
+        theirs.counts
+    );
+    assert!(
+        att_engine_pts * 100 <= theirs.strength * 20,
+        "at least 80% of attacking AI budget must buy fighting men (engine_pts={att_engine_pts}, total={})",
+        theirs.strength
+    );
+    assert!(mine.men > 0 && theirs.men > 100, "attacking AI must field a strong infantry army (men={})", theirs.men);
+
+    // Launch Royal Castle siege!
+    let t = press_and_release(&mut setup, &mut game, &assets, 500, 442);
+    assert_eq!(t, Transition::Push(ScreenId::Battlefield));
+
+    // Destroy ALL attacking fighting men (SIDE_B) while leaving siege engines alive!
+    {
+        let live = game.battle.as_mut().unwrap();
+        live.paused = false;
+        for f in &mut live.runner.sim.figures {
+            if f.side == l2_sim::SIDE_B && !f.troop.is_siege() {
+                f.men = 0;
+                f.state = l2_sim::State::Dead;
+            }
+        }
+        assert_eq!(live.runner.men_of_side(l2_sim::SIDE_B), 0);
+    }
+
+    // Advance battlefield screen -> must conclude with Defender victory (Castle Held! -> sge_win*.smk)!
+    let mut bf = BattlefieldScreen::new();
+    let trans = {
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        bf.update(&mut ctx)
+    };
+    let film = match trans {
+        Transition::Push(ScreenId::Movie(f @ Film::Battle { file })) => {
+            assert!(
+                file.starts_with("sge_win"),
+                "destroying attacking army as defender must trigger Castle Held (sge_win), got {file}"
+            );
+            f
+        }
+        other => panic!("expected Transition::Push(Movie(Battle)), got {other:?}"),
+    };
+    // Verify outcome text pair 4 says Castle Held!
+    assert_eq!(assets.shell.text(82, 8), "Castle Held!");
+
+    // Test MovieScreen animation + immediate click-to-skip!
+    let mut mv = MovieScreen::new(film);
+    let draw_scene = |bf: &mut BattlefieldScreen, mv: &mut MovieScreen, game: &mut Game| -> Vec<u8> {
+        let mut canvas = Canvas::new(640, 480);
+        canvas.enable_sharp();
+        canvas.enable_detail();
+        {
+            let ctx = Ctx { game, assets: &assets };
+            bf.draw(&ctx, &mut canvas);
+            mv.draw(&ctx, &mut canvas);
+        }
+        let scale = l2_view::detail::SCALE;
+        let mut rgba = vec![0u8; 640 * scale * 480 * scale * 4];
+        canvas.to_rgba_at(&assets.palette, scale, &mut rgba);
+        rgba
+    };
+    {
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        mv.update(&mut ctx);
+    }
+    let f0 = draw_scene(&mut bf, &mut mv, &mut game);
+    for _ in 0..45 {
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        assert_eq!(mv.update(&mut ctx), Transition::Stay);
+    }
+    let f45 = draw_scene(&mut bf, &mut mv, &mut game);
+    assert_ne!(f0, f45, "battle outcome cinematic must visibly animate across frames!");
+    if let Some(dir) = &dump_dir {
+        let scale = l2_view::detail::SCALE;
+        dump_rgba_ppm(640 * scale, 480 * scale, &f45, dir, "cine_outcome_sge_win");
+        // Also dump samples of Field Victory, Castle Assault Victory, and Siege Defense Defeat!
+        for (tag, file) in [
+            ("cine_outcome_bat_win", BATTLE_FILMS[0][0]),
+            ("cine_outcome_bat_los", BATTLE_FILMS[1][0]),
+            ("cine_outcome_cas_win", BATTLE_FILMS[2][0]),
+            ("cine_outcome_cas_los", BATTLE_FILMS[3][0]),
+            ("cine_outcome_sge_los", BATTLE_FILMS[5][0]),
+        ] {
+            let mut m = MovieScreen::new(Film::Battle { file });
+            for _ in 0..50 {
+                let mut ctx = Ctx { game: &mut game, assets: &assets };
+                m.update(&mut ctx);
+            }
+            let px = draw_scene(&mut bf, &mut m, &mut game);
+            dump_rgba_ppm(640 * scale, 480 * scale, &px, dir, tag);
+        }
+    }
+
+    // Clicking anywhere during the cinematic MUST immediately stop it and return Transition::Pop!
+    let skip_t = {
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        mv.handle(Event::Click { x: 240, y: 180 }, &mut ctx)
+    };
+    assert_eq!(skip_t, Transition::Pop, "clicking during outcome cinematic must immediately stop and advance!");
+    assert_eq!(game.films.finished, Some(film));
+}
+
+#[test]
+fn skirmish_battle_ratings_displays_per_troop_kills_instead_of_enemy_lost() {
+    use l2_game::screens::ratings::{Ending, RatingsScreen, GROUP, KILLS};
+
+    let platform = Platform::builder().build().unwrap();
+    let assets = Assets::load_original(&platform.vfs).unwrap();
+
+    // Row 2 caption must read "Kills" rather than the redundant "Defeated".
+    assert_eq!(assets.shell.text(GROUP, KILLS), "Kills");
+
+    let mut game = Game::new(1);
+    game.player_names[1] = l2_game::text::PlayerName::new("Sir Roland");
+    game.player_names[2] = l2_game::text::PlayerName::new("Lord Malric");
+
+    // Local army: 20 Archers (col 5) and 15 Knights (col 6).
+    // Enemy army: 30 Peasants (col 0) and 20 Swordsmen (col 3).
+    // Local Archers killed 18 enemies and Knights killed 14 enemies (total 32 = 22 peasants + 10 swordsmen).
+    let mut mine_before = [0i16; 11];
+    mine_before[5] = 20;
+    mine_before[6] = 15;
+    let mut theirs_before = [0i16; 11];
+    theirs_before[0] = 30;
+    theirs_before[3] = 20;
+
+    let mut mine_after = [0u32; 11];
+    mine_after[5] = 17;
+    mine_after[6] = 11;
+    let mut theirs_after = [0u32; 11];
+    theirs_after[0] = 8;
+    theirs_after[3] = 10;
+
+    let mut mine_kills = [0u32; 11];
+    mine_kills[5] = 18; // Archers scored 18 kills
+    mine_kills[6] = 14; // Knights scored 14 kills
+    let mut theirs_kills = [0u32; 11];
+    theirs_kills[0] = 2; // Peasants killed 2
+    theirs_kills[3] = 5; // Swordsmen killed 5
+
+    game.battle_master.begin((1, 2), l2_sim::SIDE_A, mine_before, theirs_before);
+    game.battle_master.finish_with_kills(
+        mine_after,
+        theirs_after,
+        mine_kills,
+        theirs_kills,
+        Ending::Fought,
+    );
+
+    assert_eq!(
+        game.battle_master.last.mine_kills,
+        Some([0, 0, 0, 0, 0, 18, 14]),
+        "local per-troop kills must be stored in BattleMaster::last"
+    );
+    assert_eq!(
+        game.battle_master.last.theirs_kills,
+        Some([2, 0, 0, 5, 0, 0, 0]),
+        "enemy per-troop kills must be stored in BattleMaster::last"
+    );
+
+    let render = |g: &mut Game| -> Vec<u8> {
+        let mut screen = RatingsScreen::new();
+        let mut canvas = Canvas::new(640, 480);
+        canvas.enable_sharp();
+        canvas.enable_detail();
+        let ctx = Ctx { game: g, assets: &assets };
+        screen.draw(&ctx, &mut canvas);
+        let scale = l2_view::detail::SCALE;
+        let mut rgba = vec![0u8; 640 * scale * 480 * scale * 4];
+        canvas.to_rgba_at(&assets.palette, scale, &mut rgba);
+        rgba
+    };
+
+    let with_kills = render(&mut game);
+    if let Ok(dir) = std::env::var("L2_DUMP_RATINGS") {
+        let scale = l2_view::detail::SCALE;
+        dump_rgba_ppm(640 * scale, 480 * scale, &with_kills, &dir, "ratings_kills");
+    }
+
+    // Compare against the legacy fallback (enemy lost) to prove the rendered Kills row actually changed!
+    game.battle_master.finish(mine_after, theirs_after, Ending::Fought);
+    let legacy_fallback = render(&mut game);
+    assert_ne!(
+        with_kills, legacy_fallback,
+        "RatingsScreen must render actual per-troop kills rather than echoing the opposing army's Lost counts"
+    );
+}

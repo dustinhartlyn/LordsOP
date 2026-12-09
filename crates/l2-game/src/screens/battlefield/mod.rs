@@ -273,7 +273,9 @@ impl BattlefieldScreen {
             let other = if side == l2_sim::SIDE_A { l2_sim::SIDE_B } else { l2_sim::SIDE_A };
             let ending = crate::screens::ratings::ending_of(live.conclusion, side);
             let (mine, theirs) = (live.runner.survivors(side), live.runner.survivors(other));
-            ctx.game.battle_master.finish(mine, theirs, ending);
+            let (mine_kills, theirs_kills) =
+                (live.runner.kills_by_troop(side), live.runner.kills_by_troop(other));
+            ctx.game.battle_master.finish_with_kills(mine, theirs, mine_kills, theirs_kills, ending);
             let (a, b) = crate::screens::ratings::score(&ctx.game.battle_master.last);
             let realms = ctx.game.battle_master.last.realms;
             let name = |r: u8| {
@@ -312,15 +314,22 @@ impl Default for BattlefieldScreen {
 
 /// **`Battle_SelectOutcomeBanner` (`0x00478419`)** — which of group 82's pairs,
 /// and so which row of [`crate::movie::BATTLE_FILMS`].
-fn outcome_banner(game: &crate::Game, live: &LiveBattle) -> usize {
+pub(crate) fn outcome_banner(game: &crate::Game, live: &LiveBattle) -> usize {
     // Screen_BattleOutcome 0x00423241, `00420000.c:983-984`: owner 0 draws 0xC/0xD.
     if live.choice_owner == 0 {
         return 6;
     }
     let Some(c) = live.conclusion else { return 1 };
     let attacker_won = c.winner == l2_sim::SIDE_B;
-    let winner = if attacker_won { live.attacker } else { live.defender };
-    let mine = game.kingdom.campaign.units.get(winner).is_some_and(|u| u.owner == game.player);
+    let mine = if live.skirmish {
+        c.winner == game.battle_master.local_side()
+    } else {
+        let winner = if attacker_won { live.attacker } else { live.defender };
+        game.kingdom.campaign.units.get(winner).map_or_else(
+            || c.winner == game.battle_master.local_side(),
+            |u| u.owner == game.player,
+        )
+    };
     match (live.is_siege(), mine, attacker_won) {
         (false, true, _) => 0,
         (false, false, _) => 1,

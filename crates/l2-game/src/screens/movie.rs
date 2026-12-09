@@ -48,7 +48,8 @@ enum State {
         y: i32,
         w: i32,
         h: i32,
-        ticks: u8,
+        frame: u16,
+        total: u16,
     },
     Failed,
     Playing(Box<Player>),
@@ -118,7 +119,10 @@ impl MovieScreen {
         {
             Some(p) => State::Playing(Box::new(p)),
             None if ctx.assets.is_original() => match crate::original::tableau_rect(self.film) {
-                Some((x, y, w, h)) => State::Illustrated { x, y, w, h, ticks: 150 },
+                Some((x, y, w, h)) => {
+                    let total = if matches!(self.film, Film::Battle { .. }) { 210 } else { 150 };
+                    State::Illustrated { x, y, w, h, frame: 0, total }
+                }
                 None => State::Failed,
             },
             None => State::Failed,
@@ -156,6 +160,13 @@ impl Screen for MovieScreen {
             return Transition::Pass;
         }
         match event {
+            // Clicking anywhere during an animated standalone cinematic immediately stops it
+            // and advances cleanly to the next screen/action!
+            Event::Click { .. } | Event::DoubleClick { .. }
+                if matches!(self.state, State::Illustrated { .. }) =>
+            {
+                self.skip(ctx)
+            }
             // arm: 0x0042FF10/film-skip-right-release right-release
             Event::RightClick { .. } => self.skip(ctx),
             // arm: 0x0042FF10/film-skip-left-release left-release
@@ -174,9 +185,10 @@ impl Screen for MovieScreen {
                 self.open(ctx);
                 Transition::Stay
             }
-            State::Illustrated { ticks, .. } => {
-                *ticks -= 1;
-                if *ticks == 0 { self.finish(ctx) } else { Transition::Stay }
+            State::Illustrated { frame, total, .. } => {
+                *frame = frame.saturating_add(1);
+                self.redraw = true;
+                if *frame >= *total { self.finish(ctx) } else { Transition::Stay }
             }
             State::Failed => self.film.on_failure(),
             State::Playing(player) => {
@@ -207,9 +219,28 @@ impl Screen for MovieScreen {
             Film::Ending { record, .. } => draw_ending_window(&pen, ctx, canvas, &record),
             _ => {}
         }
-        if let State::Illustrated { x, y, w, h, .. } = &self.state {
+        if let State::Illustrated { x, y, w, h, frame, total } = &self.state {
             if ctx.assets.is_original() && canvas.has_detail() {
-                let _ = crate::original::ui_chrome::draw_event_tableau(canvas, self.film, *x, *y, *w, *h);
+                let _ = crate::original::ui_chrome::draw_event_tableau_frame(
+                    canvas,
+                    self.film,
+                    *x,
+                    *y,
+                    *w,
+                    *h,
+                    *frame,
+                    *total,
+                );
+                if matches!(self.film, Film::Battle { .. }) {
+                    pen.body_centred(
+                        canvas,
+                        *x,
+                        374,
+                        *w,
+                        "Click anywhere to continue",
+                        font::DISABLED,
+                    );
+                }
             }
             return;
         }

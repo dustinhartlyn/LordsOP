@@ -34,6 +34,8 @@ impl Default for Ratings {
         Ratings {
             mine: (Snapshot::default(), Snapshot::default()),
             theirs: (Snapshot::default(), Snapshot::default()),
+            mine_kills: None,
+            theirs_kills: None,
             ending: Ending::Fought,
             realms: (1, skirmish_opponent(1)),
         }

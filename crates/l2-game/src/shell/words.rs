@@ -26,7 +26,7 @@ pub(super) fn caption(group: usize, i: usize) -> &'static str {
         34 => at(&["Year"], i),
         35 => at(&["Population", "Prosperity", "Treasury", "Land", "Forces", "Castles", "Overall", "Undecided"], i),
         36 => at(&["The banner stands victorious", "Your armies have prevailed in", "The next charter awaits", "Continue the conquest", "The charter is lost", "The counties have fallen", "Your enemies claim the field", "Return to the gateway", "The conquest is complete", "The roads are open again.", "Your banners stand in every county.", "The harvest may go unguarded.", "A new steward takes up the ledger.", "The watch fires are extinguished.", "Let the heralds carry word.", "The campaign is won."], i),
-        37 => at(&["Battle ratings", "Muster", "Lost", "Defeated", "Score", "The Hall of Banners"], i),
+        37 => at(&["Battle ratings", "Muster", "Lost", "Kills", "Score", "The Hall of Banners"], i),
         38 => at(&[
             "Rank of Levy",
             "Rank of Footman",
@@ -54,7 +54,32 @@ pub(super) fn caption(group: usize, i: usize) -> &'static str {
         75 => at(&["Choose an item on the workbench to change production."], i),
         80 => at(&["The enemy is in sight", "Choose whether to command your forces on the field.", "The enemy advances", "You may fight in person or let the officers decide.", "The walls are under threat", "Choose whether to command the defence yourself.", "Siege lines are drawn", "Take command of the assault or delegate it to your captains."], i),
         81 => match i { 0 => "The field is decided", 8 => "The siege is decided", _ => "" },
-        82 => at(&["Victory", "Your banner holds the field.", "Defeat", "Your companies have left the field.", "Retreated", "Your force has withdrawn.", "Castle lost", "The garrison has surrendered.", "Castle taken", "The enemy yields the walls."], i),
+        82 => at(
+            &[
+                // Pair 0: Field Victory
+                "Victory!",
+                "Your banner holds the field.",
+                // Pair 1: Field Defeat
+                "Defeat",
+                "Your army has been driven from the field.",
+                // Pair 2: Siege Attacker Victory (took the castle)
+                "Castle Captured!",
+                "Your forces have breached the walls and seized the fortress.",
+                // Pair 3: Siege Attacker Defeat (assault repulsed)
+                "Assault Repulsed",
+                "The castle defenders have driven back your attacking army.",
+                // Pair 4: Siege Defender Victory (held the castle)
+                "Castle Held!",
+                "The attacking army has been destroyed and your castle stands secure.",
+                // Pair 5: Siege Defender Defeat (castle fell)
+                "Castle Lost",
+                "The besiegers have overwhelmed the garrison and taken the castle.",
+                // Pair 6: Neutral / spectator
+                "Battle Decided",
+                "The battle has concluded.",
+            ],
+            i,
+        ),
         83 => at(&["Preparing the siege", "Catapults", "Siege towers", "Battering rams", "The work will take", "to complete", "Lift siege", "Attack", "None ordered"], i),
         85 => at(&["Contentment in", "Previous season", "Taxes", "Rations", "Health", "Recruitment", "Ale", "This season", "Average contentment", "Other events"], i),
         86 => at(&["Tax in", "Tax rate", "Per household", "This county", "Other counties"], i),

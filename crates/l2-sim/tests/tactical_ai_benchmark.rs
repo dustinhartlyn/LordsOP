@@ -814,3 +814,226 @@ fn royal_castle_breach_ram_skips_front_gate_and_archers_support_inside() {
         "attacking archers must advance forward to support melee through the breach (start_y={archer_start_y}, min_y={archer_min_y})"
     );
 }
+
+#[test]
+fn catapult_never_fires_at_archer_atop_invincible_tall_tower() {
+    use l2_sim::missile::WALL_TOO_HIGH;
+    use l2_sim::siege::FLAG_WALL;
+    use l2_sim::terrain::DIM;
+
+    // Build an invincible tall stone tower (`elevation = WALL_TOO_HIGH`) near the center of the map
+    let mut field = blank_field();
+    for y in 20..=24 {
+        for x in 38..=42 {
+            let c = &mut field.cells[y * DIM + x];
+            c.elevation = WALL_TOO_HIGH;
+            c.surface = 6;
+            c.flags = FLAG_WALL;
+        }
+    }
+
+    let mut runner = BattleRunner::deploy_muster(
+        field,
+        301,
+        Muster { troops: &[(Troop::Catapults, 2)], owner: 1, human: true, mercenaries: None },
+        Muster { troops: &[(Troop::Archers, 8)], owner: 2, human: true, mercenaries: None },
+    );
+    runner.set_tactical_ai(true);
+
+    // Move catapult within range of the tall tower (and enemy archer!) and order it onto the tower
+    let cat = runner.fighters.iter().position(|f| f.troop == Troop::Catapults).unwrap();
+    let archer = runner.fighters.iter().position(|f| f.troop == Troop::Archers).unwrap();
+    // Place archer atop the tall tower and catapult 10 tiles south of it
+    let old_a = runner.fighters[archer].y as usize * DIM + runner.fighters[archer].x as usize;
+    runner.fighters[archer].x = 40;
+    runner.fighters[archer].y = 22;
+    runner.fighters[archer].target = (40, 22);
+    let _ = old_a;
+    runner.fighters[cat].x = 40;
+    runner.fighters[cat].y = 32;
+    runner.fighters[cat].target = (40, 32);
+
+    let owner = runner.sim.figures[runner.fighters[cat].sim].owner;
+    runner.select_figure(cat, owner);
+    runner.order_selected(owner, 40, 22, None, false);
+
+    for _ in 0..320 {
+        runner.step();
+    }
+    assert_eq!(
+        runner.sim.cues.loosed(l2_sim::WeaponClass::Catapult),
+        0,
+        "catapult must NEVER fire boulders at an invincible tall tower or at archers standing atop it!"
+    );
+}
+
+#[test]
+fn archers_and_crossbowmen_focus_fire_on_clicked_enemy_target() {
+    let mut runner = BattleRunner::deploy_muster(
+        blank_field(),
+        404,
+        Muster {
+            troops: &[(Troop::Archers, 12), (Troop::Crossbowmen, 12)],
+            owner: 1,
+            human: true,
+            mercenaries: None,
+        },
+        Muster {
+            troops: &[(Troop::Peasants, 8), (Troop::Swordsmen, 12)],
+            owner: 2,
+            human: true,
+            mercenaries: None,
+        },
+    );
+    runner.set_tactical_ai(true);
+
+    let shooters: Vec<usize> = (0..runner.fighters.len())
+        .filter(|&i| matches!(runner.fighters[i].troop, Troop::Archers | Troop::Crossbowmen))
+        .collect();
+    let owner = runner.sim.figures[runner.fighters[shooters[0]].sim].owner;
+    // Place shooters at y=36 and two enemies: a CLOSER peasant at y=31, and a FARTHER swordsman at y=28!
+    for (idx, &fi) in shooters.iter().enumerate() {
+        runner.fighters[fi].x = 38 + (idx as u8 % 5);
+        runner.fighters[fi].y = 36;
+        runner.fighters[fi].target = (runner.fighters[fi].x, 36);
+    }
+    let close_peasant = runner.fighters.iter().position(|f| f.troop == Troop::Peasants).unwrap();
+    let far_swordsman = runner.fighters.iter().position(|f| f.troop == Troop::Swordsmen).unwrap();
+    runner.fighters[close_peasant].x = 40;
+    runner.fighters[close_peasant].y = 31;
+    runner.fighters[close_peasant].target = (40, 31);
+    runner.fighters[far_swordsman].x = 40;
+    runner.fighters[far_swordsman].y = 28;
+    runner.fighters[far_swordsman].target = (40, 28);
+
+    let far_sim = runner.fighters[far_swordsman].sim;
+    let far_start_men = runner.sim.figures[far_sim].men;
+    let far_start_hits = runner.sim.figures[far_sim].hits;
+
+    // Select all shooters and click the FARTHER swordsman target!
+    for &fi in &shooters {
+        runner.select_figure(fi, owner);
+    }
+    assert!(runner.order_selected(owner, 40, 28, Some(far_swordsman), false));
+
+    // Every selected archer/crossbowman must immediately lock onto `far_sim` in `State::Shooting`!
+    for &fi in &shooters {
+        let sim = runner.fighters[fi].sim;
+        assert_eq!(runner.sim.figures[sim].state, State::Shooting);
+        assert_eq!(runner.sim.figures[sim].target, Some(far_sim));
+    }
+
+    for _ in 0..220 {
+        runner.step();
+    }
+    let damaged = runner.sim.figures[far_sim].men < far_start_men
+        || runner.sim.figures[far_sim].hits > far_start_hits
+        || !runner.is_alive(far_swordsman);
+    assert!(
+        damaged,
+        "clicking an enemy target with archers/crossbowmen selected must direct their fire onto that exact target!"
+    );
+}
+
+#[test]
+fn siege_engines_alone_lose_when_all_attacking_men_fall() {
+    let mut runner = BattleRunner::deploy_muster(
+        blank_field(),
+        505,
+        Muster {
+            troops: &[(Troop::Peasants, 4), (Troop::Catapults, 2), (Troop::BatteringRams, 1)],
+            owner: 1,
+            human: false,
+            mercenaries: None,
+        },
+        Muster { troops: &[(Troop::Swordsmen, 12)], owner: 2, human: true, mercenaries: None },
+    );
+    runner.set_tactical_ai(true);
+    // Kill all fighting men on attacker side (SIDE_B) while leaving Catapults & Ram alive
+    for f in &mut runner.sim.figures {
+        if f.side == SIDE_B && !f.troop.is_siege() {
+            f.men = 0;
+            f.state = State::Dead;
+        }
+    }
+    assert_eq!(runner.men_of_side(SIDE_B), 0, "siege engines must not count toward army strength");
+    let c = runner.conclusion().expect("attacker with only siege weapons alive must immediately lose");
+    assert_eq!(c.winner, SIDE_A, "defender must win when all attacking soldiers are destroyed");
+    assert_eq!(c.cause, End::Annihilation);
+}
+
+#[test]
+fn kills_by_troop_tracks_melee_and_missile_kills_excluding_siege_crew() {
+    // 1. Melee duel: SIDE_A Knights slay SIDE_B Peasants, while SIDE_A Swordsmen
+    //    smash a SIDE_B Catapult (siege crew must NOT inflate troop kill counts).
+    let mut bt = l2_sim::Battle::new();
+    let k = bt.add(Troop::Knights, SIDE_A, 10).unwrap();
+    let p = bt.add(Troop::Peasants, SIDE_B, 6).unwrap();
+    bt.engage(k, p);
+    let sw = bt.add(Troop::Swordsmen, SIDE_A, 10).unwrap();
+    let cat = bt.add(Troop::Catapults, SIDE_B, 4).unwrap();
+    bt.engage(sw, cat);
+    bt.run(800);
+    assert_eq!(bt.figures[p].men, 0, "knights should finish off the peasants");
+    assert_eq!(bt.figures[cat].men, 0, "swordsmen should destroy the catapult");
+    let a_kills = bt.kills_by_troop(SIDE_A);
+    assert_eq!(
+        a_kills[Troop::Knights.index()],
+        6,
+        "knights must be credited with all 6 peasant kills"
+    );
+    assert_eq!(
+        a_kills[Troop::Swordsmen.index()],
+        0,
+        "destroying siege engines must not add to fighting troop kill totals"
+    );
+
+    // 2. Missile combat in BattleRunner: SIDE_A Archers shoot SIDE_B Peasants.
+    //    (`deploy_muster` takes `(field, seed, side_b_attacker, side_a_defender)`.)
+    let mut runner = BattleRunner::deploy_muster(
+        blank_field(),
+        606,
+        Muster { troops: &[(Troop::Peasants, 8)], owner: 2, human: false, mercenaries: None },
+        Muster { troops: &[(Troop::Archers, 16)], owner: 1, human: true, mercenaries: None },
+    );
+    runner.set_tactical_ai(true);
+    let archers: Vec<usize> = runner
+        .fighters
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| runner.sim.figures[f.sim].side == SIDE_A)
+        .map(|(i, _)| i)
+        .collect();
+    let owner = runner.sim.figures[runner.fighters[archers[0]].sim].owner;
+    let peasant_f = runner
+        .fighters
+        .iter()
+        .position(|f| runner.sim.figures[f.sim].side == SIDE_B)
+        .unwrap();
+    let px = runner.fighters[peasant_f].x;
+    let py = runner.fighters[peasant_f].y;
+    for (idx, &fi) in archers.iter().enumerate() {
+        let ax = px.saturating_sub(5 + (idx as u8 % 3));
+        let ay = py.saturating_add(idx as u8 / 3);
+        runner.fighters[fi].x = ax;
+        runner.fighters[fi].y = ay;
+        runner.fighters[fi].target = (ax, ay);
+        runner.select_figure(fi, owner);
+    }
+    assert!(runner.order_selected(owner, px, py, Some(peasant_f), false));
+    for _ in 0..400 {
+        runner.step();
+    }
+    let peasants_lost = 8u32.saturating_sub(runner.survivors(SIDE_B)[Troop::Peasants.index()]);
+    let archer_kills = runner.kills_by_troop(SIDE_A)[Troop::Archers.index()];
+    assert!(peasants_lost > 0, "archers should score kills on peasants");
+    assert_eq!(
+        archer_kills, peasants_lost,
+        "every peasant killed by arrows must be credited to Archers (kills={archer_kills}, lost={peasants_lost})"
+    );
+    assert_eq!(
+        runner.kills_by_troop(SIDE_A)[Troop::Peasants.index()],
+        0,
+        "archer kills must NOT appear under the enemy victim's troop column (Peasants)"
+    );
+}

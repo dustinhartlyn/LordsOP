@@ -180,6 +180,10 @@ pub enum Ending {
 pub struct Ratings {
     pub mine: (Snapshot, Snapshot),
     pub theirs: (Snapshot, Snapshot),
+    /// Per-troop-type enemy kills scored by each side's fighting troops.
+    /// `None` only when a legacy test constructs `Ratings` without running a battle.
+    pub mine_kills: Option<[i32; COLUMNS]>,
+    pub theirs_kills: Option<[i32; COLUMNS]>,
     pub ending: Ending,
     /// **The two blocks' realm ids**, `(g_localPlayer, DAT_0056D5CC)` — not
     /// shield indices, which is what this used to hold. Both globals index

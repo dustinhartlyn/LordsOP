@@ -69,7 +69,12 @@ impl BattleRunner {
         // `range >> 3`, in cells. No weapon is range 0, so it walks for ever.
         let range = class.map_or(0, |c| c.stats().range as i32);
         // `:2025-2039`
-        if range < distance + 2 {
+        let need_closer = if self.tactical_ai && self.sim.figures[sim].owner_is_human {
+            range < distance
+        } else {
+            range < distance + 2
+        };
+        if need_closer {
             let hold_ground = self.tactical_ai
                 && self.sim.figures[sim].owner_is_human
                 && self.fighters[i].stance == Stance::Defensive;
@@ -149,7 +154,10 @@ impl BattleRunner {
     fn closing_aim(&self, i: usize, cell: i32) -> Option<(u8, u8)> {
         let other = self.sim.figures[self.fighters[i].sim].target;
         let k = other.and_then(|t| self.fighters.iter().position(|f| f.sim == t));
-        if !k.is_some_and(|k| !self.corpse_gone(k)) && cell == 0 {
+        let valid = k.is_some_and(|k| {
+            if self.tactical_ai { self.is_alive(k) } else { !self.corpse_gone(k) }
+        });
+        if !valid && cell == 0 {
             return None;
         }
         // A freed slot keeps its `mapX`/`mapY`; ours is the fighter where he

@@ -81,11 +81,13 @@ pub(super) fn troops() -> Troops {
         }
         if row >= 20 {
             let tier = row - 20;
-            attack[7] = 1 + (tier as i16 / 2).min(3);
-            attack[8] = if tier >= 2 { 1 + (tier as i16 - 2) / 3 } else { 0 };
-            attack[9] = 1 + (tier as i16 / 3).min(2);
+            // Sensible siege engine counts so the attacking AI invests the vast majority of its
+            // points in fighting troops instead of spamming excessive siege engines!
+            attack[7] = if tier >= 2 { 2 } else { 1 };
+            attack[8] = if tier >= 3 { 1 } else { 0 };
+            attack[9] = if tier >= 4 { 2 } else { 1 };
             defend[5] += 18;
-            defend[10] = 1 + (tier as i16 / 2).min(4);
+            defend[10] = 1 + (tier as i16 / 3).min(2);
             // Offset the castle defender's substantial fortification advantage with a
             // castle-tier attacker point multiplier so every siege starts as a Fair fight!
             let defend_pts = crate::screens::setup::skirmish::strength_of(&defend);

@@ -1387,6 +1387,328 @@ pub(crate) fn castle_portrait(canvas: &mut Canvas, level: usize, x: i32, y: i32,
 }
 
 /// Render one of the 4 painted AoE2 event illustrations from `events-quad.qoi` in `MovieScreen`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BattleCineKind {
+    FieldWin,
+    FieldLose,
+    CastleAssaultWin,
+    CastleAssaultLose,
+    SiegeDefenseWin,
+    SiegeDefenseLose,
+}
+
+fn battle_cine_kind(file: &str) -> BattleCineKind {
+    let lower = file.to_ascii_lowercase();
+    if lower.starts_with("bat_win") {
+        BattleCineKind::FieldWin
+    } else if lower.starts_with("bat_los") {
+        BattleCineKind::FieldLose
+    } else if lower.starts_with("cas_win") {
+        BattleCineKind::CastleAssaultWin
+    } else if lower.starts_with("cas_los") {
+        BattleCineKind::CastleAssaultLose
+    } else if lower.starts_with("sge_win") {
+        BattleCineKind::SiegeDefenseWin
+    } else {
+        BattleCineKind::SiegeDefenseLose
+    }
+}
+
+/// Render a smooth sub-pixel Ken Burns + atmospheric FX animated frame for one of the 6 realistic
+/// medieval battle victory/defeat cinematics directly into the 3x detail canvas.
+fn draw_battle_cinematic(
+    canvas: &mut Canvas,
+    file: &str,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    frame_idx: u16,
+    total_frames: u16,
+) -> bool {
+    use l2_view::{detail::SCALE, Clip};
+    if !canvas.has_detail() || w <= 4 || h <= 4 {
+        return false;
+    }
+    let kind = battle_cine_kind(file);
+    let src = match kind {
+        BattleCineKind::FieldWin => art_pack::cine_bat_win(),
+        BattleCineKind::FieldLose => art_pack::cine_bat_los(),
+        BattleCineKind::CastleAssaultWin => art_pack::cine_cas_win(),
+        BattleCineKind::CastleAssaultLose => art_pack::cine_cas_los(),
+        BattleCineKind::SiegeDefenseWin => art_pack::cine_sge_win(),
+        BattleCineKind::SiegeDefenseLose => art_pack::cine_sge_los(),
+    };
+
+    let t = (frame_idx as f32 / total_frames.max(1) as f32).clamp(0.0, 1.0);
+    // Smoothstep easing for cinematic camera dolly/pan
+    let s = t * t * (3.0 - 2.0 * t);
+
+    // Per-scene Ken Burns start -> end crop rectangles (normalized fractions of 640x360)
+    let ((x0a, y0a, wa, ha), (x0b, y0b, wb, hb)) = match kind {
+        // Knights under oak -> pan right & widen to show marching host
+        BattleCineKind::FieldWin => ((0.00, 0.04, 0.84, 0.84), (0.08, 0.02, 0.92, 0.92)),
+        // Slow somber push-in toward the two battered survivors & smoke plume
+        BattleCineKind::FieldLose => ((0.00, 0.00, 1.00, 1.00), (0.10, 0.06, 0.80, 0.80)),
+        // Push in between trebuchets toward cheering soldiers entering the smoking breach
+        BattleCineKind::CastleAssaultWin => ((0.00, 0.04, 1.00, 0.96), (0.09, 0.06, 0.82, 0.82)),
+        // Tilt upward from the muddy ditch up the scaling ladders to the battlements
+        BattleCineKind::CastleAssaultLose => ((0.04, 0.14, 0.86, 0.86), (0.02, 0.00, 0.90, 0.90)),
+        // Pull back from the retreating army to frame the cheering archers & oil cauldrons
+        BattleCineKind::SiegeDefenseWin => ((0.10, 0.08, 0.80, 0.80), (0.00, 0.00, 1.00, 1.00)),
+        // Push in from the burning courtyard toward enemy horsemen riding through the breach
+        BattleCineKind::SiegeDefenseLose => ((0.00, 0.02, 1.00, 0.96), (0.11, 0.05, 0.78, 0.78)),
+    };
+
+    let lerp = |a: f32, b: f32| a + (b - a) * s;
+    let cx0 = lerp(x0a, x0b) * src.width as f32;
+    let cy0 = lerp(y0a, y0b) * src.height as f32;
+    let cw = lerp(wa, wb) * src.width as f32;
+    let ch = lerp(ha, hb) * src.height as f32;
+
+    let pw = (w as usize) * SCALE;
+    let ph = (h as usize) * SCALE;
+    let mut buf = vec![0u8; pw * ph * 4];
+    let sw = src.width;
+    let sh = src.height;
+    let rgba = &src.rgba;
+
+    // Cinematic fade-in over first 14 frames + subtle warm/flicker pulse for fire scenes
+    let fade_in = ((frame_idx as f32 + 2.0) / 14.0).clamp(0.15, 1.0);
+    let flicker = match kind {
+        BattleCineKind::SiegeDefenseLose | BattleCineKind::SiegeDefenseWin => {
+            1.0 + 0.035 * (frame_idx as f32 * 0.52).sin()
+                + 0.02 * (frame_idx as f32 * 1.17).cos()
+        }
+        BattleCineKind::CastleAssaultWin => 1.0 + 0.018 * (frame_idx as f32 * 0.45).sin(),
+        _ => 1.0,
+    };
+
+    let inv_pw = 1.0 / pw as f32;
+    let inv_ph = 1.0 / ph as f32;
+
+    for py in 0..ph {
+        let v = (py as f32 + 0.5) * inv_ph;
+        let sy = (cy0 + v * ch).clamp(0.0, (sh - 1) as f32);
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(sh - 1);
+        let fy = sy - y0 as f32;
+        let row0 = y0 * sw;
+        let row1 = y1 * sw;
+        let vy = (v - 0.5) * 2.0;
+        let vig_y = vy * vy;
+        let dst_row = py * pw;
+
+        for px in 0..pw {
+            let u = (px as f32 + 0.5) * inv_pw;
+            let sx = (cx0 + u * cw).clamp(0.0, (sw - 1) as f32);
+            let x0 = sx.floor() as usize;
+            let x1 = (x0 + 1).min(sw - 1);
+            let fx = sx - x0 as f32;
+
+            let i00 = (row0 + x0) * 4;
+            let i10 = (row0 + x1) * 4;
+            let i01 = (row1 + x0) * 4;
+            let i11 = (row1 + x1) * 4;
+
+            let w00 = (1.0 - fx) * (1.0 - fy);
+            let w10 = fx * (1.0 - fy);
+            let w01 = (1.0 - fx) * fy;
+            let w11 = fx * fy;
+
+            let r = rgba[i00] as f32 * w00
+                + rgba[i10] as f32 * w10
+                + rgba[i01] as f32 * w01
+                + rgba[i11] as f32 * w11;
+            let g = rgba[i00 + 1] as f32 * w00
+                + rgba[i10 + 1] as f32 * w10
+                + rgba[i01 + 1] as f32 * w01
+                + rgba[i11 + 1] as f32 * w11;
+            let b = rgba[i00 + 2] as f32 * w00
+                + rgba[i10 + 2] as f32 * w10
+                + rgba[i01 + 2] as f32 * w01
+                + rgba[i11 + 2] as f32 * w11;
+
+            let vx = (u - 0.5) * 2.0;
+            let vig = (1.0 - 0.22 * (vx * vx + vig_y).min(1.6)).clamp(0.62, 1.0);
+            let gain = fade_in * vig;
+            let warm = if matches!(
+                kind,
+                BattleCineKind::SiegeDefenseLose | BattleCineKind::SiegeDefenseWin
+            ) {
+                flicker
+            } else {
+                1.0
+            };
+
+            let o = (dst_row + px) * 4;
+            buf[o] = (r * gain * warm).clamp(0.0, 255.0) as u8;
+            buf[o + 1] = (g * gain * (0.5 + 0.5 * warm)).clamp(0.0, 255.0) as u8;
+            buf[o + 2] = (b * gain).clamp(0.0, 255.0) as u8;
+            buf[o + 3] = 255;
+        }
+    }
+
+    // Stamp real-time atmospheric particles (drifting smoke plumes, embers, golden sun motes, arrows)
+    let stamp_glow = |buf: &mut [u8], fx: f32, fy: f32, rad: f32, col: [u8; 3], alpha: f32| {
+        let cx = (fx * pw as f32) as i32;
+        let cy = (fy * ph as f32) as i32;
+        let r_i = (rad * ph as f32).ceil() as i32;
+        if r_i <= 0 {
+            return;
+        }
+        let inv_r2 = 1.0 / (r_i as f32 * r_i as f32).max(1.0);
+        let y0 = (cy - r_i).max(0);
+        let y1 = (cy + r_i).min(ph as i32 - 1);
+        let x0 = (cx - r_i).max(0);
+        let x1 = (cx + r_i).min(pw as i32 - 1);
+        for py in y0..=y1 {
+            let dy = (py - cy) as f32;
+            let dy2 = dy * dy;
+            let row = py as usize * pw;
+            for px in x0..=x1 {
+                let dx = (px - cx) as f32;
+                let d2 = (dx * dx + dy2) * inv_r2;
+                if d2 >= 1.0 {
+                    continue;
+                }
+                let fall = (1.0 - d2) * (1.0 - d2) * alpha * fade_in;
+                let o = (row + px as usize) * 4;
+                buf[o] = (buf[o] as f32 * (1.0 - fall) + col[0] as f32 * fall) as u8;
+                buf[o + 1] = (buf[o + 1] as f32 * (1.0 - fall) + col[1] as f32 * fall) as u8;
+                buf[o + 2] = (buf[o + 2] as f32 * (1.0 - fall) + col[2] as f32 * fall) as u8;
+            }
+        }
+    };
+
+    let ft = frame_idx as f32;
+    match kind {
+        BattleCineKind::FieldWin => {
+            // Sunlit golden dust motes & gentle sunlit breeze shimmer
+            for i in 0..22 {
+                let seed = i as f32 * 1.73 + 0.3;
+                let px = (seed * 0.37 + ft * 0.0022 + (ft * 0.03 + seed).sin() * 0.02).fract();
+                let py = (seed * 0.61 - ft * 0.0009 + 10.0).fract() * 0.85;
+                let pulse = 0.25 + 0.25 * (ft * 0.08 + seed * 3.0).sin();
+                stamp_glow(&mut buf, px, py, 0.010, [255, 240, 186], pulse);
+            }
+        }
+        BattleCineKind::FieldLose => {
+            // Rising smoky haze plumes & drifting twilight embers
+            for i in 0..10 {
+                let p = (i as f32 * 0.11 + ft * 0.0055).fract();
+                let px = 0.64 + p * 0.14 + (p * 5.0 + i as f32).sin() * 0.025;
+                let py = 0.48 - p * 0.46;
+                stamp_glow(&mut buf, px, py, 0.045 + p * 0.075, [48, 42, 40], (1.0 - p) * 0.30);
+            }
+            for i in 0..18 {
+                let p = (i as f32 * 0.19 + ft * 0.011).fract();
+                let px = 0.58 + (i as f32 * 1.9).sin() * 0.12 + p * 0.15;
+                let py = 0.55 - p * 0.50;
+                stamp_glow(&mut buf, px, py, 0.007, [255, 168, 74], (1.0 - p) * 0.65);
+            }
+        }
+        BattleCineKind::CastleAssaultWin => {
+            // Billowing breach smoke & celebration embers
+            for i in 0..14 {
+                let p = (i as f32 * 0.09 + ft * 0.006).fract();
+                let px = 0.50 + (i as f32 * 2.1).sin() * 0.09 + p * 0.12;
+                let py = 0.50 - p * 0.48;
+                stamp_glow(&mut buf, px, py, 0.05 + p * 0.08, [168, 164, 160], (1.0 - p) * 0.26);
+            }
+            for i in 0..24 {
+                let p = (i as f32 * 0.13 + ft * 0.014).fract();
+                let px = 0.20 + (i as f32 * 0.31).fract() * 0.60 + (ft * 0.06 + i as f32).sin() * 0.02;
+                let py = 0.65 - p * 0.58;
+                stamp_glow(&mut buf, px, py, 0.007, [255, 194, 88], (1.0 - p) * 0.72);
+            }
+        }
+        BattleCineKind::CastleAssaultLose => {
+            // Falling dust/smoke clouds & streaking defender arrows
+            for i in 0..12 {
+                let p = (i as f32 * 0.12 + ft * 0.008).fract();
+                let px = 0.25 + (i as f32 * 0.29).fract() * 0.55 + p * 0.06;
+                let py = 0.22 + p * 0.65;
+                stamp_glow(&mut buf, px, py, 0.045 + p * 0.04, [145, 138, 128], (1.0 - p) * 0.24);
+            }
+            for i in 0..16 {
+                let p = (i as f32 * 0.17 + ft * 0.022).fract();
+                let px = 0.75 - p * 0.55 + (i as f32 * 0.13).fract() * 0.25;
+                let py = 0.15 + p * 0.72;
+                stamp_glow(&mut buf, px, py, 0.006, [242, 224, 180], (1.0 - p) * 0.62);
+            }
+        }
+        BattleCineKind::SiegeDefenseWin => {
+            // Rising steam from boiling-oil cauldrons + warm sunset embers
+            for &(bx, by) in &[(0.15f32, 0.76f32), (0.86, 0.76)] {
+                for i in 0..7 {
+                    let p = (i as f32 * 0.15 + ft * 0.009).fract();
+                    let px = bx + (p * 4.0 + i as f32).sin() * 0.025 + p * 0.04;
+                    let py = by - p * 0.34;
+                    stamp_glow(&mut buf, px, py, 0.030 + p * 0.045, [215, 206, 195], (1.0 - p) * 0.28);
+                }
+                for i in 0..8 {
+                    let p = (i as f32 * 0.18 + ft * 0.017).fract();
+                    let px = bx + (i as f32 * 2.3).sin() * 0.03;
+                    let py = by + 0.04 - p * 0.22;
+                    stamp_glow(&mut buf, px, py, 0.007, [255, 152, 52], (1.0 - p) * 0.80);
+                }
+            }
+        }
+        BattleCineKind::SiegeDefenseLose => {
+            // Blazing cottage firelight, heavy rising dark smoke & glowing fire embers
+            for &(fx, fy) in &[(0.28f32, 0.44f32), (0.81, 0.46), (0.14, 0.82)] {
+                for i in 0..8 {
+                    let p = (i as f32 * 0.13 + ft * 0.008).fract();
+                    let px = fx + p * 0.09 + (p * 5.0 + i as f32).sin() * 0.02;
+                    let py = fy - p * 0.42;
+                    stamp_glow(&mut buf, px, py, 0.042 + p * 0.065, [34, 30, 28], (1.0 - p) * 0.36);
+                }
+                for i in 0..10 {
+                    let p = (i as f32 * 0.11 + ft * 0.018).fract();
+                    let px = fx + (i as f32 * 2.7 + ft * 0.04).sin() * 0.05;
+                    let py = fy + 0.05 - p * 0.45;
+                    stamp_glow(&mut buf, px, py, 0.008, [255, 138, 38], (1.0 - p) * 0.85);
+                }
+            }
+        }
+    }
+
+    canvas.blit_detail(&buf, pw, x, y, Clip { x0: x, y0: y, x1: x + w, y1: y + h });
+    frame(canvas, x, y, w, h, true);
+    true
+}
+
+/// Render one of the event illustrations or animated battle cinematics in `MovieScreen`.
+pub(crate) fn draw_event_tableau_frame(
+    canvas: &mut Canvas,
+    film: crate::movie::Film,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    frame_idx: u16,
+    total_frames: u16,
+) -> bool {
+    if !canvas.has_detail() || w <= 4 || h <= 4 {
+        return false;
+    }
+    if let crate::movie::Film::Battle { file } = film {
+        return draw_battle_cinematic(canvas, file, x, y, w, h, frame_idx, total_frames);
+    }
+    let (sx, sy) = match film {
+        crate::movie::Film::Castle(_) => (0, 0),
+        crate::movie::Film::Capture { .. } => (480, 0),
+        crate::movie::Film::Ending { .. } => (0, 360),
+        _ => return false,
+    };
+    let ev = art_pack::events_quad();
+    art_pack::blit_region_to_canvas(canvas, ev, sx, sy, 480, 360, x, y, w, h, true);
+    frame(canvas, x, y, w, h, true);
+    true
+}
+
+#[allow(dead_code)]
 pub(crate) fn draw_event_tableau(
     canvas: &mut Canvas,
     film: crate::movie::Film,
@@ -1395,20 +1717,7 @@ pub(crate) fn draw_event_tableau(
     w: i32,
     h: i32,
 ) -> bool {
-    if !canvas.has_detail() || w <= 4 || h <= 4 {
-        return false;
-    }
-    let (sx, sy) = match film {
-        crate::movie::Film::Castle(_) => (0, 0),
-        crate::movie::Film::Capture { .. } => (480, 0),
-        crate::movie::Film::Ending { .. } => (0, 360),
-        crate::movie::Film::Battle { .. } => (480, 360),
-        _ => return false,
-    };
-    let ev = art_pack::events_quad();
-    art_pack::blit_region_to_canvas(canvas, ev, sx, sy, 480, 360, x, y, w, h, true);
-    frame(canvas, x, y, w, h, true);
-    true
+    draw_event_tableau_frame(canvas, film, x, y, w, h, 0, 180)
 }
 
 /// Replace ALL full-screen management & setup `.pl8` backdrops with crisp 3x painted AoE2/EE rooms

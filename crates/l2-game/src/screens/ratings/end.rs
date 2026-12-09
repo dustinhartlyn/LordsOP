@@ -34,6 +34,8 @@ impl BattleMaster {
         self.last = Ratings {
             mine: (snap(mine), snap(mine)),
             theirs: (snap(theirs), snap(theirs)),
+            mine_kills: None,
+            theirs_kills: None,
             ending: Ending::Fought,
             realms,
         };
@@ -49,7 +51,25 @@ impl BattleMaster {
         };
         self.last.mine.1 = snap(mine);
         self.last.theirs.1 = snap(theirs);
+        self.last.mine_kills = None;
+        self.last.theirs_kills = None;
         self.last.ending = ending;
+    }
+
+    /// Finish a battle while recording how many enemy troops each troop type
+    /// killed for both sides so the Battle Ratings `Kills` row shows actual
+    /// per-unit kills rather than repeating the enemy's `Lost` row.
+    pub fn finish_with_kills(
+        &mut self,
+        mine: [u32; 11],
+        theirs: [u32; 11],
+        mine_kills: [u32; 11],
+        theirs_kills: [u32; 11],
+        ending: Ending,
+    ) {
+        self.finish(mine, theirs, ending);
+        self.last.mine_kills = Some(std::array::from_fn(|i| mine_kills[i] as i32));
+        self.last.theirs_kills = Some(std::array::from_fn(|i| theirs_kills[i] as i32));
     }
 
     /// Which `l2_sim` side `DAT_00553EFC` stands for — the local player's.

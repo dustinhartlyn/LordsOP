@@ -126,13 +126,15 @@ impl BattleRunner {
                 }
                 break;
             }
-            // Check ±1 lateral clearance on intermediate flight cells for tall unbreakable towers
+            // Check full 8-neighbor clearance on intermediate flight cells for tall unbreakable towers
             if s < steps {
-                for (ox, oy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                    let nx = (sx + ox).clamp(0, DIM as i32 - 1) as usize;
-                    let ny = (sy + oy).clamp(0, DIM as i32 - 1) as usize;
-                    if self.field.at(nx, ny).elevation >= crate::missile::WALL_TOO_HIGH {
-                        return None;
+                for oy in -1..=1i32 {
+                    for ox in -1..=1i32 {
+                        let nx = (sx + ox).clamp(0, DIM as i32 - 1) as usize;
+                        let ny = (sy + oy).clamp(0, DIM as i32 - 1) as usize;
+                        if self.field.at(nx, ny).elevation >= crate::missile::WALL_TOO_HIGH {
+                            return None;
+                        }
                     }
                 }
             }
@@ -165,6 +167,14 @@ impl BattleRunner {
                     self.sim.figures[sim].reload_counter = 0;
                     self.loose(i, class, wall_at);
                 }
+                return;
+            }
+            // Under live tactical rules, trebuchets/catapults are wall-breakers ONLY — NEVER fall
+            // through to `missile_target` (which would aim at archers atop invincible tall towers!).
+            if self.tactical_ai {
+                let f = &mut self.sim.figures[sim];
+                f.target = None;
+                f.reload_counter = missile::NO_TARGET_RESET;
                 return;
             }
         }

@@ -11,6 +11,9 @@ pub struct Battle {
     pub tick: u32,
     pub troops: TroopTable,
     pub cues: Cues,
+    /// Per-side, per-killer-troop-type count of enemy fighting men killed
+    /// (`[0]` = `SIDE_A`, `[1]` = `SIDE_B`; indexed by `Troop::index()`).
+    pub kills_by_troop: [[u32; 11]; 2],
 }
 
 impl Battle {
@@ -19,7 +22,34 @@ impl Battle {
     }
 
     pub fn with_troops(troops: TroopTable) -> Self {
-        Battle { figures: Vec::new(), tick: 0, troops, cues: Cues::default() }
+        Battle {
+            figures: Vec::new(),
+            tick: 0,
+            troops,
+            cues: Cues::default(),
+            kills_by_troop: [[0; 11]; 2],
+        }
+    }
+
+    /// Credit `men` enemy casualties to `killer_troop` on `killer_side`.
+    /// Siege engine crew are excluded so the tallies count fighting troops slain.
+    pub fn record_kill(
+        &mut self,
+        killer_side: Side,
+        killer_troop: Troop,
+        victim_troop: Troop,
+        men: u32,
+    ) {
+        if men == 0 || victim_troop.is_siege() {
+            return;
+        }
+        let s = usize::from(killer_side != SIDE_A);
+        let t = killer_troop.index();
+        self.kills_by_troop[s][t] = self.kills_by_troop[s][t].saturating_add(men);
+    }
+
+    pub fn kills_by_troop(&self, side: Side) -> [u32; 11] {
+        self.kills_by_troop[usize::from(side != SIDE_A)]
     }
 
     pub fn add(&mut self, troop: Troop, side: Side, men: u16) -> Option<usize> {
@@ -80,8 +110,12 @@ impl Battle {
         for (me, other, (men, alive)) in [(i, o, before[0]), (o, i, before[1])] {
             let f = &self.figures[me];
             if f.men < men {
+                let lost = (men - f.men) as u32;
+                let victim_troop = f.troop;
+                let striker_side = self.figures[other].side;
                 let striker = self.figures[other].troop;
                 self.cues.melee_casualty(striker);
+                self.record_kill(striker_side, striker, victim_troop, lost);
             }
             let f = &self.figures[me];
             if alive && !f.is_alive() {

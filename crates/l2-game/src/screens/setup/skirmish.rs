@@ -82,12 +82,18 @@ pub fn scale_roster_to_points(
     let target = target_pts.clamp(200, 25_000);
     let mut out = [0i16; 11];
 
-    // 1. Scale siege engines sensibly (max 9 each, capped at ~25% of budget so infantry stays strong)
+    // 1. Keep siege engines tightly capped (~12-14% of budget, max 3 catapults / 1 tower / 2 rams
+    //    / 3 oil pots, max 500 engine pts for attackers) so the vast majority of points buy men!
     let mut engine_pts = 0i32;
     if is_castle {
         let base_total = strength_of(&base).max(1);
-        let ratio = target as f32 / base_total as f32;
-        let max_engine_pts = (target / 4).max(100);
+        let ratio = (target as f32 / base_total as f32).min(1.5);
+        let max_engine_pts = if is_defender {
+            ((target * 14) / 100).clamp(150, 450)
+        } else {
+            ((target * 14) / 100).clamp(100, 500)
+        };
+        let slot_cap = [0i32, 0, 0, 0, 0, 0, 0, 3, 1, 2, 3];
         for slot in 7..11 {
             let allowed = is_defender == (slot == 10);
             if !allowed {
@@ -97,11 +103,12 @@ pub fn scale_roster_to_points(
             if b <= 0 {
                 continue;
             }
-            let mut n = ((b as f32 * ratio).round() as i32).clamp(1, 9);
+            let cap = slot_cap[slot];
+            let mut n = ((b as f32 * ratio).round() as i32).clamp(1, cap);
             while n > 0 && engine_pts + n * STRENGTH_WEIGHT[slot] > max_engine_pts {
                 n -= 1;
             }
-            if n == 0 && b > 0 && engine_pts + STRENGTH_WEIGHT[slot] <= target - 100 {
+            if n == 0 && slot != 8 && b > 0 && engine_pts + STRENGTH_WEIGHT[slot] <= target - 150 {
                 n = 1;
             }
             out[slot] = n as i16;
