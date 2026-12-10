@@ -168,10 +168,89 @@ impl BattleRunner {
         false
     }
 
+    /// Build a lightweight, 100% deterministic per-cell traffic density map of living friendly
+    /// fighters' active routes so A* automatically spreads units across parallel bridge lanes,
+    /// wide breaches, and nearby twin crossings instead of queueing single-file down one side!
+    fn friendly_traffic_map(&self, i: usize) -> [u8; pathfind::CELLS] {
+        let mut flow = [0u8; pathfind::CELLS];
+        let side = self.fighters[i].side;
+        for (j, f) in self.fighters.iter().enumerate() {
+            if j == i || f.side != side || !self.is_alive(j) {
+                continue;
+            }
+            let cur_idx = f.y as usize * DIM + f.x as usize;
+            flow[cur_idx] = flow[cur_idx].saturating_add(1).min(8);
+
+            // Trace along the teammate's active waypoint chain (or direct march segment) up to 16 cells
+            let mut x = f.x as i32;
+            let mut y = f.y as i32;
+            let mut budget = 16usize;
+            if !f.path.is_empty() {
+                for wp in f.path.iter().rev() {
+                    let (tx, ty) = (wp.x as i32, wp.y as i32);
+                    while (x != tx || y != ty) && budget > 0 {
+                        let Some(fc) = facing_from_delta(tx - x, ty - y) else {
+                            break;
+                        };
+                        let (sx, sy) = FACING_DELTA[fc as usize];
+                        x = (x + sx).clamp(0, DIM as i32 - 1);
+                        y = (y + sy).clamp(0, DIM as i32 - 1);
+                        let idx = y as usize * DIM + x as usize;
+                        flow[idx] = flow[idx].saturating_add(1).min(8);
+                        budget -= 1;
+                    }
+                    if budget == 0 {
+                        break;
+                    }
+                }
+            } else if self.is_fighter_moving(j) {
+                let (tx, ty) = (f.target.0 as i32, f.target.1 as i32);
+                let mut steps = 8usize;
+                while (x != tx || y != ty) && steps > 0 {
+                    let Some(fc) = facing_from_delta(tx - x, ty - y) else {
+                        break;
+                    };
+                    let (sx, sy) = FACING_DELTA[fc as usize];
+                    x = (x + sx).clamp(0, DIM as i32 - 1);
+                    y = (y + sy).clamp(0, DIM as i32 - 1);
+                    let idx = y as usize * DIM + x as usize;
+                    flow[idx] = flow[idx].saturating_add(1).min(8);
+                    steps -= 1;
+                }
+            }
+        }
+        flow
+    }
+
+    /// Maximum friendly traffic `flow` encountered along the exact octant line from `start` to `dest`
+    /// (excluding `start` itself). Used so waypoint compression never collapses a less-congested
+    /// parallel bridge lane back onto the crowded lane!
+    fn direct_line_max_flow(&self, start: Pos, dest: Pos, flow: &[u8; pathfind::CELLS]) -> u8 {
+        let mut x = start.x as i32;
+        let mut y = start.y as i32;
+        let tx = dest.x as i32;
+        let ty = dest.y as i32;
+        let mut peak = 0u8;
+        for _ in 0..80 {
+            if x == tx && y == ty {
+                return peak;
+            }
+            let Some(fc) = facing_from_delta(tx - x, ty - y) else {
+                return peak;
+            };
+            let (sx, sy) = FACING_DELTA[fc as usize];
+            x = (x + sx).clamp(0, DIM as i32 - 1);
+            y = (y + sy).clamp(0, DIM as i32 - 1);
+            peak = peak.max(flow[y as usize * DIM + x as usize]);
+        }
+        peak
+    }
+
     /// Compress a raw cell-by-cell shortest path (`start -> ... -> dest`) into minimal turning
-    /// **waypoints** using line-of-sight pruning (`direct_line_valid`), then reverse so `pop()`
-    /// yields the very next waypoint cleanly!
-    fn compress_waypoints(&self, start: Pos, cells_fwd: &[Pos]) -> Vec<Pos> {
+    /// **waypoints** using line-of-sight pruning (`direct_line_valid`) while preserving parallel
+    /// lane choices around traffic congestion (`flow`), then reverse so `pop()` yields the next
+    /// waypoint cleanly!
+    fn compress_waypoints(&self, start: Pos, cells_fwd: &[Pos], flow: &[u8; pathfind::CELLS]) -> Vec<Pos> {
         if cells_fwd.len() <= 1 {
             return cells_fwd.to_vec();
         }
@@ -179,11 +258,16 @@ impl BattleRunner {
         let mut anchor = start;
         let mut idx = 0usize;
         while idx < cells_fwd.len() {
-            // Walk forward as far as a clean direct line exists from `anchor`
+            // Walk forward as far as a clean direct line exists from `anchor` without cutting
+            // into higher-congestion cells than the chosen lane!
             let mut farthest = idx;
+            let mut path_peak = flow[cells_fwd[idx].y as usize * DIM + cells_fwd[idx].x as usize];
             let limit = (idx + 14).min(cells_fwd.len());
             for j in (idx + 1)..limit {
-                if self.direct_line_valid(anchor, cells_fwd[j]) {
+                path_peak = path_peak.max(flow[cells_fwd[j].y as usize * DIM + cells_fwd[j].x as usize]);
+                if self.direct_line_valid(anchor, cells_fwd[j])
+                    && self.direct_line_max_flow(anchor, cells_fwd[j], flow) <= path_peak
+                {
                     farthest = j;
                 } else {
                     break;
@@ -197,12 +281,15 @@ impl BattleRunner {
         waypoints
     }
 
-    /// Fast, allocation-minimal 8-connected shortest-path A* over the 80x80 battlefield producing
-    /// compressed **waypoints**.
+    /// Fast, allocation-minimal 8-connected congestion-aware shortest-path A* over the 80x80
+    /// battlefield producing compressed **waypoints**.
     /// - Strictly respects `self.blocked` AND `can_step_cells` (stairs + rubble-as-stairs!).
-    /// - Distinguishes **moving** teammates (low cost `+5`, expected to clear momentarily on bridges)
-    ///   from **stationary** teammates (`+28` normally, `+95` when `avoid_stationary` is true so
-    ///   alternative routes are actively chosen when a path is expected to remain blocked!).
+    /// - Accounts for **planned teammate traffic** (`friendly_traffic_map`) so units crossing
+    ///   2-wide bridges, wide breaches, or twin crossings automatically spread double-file across
+    ///   parallel lanes instead of queueing single-file down one side!
+    /// - Distinguishes **moving** teammates (`+14`, encouraging adjacent parallel lanes while still
+    ///   queueing cleanly across truly 1-wide chokes) from **stationary** teammates (`+32` normally,
+    ///   `+95` when `avoid_stationary` is true so alternative routes are chosen around parked units).
     pub(crate) fn find_shortest_path(
         &self,
         i: usize,
@@ -232,6 +319,8 @@ impl BattleRunner {
         if self.blocked[di] && !allow_blocked_dest {
             return None;
         }
+
+        let flow = self.friendly_traffic_map(i);
 
         const INF: u16 = u16::MAX;
         const NONE: u16 = u16::MAX;
@@ -301,20 +390,25 @@ impl BattleRunner {
                     }
                 }
                 let occ_pen = if !is_goal {
-                    match self.occupant[n] {
+                    let direct_occ = match self.occupant[n] {
                         Some(o) if self.fighters[o as usize].side == side && o as usize != i => {
                             if self.is_fighter_moving(o as usize) {
-                                // Momentary moving blocker (e.g. unit crossing a bridge together!)
-                                5u16
+                                // Encourage shifting into an adjacent open parallel lane (`+8`)
+                                // while still queuing across a truly 1-wide choke!
+                                14u16
                             } else if avoid_stationary {
                                 // Expected to remain blocked -> strongly prefer alternative route!
                                 95u16
                             } else {
-                                28u16
+                                32u16
                             }
                         }
                         _ => 0,
-                    }
+                    };
+                    // Planned traffic congestion along teammates' waypoints (`+8` per planned
+                    // teammate, capped at `+40`), naturally load-balancing double-file bridges!
+                    let flow_pen = (flow[n] as u16).saturating_mul(8).min(40);
+                    direct_occ.max(flow_pen)
                 } else {
                     0
                 };
@@ -341,7 +435,7 @@ impl BattleRunner {
             cur = p as usize;
         }
         cells_rev.reverse();
-        Some(self.compress_waypoints(start, &cells_rev))
+        Some(self.compress_waypoints(start, &cells_rev, &flow))
     }
 
     /// As above, with the side-step withheld when `may_side_step` is false. No
@@ -523,15 +617,89 @@ impl BattleRunner {
     /// The **wait** is what makes the refusals mean anything: a man whose swap
     /// his own unit refuses stands a frame or two in formation and asks for no
     /// route.
+    /// Try stepping immediately into an open adjacent parallel lane (`dir ± 1` octant) when a
+    /// moving teammate is directly ahead (e.g. shifting into the open second lane of a 2-wide
+    /// bridge so soldiers cross double-file instead of waiting single-file!).
+    /// Re-plans congestion-aware waypoints from the new lane if our old waypoint sat on the
+    /// crowded lane right ahead so we keep marching straight down the open lane.
+    fn parallel_lane_step(&mut self, i: usize) -> bool {
+        let (x, y, troop, final_target, step_goal) = {
+            let f = &self.fighters[i];
+            let sg = f.path.last().map_or(f.target, |p| (p.x, p.y));
+            (f.x, f.y, f.troop, f.target, sg)
+        };
+        if troop.is_siege() {
+            return false;
+        }
+        let Some(dir) = facing_from_delta(step_goal.0 as i32 - x as i32, step_goal.1 as i32 - y as i32)
+        else {
+            return false;
+        };
+        let cur_dist = chebyshev(x as i16, y as i16, step_goal.0 as i16, step_goal.1 as i16);
+        let cur_idx = y as usize * DIM + x as usize;
+        let alt_dirs = if (i & 1) == 0 {
+            [(dir + 1) & 7, (dir + 7) & 7]
+        } else {
+            [(dir + 7) & 7, (dir + 1) & 7]
+        };
+        for d in alt_dirs {
+            let (dx, dy) = FACING_DELTA[d as usize];
+            let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+            if !(0..DIM as i32).contains(&nx) || !(0..DIM as i32).contains(&ny) {
+                continue;
+            }
+            if !self.side_step_cell_is_free(i, nx as usize, ny as usize) {
+                continue;
+            }
+            // Corner-cutting prevention on diagonal shifts
+            if dx != 0 && dy != 0 {
+                let c1 = y as usize * DIM + nx as usize;
+                let c2 = ny as usize * DIM + x as usize;
+                let ok1 = !self.blocked[c1] && self.can_step_cells(cur_idx, c1);
+                let ok2 = !self.blocked[c2] && self.can_step_cells(cur_idx, c2);
+                if !ok1 && !ok2 {
+                    continue;
+                }
+            }
+            let new_dist = chebyshev(nx as i16, ny as i16, step_goal.0 as i16, step_goal.1 as i16);
+            if new_dist > cur_dist {
+                continue;
+            }
+            let new_pos = Pos::new(nx as u8, ny as u8);
+            self.fighters[i].facing = d;
+            self.fighters[i].barred = 0;
+            self.enter(i, new_pos);
+            // If our remaining waypoint was right on the crowded lane (`<= 4` tiles away),
+            // re-plot from our new parallel lane so we glide straight down it instead of
+            // cutting back into the single-file queue!
+            let dest_pos = Pos::new(final_target.0, final_target.1);
+            if new_pos != dest_pos && !self.fighters[i].path.is_empty() && cur_dist <= 4 {
+                if let Some(replan) = self.find_shortest_path(i, new_pos, dest_pos, false) {
+                    if !replan.is_empty() {
+                        self.fighters[i].path = replan;
+                    }
+                }
+            }
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn friendly_step(&mut self, i: usize, other: usize) {
         if self.tactical_ai && self.is_alive(other) {
-            // 1. Momentary blockage (teammate is actively walking forward, e.g. unit crossing a
-            //    narrow bridge together!): PRESERVE our plotted waypoints and wait briefly!
-            if self.is_fighter_moving(other) && self.fighters[i].barred < 3 {
-                self.fighters[i].anim = Motion::Idle;
-                self.fighters[i].delay = 4 + ((i as u8) & 3);
-                self.fighters[i].barred = self.fighters[i].barred.saturating_add(1);
-                return;
+            // 1. Moving teammate directly ahead: FIRST check if an open adjacent parallel lane
+            //    exists (e.g. the second lane of a 2-wide bridge!) and slide into it immediately
+            //    to cross double-file! Only wait briefly if both parallel lanes are busy/walled.
+            if self.is_fighter_moving(other) {
+                if self.parallel_lane_step(i) {
+                    return;
+                }
+                if self.fighters[i].barred < 3 {
+                    self.fighters[i].anim = Motion::Idle;
+                    self.fighters[i].delay = 4 + ((i as u8) & 3);
+                    self.fighters[i].barred = self.fighters[i].barred.saturating_add(1);
+                    return;
+                }
             }
             // 2. Stationary teammate occupying our immediate destination (`<= 2` tiles away):
             //    settle cleanly in place so the soldier NEVER enters a 2-tile pacing loop!

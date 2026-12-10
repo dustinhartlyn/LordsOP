@@ -1314,3 +1314,90 @@ fn archers_move_into_range_hold_target_lock_until_dead_and_release_on_move() {
         "ordering archers to move to a new position without selecting a target must release the fire lock"
     );
 }
+
+#[test]
+fn unit_crosses_two_lane_bridge_double_file_instead_of_single_file() {
+    use l2_sim::terrain::{flag, id};
+
+    // Build an open-field map with a full-width river (`y = 36..=40`) and a realistic 4-wide
+    // bridge whose 2 inner columns (`x = 39`, `x = 40`) are walkable and outer railings
+    // (`x = 38`, `x = 41`) are impassable.
+    let mut field = blank_field();
+    for x in 1..79 {
+        for y in 36..=40 {
+            let c = &mut field.cells[y * 80 + x];
+            c.terrain = id::WATER;
+            c.flags |= flag::IMPASSABLE;
+        }
+    }
+    for y in 36..=40 {
+        for dx in 0..4usize {
+            let c = &mut field.cells[y * 80 + (38 + dx)];
+            c.terrain = 0;
+            c.gfx = 0x94 + dx as u8;
+            c.flags = if dx == 0 || dx == 3 { flag::IMPASSABLE } else { 0 };
+        }
+    }
+    // Deploy a 10-man human unit slightly to the WEST of the bridge (`x = 36, y = 45`) so naive
+    // A* would route all 10 soldiers single-file through the left lane (`x = 39`).
+    field.deploy_side0[0] = (36, 45);
+    field.deploy_side4[0] = (68, 12); // Distant enemy so no combat interferes
+
+    let mut runner = BattleRunner::deploy_in_session(
+        field,
+        None,
+        977,
+        Muster { troops: &[(Troop::Peasants, 2)], owner: 2, human: true, mercenaries: None },
+        Muster { troops: &[(Troop::Macemen, 10)], owner: 1, human: true, mercenaries: None },
+        None,
+        l2_sim::runner::Session::default(),
+    );
+    let macemen: Vec<usize> = (0..runner.fighters.len())
+        .filter(|&i| runner.sim.figures[runner.fighters[i].sim].side == SIDE_A)
+        .collect();
+    assert_eq!(macemen.len(), 10);
+    let owner = runner.sim.figures[runner.fighters[macemen[0]].sim].owner;
+    for &fi in &macemen {
+        runner.select_figure(fi, owner);
+    }
+    assert!(runner.order_selected(owner, 39, 30, None, false));
+
+    let mut used_left_lane = std::collections::BTreeSet::new();
+    let mut used_right_lane = std::collections::BTreeSet::new();
+    let mut double_file_ticks = 0usize;
+    for _ in 0..700 {
+        runner.step();
+        let mut left_on_bridge = false;
+        let mut right_on_bridge = false;
+        for &fi in &macemen {
+            let f = &runner.fighters[fi];
+            if (36..=40).contains(&f.y) {
+                if f.x == 39 {
+                    used_left_lane.insert(fi);
+                    left_on_bridge = true;
+                } else if f.x == 40 {
+                    used_right_lane.insert(fi);
+                    right_on_bridge = true;
+                }
+            }
+        }
+        if left_on_bridge && right_on_bridge {
+            double_file_ticks += 1;
+        }
+        if macemen.iter().all(|&fi| runner.fighters[fi].y <= 34) {
+            break;
+        }
+    }
+    let crossed = macemen.iter().filter(|&&fi| runner.fighters[fi].y <= 34).count();
+    assert_eq!(crossed, 10, "all 10 macemen must cross the bridge promptly (crossed={crossed}/10)");
+    assert!(
+        used_left_lane.len() >= 3 && used_right_lane.len() >= 3,
+        "soldiers must spread across BOTH lanes of the 2-wide bridge instead of queueing on one side (left={}, right={})",
+        used_left_lane.len(),
+        used_right_lane.len(),
+    );
+    assert!(
+        double_file_ticks >= 20,
+        "soldiers must actively cross side-by-side double-file on the bridge (double_file_ticks={double_file_ticks})"
+    );
+}
