@@ -1386,36 +1386,72 @@ pub(crate) fn castle_portrait(canvas: &mut Canvas, level: usize, x: i32, y: i32,
     frame(canvas, x, y, w, h, true);
 }
 
-/// Render one of the 4 painted AoE2 event illustrations from `events-quad.qoi` in `MovieScreen`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BattleCineKind {
-    FieldWin,
-    FieldLose,
-    CastleAssaultWin,
-    CastleAssaultLose,
-    SiegeDefenseWin,
-    SiegeDefenseLose,
-}
-
-fn battle_cine_kind(file: &str) -> BattleCineKind {
+/// Resolve a battle film filename (`bat_win1..5.smk`, `cas_los1..5.smk`, `sge_win1..5.smk`, etc.)
+/// into `(won, clip_idx in 0..5)`.
+///
+/// The canonical variant `1` for each banner prefix preserves the original themed pairing:
+/// - `bat_win1` / `bat_los1` -> Clip 0 (Field Victory / Field Defeat)
+/// - `cas_win1` / `cas_los1` -> Clip 1 (Castle Stormed / Assault Repulsed)
+/// - `sge_win1` / `sge_los1` -> Clip 2 (Castle Held / Castle Lost)
+/// Variants `2..=5` cover the full pool of 5 Victory and 5 Defeat multi-shot clips.
+pub(crate) fn battle_cine_slot(file: &str) -> (bool, usize) {
     let lower = file.to_ascii_lowercase();
-    if lower.starts_with("bat_win") {
-        BattleCineKind::FieldWin
-    } else if lower.starts_with("bat_los") {
-        BattleCineKind::FieldLose
-    } else if lower.starts_with("cas_win") {
-        BattleCineKind::CastleAssaultWin
-    } else if lower.starts_with("cas_los") {
-        BattleCineKind::CastleAssaultLose
-    } else if lower.starts_with("sge_win") {
-        BattleCineKind::SiegeDefenseWin
+    let won = lower.contains("_win");
+    let base = if lower.starts_with("cas_") {
+        1
+    } else if lower.starts_with("sge_") {
+        2
     } else {
-        BattleCineKind::SiegeDefenseLose
-    }
+        0
+    };
+    let digit = lower
+        .bytes()
+        .find(|b| b.is_ascii_digit())
+        .map_or(0usize, |b| (b - b'0').saturating_sub(1) as usize);
+    (won, (base + digit) % 5)
 }
 
-/// Render a smooth sub-pixel Ken Burns + atmospheric FX animated frame for one of the 6 realistic
-/// medieval battle victory/defeat cinematics directly into the 3x detail canvas.
+#[inline(always)]
+fn sample_bilerp(src: &art_pack::RawImage, cx0: f32, cy0: f32, cw: f32, ch: f32, u: f32, v: f32) -> [f32; 3] {
+    let sw = src.width;
+    let sh = src.height;
+    let rgba = &src.rgba;
+    let sx = (cx0 + u * cw).clamp(0.0, (sw - 1) as f32);
+    let sy = (cy0 + v * ch).clamp(0.0, (sh - 1) as f32);
+    let x0 = sx.floor() as usize;
+    let y0 = sy.floor() as usize;
+    let x1 = (x0 + 1).min(sw - 1);
+    let y1 = (y0 + 1).min(sh - 1);
+    let fx = sx - x0 as f32;
+    let fy = sy - y0 as f32;
+    let row0 = y0 * sw;
+    let row1 = y1 * sw;
+    let i00 = (row0 + x0) * 4;
+    let i10 = (row0 + x1) * 4;
+    let i01 = (row1 + x0) * 4;
+    let i11 = (row1 + x1) * 4;
+    let w00 = (1.0 - fx) * (1.0 - fy);
+    let w10 = fx * (1.0 - fy);
+    let w01 = (1.0 - fx) * fy;
+    let w11 = fx * fy;
+    [
+        rgba[i00] as f32 * w00
+            + rgba[i10] as f32 * w10
+            + rgba[i01] as f32 * w01
+            + rgba[i11] as f32 * w11,
+        rgba[i00 + 1] as f32 * w00
+            + rgba[i10 + 1] as f32 * w10
+            + rgba[i01 + 1] as f32 * w01
+            + rgba[i11 + 1] as f32 * w11,
+        rgba[i00 + 2] as f32 * w00
+            + rgba[i10 + 2] as f32 * w10
+            + rgba[i01 + 2] as f32 * w01
+            + rgba[i11 + 2] as f32 * w11,
+    ]
+}
+
+/// Render a smooth 2-shot crossfading Ken Burns + atmospheric FX animated frame for one of the
+/// 5 Victory or 5 Defeat realistic medieval battle cinematics directly into the 3x detail canvas.
 fn draw_battle_cinematic(
     canvas: &mut Canvas,
     file: &str,
@@ -1430,58 +1466,121 @@ fn draw_battle_cinematic(
     if !canvas.has_detail() || w <= 4 || h <= 4 {
         return false;
     }
-    let kind = battle_cine_kind(file);
-    let src = match kind {
-        BattleCineKind::FieldWin => art_pack::cine_bat_win(),
-        BattleCineKind::FieldLose => art_pack::cine_bat_los(),
-        BattleCineKind::CastleAssaultWin => art_pack::cine_cas_win(),
-        BattleCineKind::CastleAssaultLose => art_pack::cine_cas_los(),
-        BattleCineKind::SiegeDefenseWin => art_pack::cine_sge_win(),
-        BattleCineKind::SiegeDefenseLose => art_pack::cine_sge_los(),
+    let (won, clip_idx) = battle_cine_slot(file);
+    let (src_a, src_b) = art_pack::battle_cine_shots(won, clip_idx);
+
+    let total_f = total_frames.max(1) as f32;
+    let t = (frame_idx as f32 / total_f).clamp(0.0, 1.0);
+
+    // 2-shot timeline: Shot A plays 0.00..0.56, smooth dissolve 0.44..0.56, Shot B plays 0.44..1.00.
+    const XFADE_START: f32 = 0.44;
+    const XFADE_END: f32 = 0.56;
+    let smoothstep = |v: f32| {
+        let c = v.clamp(0.0, 1.0);
+        c * c * (3.0 - 2.0 * c)
+    };
+    let s_a = smoothstep(t / XFADE_END);
+    let s_b = smoothstep((t - XFADE_START) / (1.0 - XFADE_START));
+    let mix = smoothstep((t - XFADE_START) / (XFADE_END - XFADE_START));
+
+    // Per-clip Ken Burns crop rectangles for Shot A and Shot B: ((x0, y0, w, h) start -> end).
+    type CropPair = ((f32, f32, f32, f32), (f32, f32, f32, f32));
+    let (kb_a, kb_b): (CropPair, CropPair) = match (won, clip_idx) {
+        // V1: Field Triumph (Oak knights -> Golden-hour banner herald & war horn)
+        (true, 0) => (
+            ((0.00, 0.04, 0.85, 0.85), (0.08, 0.02, 0.92, 0.92)),
+            ((0.06, 0.04, 0.90, 0.90), (0.02, 0.00, 0.80, 0.80)),
+        ),
+        // V2: Keep Captured (Storming breach -> Planting lion banner atop stone parapet)
+        (true, 1) => (
+            ((0.00, 0.04, 1.00, 0.96), (0.09, 0.06, 0.82, 0.82)),
+            ((0.02, 0.08, 0.94, 0.92), (0.12, 0.00, 0.80, 0.80)),
+        ),
+        // V3: Castle Held (Battlement oil & archers -> High overlook of retreating siege)
+        (true, 2) => (
+            ((0.10, 0.08, 0.80, 0.80), (0.00, 0.00, 1.00, 1.00)),
+            ((0.00, 0.02, 0.96, 0.96), (0.10, 0.04, 0.82, 0.82)),
+        ),
+        // V4: Archers' Volley (Longbowmen loosing storm -> Cavalry riding past broken shields)
+        (true, 3) => (
+            ((0.00, 0.08, 0.88, 0.88), (0.12, 0.00, 0.88, 0.88)),
+            ((0.00, 0.06, 0.96, 0.94), (0.10, 0.02, 0.80, 0.80)),
+        ),
+        // V5: Victor's March (Sunset stone bridge march -> Firelit war pavilion royal toast)
+        (true, _) => (
+            ((0.00, 0.04, 0.92, 0.92), (0.10, 0.02, 0.84, 0.84)),
+            ((0.00, 0.02, 1.00, 0.96), (0.10, 0.05, 0.80, 0.80)),
+        ),
+        // D1: Field Defeat (Somber dusk survivors -> Pouring rain uphill retreat)
+        (false, 0) => (
+            ((0.00, 0.00, 1.00, 1.00), (0.10, 0.06, 0.80, 0.80)),
+            ((0.00, 0.04, 0.92, 0.92), (0.10, 0.02, 0.82, 0.82)),
+        ),
+        // D2: Assault Repulsed (Ladder tilt up walls -> Shattered charred ram in muddy moat)
+        (false, 1) => (
+            ((0.04, 0.14, 0.86, 0.86), (0.02, 0.00, 0.90, 0.90)),
+            ((0.08, 0.06, 0.84, 0.84), (0.00, 0.00, 1.00, 1.00)),
+        ),
+        // D3: Castle Lost (Breached burning courtyard -> Enemy marching under burning gatehouse)
+        (false, 2) => (
+            ((0.00, 0.02, 1.00, 0.96), (0.11, 0.05, 0.78, 0.78)),
+            ((0.02, 0.06, 0.96, 0.92), (0.10, 0.02, 0.80, 0.80)),
+        ),
+        // D4: Broken Shield Wall (Splintered shields & fog cavalry -> Cold twilight battered retreat)
+        (false, 3) => (
+            ((0.00, 0.06, 0.92, 0.92), (0.10, 0.02, 0.80, 0.80)),
+            ((0.00, 0.02, 1.00, 0.96), (0.09, 0.05, 0.82, 0.82)),
+        ),
+        // D5: Burning War Camp (Tight blazing pavilion -> Wide nightfall camp engulfed in flames)
+        (false, _) => (
+            ((0.02, 0.06, 0.94, 0.92), (0.10, 0.02, 0.82, 0.82)),
+            ((0.10, 0.08, 0.80, 0.80), (0.00, 0.00, 1.00, 1.00)),
+        ),
     };
 
-    let t = (frame_idx as f32 / total_frames.max(1) as f32).clamp(0.0, 1.0);
-    // Smoothstep easing for cinematic camera dolly/pan
-    let s = t * t * (3.0 - 2.0 * t);
+    let lerp = |a: f32, b: f32, k: f32| a + (b - a) * k;
+    let cx0_a = lerp(kb_a.0 .0, kb_a.1 .0, s_a) * src_a.width as f32;
+    let cy0_a = lerp(kb_a.0 .1, kb_a.1 .1, s_a) * src_a.height as f32;
+    let cw_a = lerp(kb_a.0 .2, kb_a.1 .2, s_a) * src_a.width as f32;
+    let ch_a = lerp(kb_a.0 .3, kb_a.1 .3, s_a) * src_a.height as f32;
 
-    // Per-scene Ken Burns start -> end crop rectangles (normalized fractions of 640x360)
-    let ((x0a, y0a, wa, ha), (x0b, y0b, wb, hb)) = match kind {
-        // Knights under oak -> pan right & widen to show marching host
-        BattleCineKind::FieldWin => ((0.00, 0.04, 0.84, 0.84), (0.08, 0.02, 0.92, 0.92)),
-        // Slow somber push-in toward the two battered survivors & smoke plume
-        BattleCineKind::FieldLose => ((0.00, 0.00, 1.00, 1.00), (0.10, 0.06, 0.80, 0.80)),
-        // Push in between trebuchets toward cheering soldiers entering the smoking breach
-        BattleCineKind::CastleAssaultWin => ((0.00, 0.04, 1.00, 0.96), (0.09, 0.06, 0.82, 0.82)),
-        // Tilt upward from the muddy ditch up the scaling ladders to the battlements
-        BattleCineKind::CastleAssaultLose => ((0.04, 0.14, 0.86, 0.86), (0.02, 0.00, 0.90, 0.90)),
-        // Pull back from the retreating army to frame the cheering archers & oil cauldrons
-        BattleCineKind::SiegeDefenseWin => ((0.10, 0.08, 0.80, 0.80), (0.00, 0.00, 1.00, 1.00)),
-        // Push in from the burning courtyard toward enemy horsemen riding through the breach
-        BattleCineKind::SiegeDefenseLose => ((0.00, 0.02, 1.00, 0.96), (0.11, 0.05, 0.78, 0.78)),
-    };
-
-    let lerp = |a: f32, b: f32| a + (b - a) * s;
-    let cx0 = lerp(x0a, x0b) * src.width as f32;
-    let cy0 = lerp(y0a, y0b) * src.height as f32;
-    let cw = lerp(wa, wb) * src.width as f32;
-    let ch = lerp(ha, hb) * src.height as f32;
+    let cx0_b = lerp(kb_b.0 .0, kb_b.1 .0, s_b) * src_b.width as f32;
+    let cy0_b = lerp(kb_b.0 .1, kb_b.1 .1, s_b) * src_b.height as f32;
+    let cw_b = lerp(kb_b.0 .2, kb_b.1 .2, s_b) * src_b.width as f32;
+    let ch_b = lerp(kb_b.0 .3, kb_b.1 .3, s_b) * src_b.height as f32;
 
     let pw = (w as usize) * SCALE;
     let ph = (h as usize) * SCALE;
     let mut buf = vec![0u8; pw * ph * 4];
-    let sw = src.width;
-    let sh = src.height;
-    let rgba = &src.rgba;
 
-    // Cinematic fade-in over first 14 frames + subtle warm/flicker pulse for fire scenes
+    // Smooth fade-in at start + gentle fade-out at end
     let fade_in = ((frame_idx as f32 + 2.0) / 14.0).clamp(0.15, 1.0);
-    let flicker = match kind {
-        BattleCineKind::SiegeDefenseLose | BattleCineKind::SiegeDefenseWin => {
-            1.0 + 0.035 * (frame_idx as f32 * 0.52).sin()
-                + 0.02 * (frame_idx as f32 * 1.17).cos()
+    let fade_out = ((total_f - frame_idx as f32) / 16.0).clamp(0.25, 1.0);
+    let fade = fade_in * fade_out;
+
+    // Shot-aware fire flicker & storm lightning flash
+    let ft = frame_idx as f32;
+    let fire_weight = match (won, clip_idx) {
+        (true, 1) => 0.35 * (1.0 - mix),
+        (true, 2) => 0.85 * (1.0 - mix),
+        (true, 4) => 0.85 * mix,
+        (false, 2) => 1.0,
+        (false, 4) => 1.15,
+        _ => 0.0,
+    };
+    let warm = 1.0 + fire_weight * (0.042 * (ft * 0.52).sin() + 0.024 * (ft * 1.17).cos());
+    // Brief cold distant lightning flash during D1 Shot B (rainy retreat)
+    let lightning = if !won && clip_idx == 0 && mix > 0.5 {
+        let phase = (frame_idx as usize) % 67;
+        if phase == 14 || phase == 17 {
+            0.22 * mix
+        } else if phase == 15 {
+            0.34 * mix
+        } else {
+            0.0
         }
-        BattleCineKind::CastleAssaultWin => 1.0 + 0.018 * (frame_idx as f32 * 0.45).sin(),
-        _ => 1.0,
+    } else {
+        0.0
     };
 
     let inv_pw = 1.0 / pw as f32;
@@ -1489,68 +1588,47 @@ fn draw_battle_cinematic(
 
     for py in 0..ph {
         let v = (py as f32 + 0.5) * inv_ph;
-        let sy = (cy0 + v * ch).clamp(0.0, (sh - 1) as f32);
-        let y0 = sy.floor() as usize;
-        let y1 = (y0 + 1).min(sh - 1);
-        let fy = sy - y0 as f32;
-        let row0 = y0 * sw;
-        let row1 = y1 * sw;
         let vy = (v - 0.5) * 2.0;
         let vig_y = vy * vy;
         let dst_row = py * pw;
 
         for px in 0..pw {
             let u = (px as f32 + 0.5) * inv_pw;
-            let sx = (cx0 + u * cw).clamp(0.0, (sw - 1) as f32);
-            let x0 = sx.floor() as usize;
-            let x1 = (x0 + 1).min(sw - 1);
-            let fx = sx - x0 as f32;
-
-            let i00 = (row0 + x0) * 4;
-            let i10 = (row0 + x1) * 4;
-            let i01 = (row1 + x0) * 4;
-            let i11 = (row1 + x1) * 4;
-
-            let w00 = (1.0 - fx) * (1.0 - fy);
-            let w10 = fx * (1.0 - fy);
-            let w01 = (1.0 - fx) * fy;
-            let w11 = fx * fy;
-
-            let r = rgba[i00] as f32 * w00
-                + rgba[i10] as f32 * w10
-                + rgba[i01] as f32 * w01
-                + rgba[i11] as f32 * w11;
-            let g = rgba[i00 + 1] as f32 * w00
-                + rgba[i10 + 1] as f32 * w10
-                + rgba[i01 + 1] as f32 * w01
-                + rgba[i11 + 1] as f32 * w11;
-            let b = rgba[i00 + 2] as f32 * w00
-                + rgba[i10 + 2] as f32 * w10
-                + rgba[i01 + 2] as f32 * w01
-                + rgba[i11 + 2] as f32 * w11;
+            let [r, g, b] = if mix <= 0.001 {
+                sample_bilerp(src_a, cx0_a, cy0_a, cw_a, ch_a, u, v)
+            } else if mix >= 0.999 {
+                sample_bilerp(src_b, cx0_b, cy0_b, cw_b, ch_b, u, v)
+            } else {
+                let ca = sample_bilerp(src_a, cx0_a, cy0_a, cw_a, ch_a, u, v);
+                let cb = sample_bilerp(src_b, cx0_b, cy0_b, cw_b, ch_b, u, v);
+                let inv_m = 1.0 - mix;
+                [
+                    ca[0] * inv_m + cb[0] * mix,
+                    ca[1] * inv_m + cb[1] * mix,
+                    ca[2] * inv_m + cb[2] * mix,
+                ]
+            };
 
             let vx = (u - 0.5) * 2.0;
             let vig = (1.0 - 0.22 * (vx * vx + vig_y).min(1.6)).clamp(0.62, 1.0);
-            let gain = fade_in * vig;
-            let warm = if matches!(
-                kind,
-                BattleCineKind::SiegeDefenseLose | BattleCineKind::SiegeDefenseWin
-            ) {
-                flicker
-            } else {
-                1.0
-            };
+            let gain = fade * vig;
 
             let o = (dst_row + px) * 4;
-            buf[o] = (r * gain * warm).clamp(0.0, 255.0) as u8;
-            buf[o + 1] = (g * gain * (0.5 + 0.5 * warm)).clamp(0.0, 255.0) as u8;
-            buf[o + 2] = (b * gain).clamp(0.0, 255.0) as u8;
+            let lr = r * gain * warm + lightning * 195.0;
+            let lg = g * gain * (0.5 + 0.5 * warm) + lightning * 212.0;
+            let lb = b * gain + lightning * 245.0;
+            buf[o] = lr.clamp(0.0, 255.0) as u8;
+            buf[o + 1] = lg.clamp(0.0, 255.0) as u8;
+            buf[o + 2] = lb.clamp(0.0, 255.0) as u8;
             buf[o + 3] = 255;
         }
     }
 
-    // Stamp real-time atmospheric particles (drifting smoke plumes, embers, golden sun motes, arrows)
+    // Soft radial glow/smoke/ember particle stamper
     let stamp_glow = |buf: &mut [u8], fx: f32, fy: f32, rad: f32, col: [u8; 3], alpha: f32| {
+        if alpha <= 0.005 {
+            return;
+        }
         let cx = (fx * pw as f32) as i32;
         let cy = (fy * ph as f32) as i32;
         let r_i = (rad * ph as f32).ceil() as i32;
@@ -1572,7 +1650,7 @@ fn draw_battle_cinematic(
                 if d2 >= 1.0 {
                     continue;
                 }
-                let fall = (1.0 - d2) * (1.0 - d2) * alpha * fade_in;
+                let fall = (1.0 - d2) * (1.0 - d2) * alpha * fade;
                 let o = (row + px as usize) * 4;
                 buf[o] = (buf[o] as f32 * (1.0 - fall) + col[0] as f32 * fall) as u8;
                 buf[o + 1] = (buf[o + 1] as f32 * (1.0 - fall) + col[1] as f32 * fall) as u8;
@@ -1581,94 +1659,290 @@ fn draw_battle_cinematic(
         }
     };
 
-    let ft = frame_idx as f32;
-    match kind {
-        BattleCineKind::FieldWin => {
-            // Sunlit golden dust motes & gentle sunlit breeze shimmer
-            for i in 0..22 {
+    // Crisp anti-aliased line streak stamper for pouring rain & flying arrow volleys
+    let stamp_streak = |buf: &mut [u8], x0f: f32, y0f: f32, dx_f: f32, dy_f: f32, col: [u8; 3], alpha: f32| {
+        if alpha <= 0.005 {
+            return;
+        }
+        let steps = ((dx_f.abs() * pw as f32).max(dy_f.abs() * ph as f32) as i32).clamp(4, 48);
+        let a_base = alpha * fade;
+        for s_i in 0..=steps {
+            let k = s_i as f32 / steps as f32;
+            let px = ((x0f + dx_f * k) * pw as f32) as i32;
+            let py = ((y0f + dy_f * k) * ph as f32) as i32;
+            if px < 1 || py < 1 || px >= pw as i32 - 1 || py >= ph as i32 - 1 {
+                continue;
+            }
+            let taper = (1.0 - (k - 0.5).abs() * 1.6).clamp(0.15, 1.0) * a_base;
+            for ox in 0..=1 {
+                let o = (py as usize * pw + (px + ox) as usize) * 4;
+                let a = if ox == 0 { taper } else { taper * 0.45 };
+                buf[o] = (buf[o] as f32 * (1.0 - a) + col[0] as f32 * a) as u8;
+                buf[o + 1] = (buf[o + 1] as f32 * (1.0 - a) + col[1] as f32 * a) as u8;
+                buf[o + 2] = (buf[o + 2] as f32 * (1.0 - a) + col[2] as f32 * a) as u8;
+            }
+        }
+    };
+
+    let wa = 1.0 - mix;
+    let wb = mix;
+    match (won, clip_idx) {
+        // V1: Field Triumph — sunlit golden dust motes across both shots
+        (true, 0) => {
+            for i in 0..24 {
                 let seed = i as f32 * 1.73 + 0.3;
-                let px = (seed * 0.37 + ft * 0.0022 + (ft * 0.03 + seed).sin() * 0.02).fract();
+                let px = (seed * 0.37 + ft * 0.0024 + (ft * 0.03 + seed).sin() * 0.02).fract();
                 let py = (seed * 0.61 - ft * 0.0009 + 10.0).fract() * 0.85;
                 let pulse = 0.25 + 0.25 * (ft * 0.08 + seed * 3.0).sin();
                 stamp_glow(&mut buf, px, py, 0.010, [255, 240, 186], pulse);
             }
         }
-        BattleCineKind::FieldLose => {
-            // Rising smoky haze plumes & drifting twilight embers
-            for i in 0..10 {
-                let p = (i as f32 * 0.11 + ft * 0.0055).fract();
-                let px = 0.64 + p * 0.14 + (p * 5.0 + i as f32).sin() * 0.025;
-                let py = 0.48 - p * 0.46;
-                stamp_glow(&mut buf, px, py, 0.045 + p * 0.075, [48, 42, 40], (1.0 - p) * 0.30);
-            }
-            for i in 0..18 {
-                let p = (i as f32 * 0.19 + ft * 0.011).fract();
-                let px = 0.58 + (i as f32 * 1.9).sin() * 0.12 + p * 0.15;
-                let py = 0.55 - p * 0.50;
-                stamp_glow(&mut buf, px, py, 0.007, [255, 168, 74], (1.0 - p) * 0.65);
-            }
-        }
-        BattleCineKind::CastleAssaultWin => {
-            // Billowing breach smoke & celebration embers
-            for i in 0..14 {
-                let p = (i as f32 * 0.09 + ft * 0.006).fract();
-                let px = 0.50 + (i as f32 * 2.1).sin() * 0.09 + p * 0.12;
-                let py = 0.50 - p * 0.48;
-                stamp_glow(&mut buf, px, py, 0.05 + p * 0.08, [168, 164, 160], (1.0 - p) * 0.26);
-            }
-            for i in 0..24 {
-                let p = (i as f32 * 0.13 + ft * 0.014).fract();
-                let px = 0.20 + (i as f32 * 0.31).fract() * 0.60 + (ft * 0.06 + i as f32).sin() * 0.02;
-                let py = 0.65 - p * 0.58;
-                stamp_glow(&mut buf, px, py, 0.007, [255, 194, 88], (1.0 - p) * 0.72);
-            }
-        }
-        BattleCineKind::CastleAssaultLose => {
-            // Falling dust/smoke clouds & streaking defender arrows
-            for i in 0..12 {
-                let p = (i as f32 * 0.12 + ft * 0.008).fract();
-                let px = 0.25 + (i as f32 * 0.29).fract() * 0.55 + p * 0.06;
-                let py = 0.22 + p * 0.65;
-                stamp_glow(&mut buf, px, py, 0.045 + p * 0.04, [145, 138, 128], (1.0 - p) * 0.24);
-            }
-            for i in 0..16 {
-                let p = (i as f32 * 0.17 + ft * 0.022).fract();
-                let px = 0.75 - p * 0.55 + (i as f32 * 0.13).fract() * 0.25;
-                let py = 0.15 + p * 0.72;
-                stamp_glow(&mut buf, px, py, 0.006, [242, 224, 180], (1.0 - p) * 0.62);
-            }
-        }
-        BattleCineKind::SiegeDefenseWin => {
-            // Rising steam from boiling-oil cauldrons + warm sunset embers
-            for &(bx, by) in &[(0.15f32, 0.76f32), (0.86, 0.76)] {
-                for i in 0..7 {
-                    let p = (i as f32 * 0.15 + ft * 0.009).fract();
-                    let px = bx + (p * 4.0 + i as f32).sin() * 0.025 + p * 0.04;
-                    let py = by - p * 0.34;
-                    stamp_glow(&mut buf, px, py, 0.030 + p * 0.045, [215, 206, 195], (1.0 - p) * 0.28);
+        // V2: Keep Captured — breach smoke & celebration embers -> parapet smoke wisps & sunlit specks
+        (true, 1) => {
+            if wa > 0.01 {
+                for i in 0..14 {
+                    let p = (i as f32 * 0.09 + ft * 0.006).fract();
+                    let px = 0.50 + (i as f32 * 2.1).sin() * 0.09 + p * 0.12;
+                    let py = 0.50 - p * 0.48;
+                    stamp_glow(&mut buf, px, py, 0.05 + p * 0.08, [168, 164, 160], (1.0 - p) * 0.26 * wa);
                 }
-                for i in 0..8 {
-                    let p = (i as f32 * 0.18 + ft * 0.017).fract();
-                    let px = bx + (i as f32 * 2.3).sin() * 0.03;
-                    let py = by + 0.04 - p * 0.22;
-                    stamp_glow(&mut buf, px, py, 0.007, [255, 152, 52], (1.0 - p) * 0.80);
+                for i in 0..22 {
+                    let p = (i as f32 * 0.13 + ft * 0.014).fract();
+                    let px = 0.20 + (i as f32 * 0.31).fract() * 0.60 + (ft * 0.06 + i as f32).sin() * 0.02;
+                    let py = 0.65 - p * 0.58;
+                    stamp_glow(&mut buf, px, py, 0.007, [255, 194, 88], (1.0 - p) * 0.72 * wa);
+                }
+            }
+            if wb > 0.01 {
+                for i in 0..10 {
+                    let p = (i as f32 * 0.13 + ft * 0.005).fract();
+                    let px = 0.12 + p * 0.24 + (p * 4.0 + i as f32).sin() * 0.02;
+                    let py = 0.74 - p * 0.52;
+                    stamp_glow(&mut buf, px, py, 0.045 + p * 0.07, [182, 180, 178], (1.0 - p) * 0.24 * wb);
+                }
+                for i in 0..18 {
+                    let seed = i as f32 * 2.11 + 0.4;
+                    let px = (seed * 0.43 + ft * 0.003).fract();
+                    let py = (seed * 0.71 - ft * 0.0012 + 10.0).fract() * 0.78;
+                    stamp_glow(&mut buf, px, py, 0.009, [255, 232, 168], 0.35 * wb);
                 }
             }
         }
-        BattleCineKind::SiegeDefenseLose => {
-            // Blazing cottage firelight, heavy rising dark smoke & glowing fire embers
-            for &(fx, fy) in &[(0.28f32, 0.44f32), (0.81, 0.46), (0.14, 0.82)] {
-                for i in 0..8 {
-                    let p = (i as f32 * 0.13 + ft * 0.008).fract();
-                    let px = fx + p * 0.09 + (p * 5.0 + i as f32).sin() * 0.02;
-                    let py = fy - p * 0.42;
-                    stamp_glow(&mut buf, px, py, 0.042 + p * 0.065, [34, 30, 28], (1.0 - p) * 0.36);
+        // V3: Castle Held — boiling-oil steam & brazier embers -> morning valley fog & smoldering siege engines
+        (true, 2) => {
+            if wa > 0.01 {
+                for &(bx, by) in &[(0.15f32, 0.76f32), (0.86, 0.76)] {
+                    for i in 0..7 {
+                        let p = (i as f32 * 0.15 + ft * 0.009).fract();
+                        let px = bx + (p * 4.0 + i as f32).sin() * 0.025 + p * 0.04;
+                        let py = by - p * 0.34;
+                        stamp_glow(&mut buf, px, py, 0.030 + p * 0.045, [215, 206, 195], (1.0 - p) * 0.28 * wa);
+                    }
+                    for i in 0..8 {
+                        let p = (i as f32 * 0.18 + ft * 0.017).fract();
+                        let px = bx + (i as f32 * 2.3).sin() * 0.03;
+                        let py = by + 0.04 - p * 0.22;
+                        stamp_glow(&mut buf, px, py, 0.007, [255, 152, 52], (1.0 - p) * 0.80 * wa);
+                    }
+                }
+            }
+            if wb > 0.01 {
+                for i in 0..12 {
+                    let p = (i as f32 * 0.11 + ft * 0.005).fract();
+                    let px = 0.22 + (i as f32 * 1.4).sin() * 0.10 + p * 0.10;
+                    let py = 0.38 - p * 0.32;
+                    stamp_glow(&mut buf, px, py, 0.04 + p * 0.06, [204, 202, 194], (1.0 - p) * 0.26 * wb);
+                }
+                for i in 0..16 {
+                    let seed = i as f32 * 1.9 + 0.2;
+                    let px = (seed * 0.31 + ft * 0.0018).fract();
+                    let py = 0.08 + (seed * 0.53).fract() * 0.40;
+                    stamp_glow(&mut buf, px, py, 0.009, [255, 236, 180], 0.32 * wb);
+                }
+            }
+        }
+        // V4: Archers' Volley — streaking arrow clouds arcing skyward -> golden sunset dust over cavalry
+        (true, 3) => {
+            if wa > 0.01 {
+                for i in 0..26 {
+                    let p = (i as f32 * 0.17 + ft * 0.028).fract();
+                    let sx = 0.28 + (i as f32 * 0.23).fract() * 0.42 + p * 0.36;
+                    let sy = 0.46 + (i as f32 * 0.37).fract() * 0.16 - p * 0.44;
+                    stamp_streak(&mut buf, sx, sy, 0.036, -0.026, [36, 32, 28], (1.0 - p * 0.5) * 0.72 * wa);
+                }
+                for i in 0..14 {
+                    let seed = i as f32 * 1.61;
+                    let px = (seed * 0.41 + ft * 0.003).fract();
+                    let py = (seed * 0.57).fract() * 0.85;
+                    stamp_glow(&mut buf, px, py, 0.010, [255, 236, 182], 0.26 * wa);
+                }
+            }
+            if wb > 0.01 {
+                for i in 0..24 {
+                    let seed = i as f32 * 1.83 + 0.5;
+                    let px = (seed * 0.39 + ft * 0.0032).fract();
+                    let py = 0.20 + (seed * 0.67 - ft * 0.001 + 10.0).fract() * 0.70;
+                    stamp_glow(&mut buf, px, py, 0.011, [255, 214, 136], 0.34 * wb);
+                }
+            }
+        }
+        // V5: Victor's March — crimson sunset shimmer on river -> candle/brazier sparks in royal tent
+        (true, _) => {
+            if wa > 0.01 {
+                for i in 0..20 {
+                    let seed = i as f32 * 1.37 + 0.1;
+                    let px = (seed * 0.47 + ft * 0.002).fract();
+                    let py = 0.68 + (seed * 0.53).fract() * 0.28;
+                    let pulse = 0.18 + 0.22 * (ft * 0.12 + seed * 4.0).sin();
+                    stamp_glow(&mut buf, px, py, 0.018, [255, 168, 86], pulse * wa);
+                }
+            }
+            if wb > 0.01 {
+                for i in 0..22 {
+                    let p = (i as f32 * 0.14 + ft * 0.012).fract();
+                    let px = if i % 2 == 0 {
+                        0.08 + (i as f32 * 1.7).sin() * 0.05
+                    } else {
+                        0.45 + (i as f32 * 2.3).sin() * 0.16
+                    };
+                    let py = 0.78 - p * 0.58;
+                    stamp_glow(&mut buf, px, py, 0.007, [255, 198, 92], (1.0 - p) * 0.68 * wb);
+                }
+            }
+        }
+        // D1: Field Defeat — smoky dusk embers -> pouring rain streaks + cold distant lightning
+        (false, 0) => {
+            if wa > 0.01 {
+                for i in 0..10 {
+                    let p = (i as f32 * 0.11 + ft * 0.0055).fract();
+                    let px = 0.64 + p * 0.14 + (p * 5.0 + i as f32).sin() * 0.025;
+                    let py = 0.48 - p * 0.46;
+                    stamp_glow(&mut buf, px, py, 0.045 + p * 0.075, [48, 42, 40], (1.0 - p) * 0.30 * wa);
+                }
+                for i in 0..18 {
+                    let p = (i as f32 * 0.19 + ft * 0.011).fract();
+                    let px = 0.58 + (i as f32 * 1.9).sin() * 0.12 + p * 0.15;
+                    let py = 0.55 - p * 0.50;
+                    stamp_glow(&mut buf, px, py, 0.007, [255, 168, 74], (1.0 - p) * 0.65 * wa);
+                }
+            }
+            if wb > 0.01 {
+                for i in 0..46 {
+                    let seed = i as f32 * 1.29 + 0.17;
+                    let p = (seed * 0.31 + ft * 0.045).fract();
+                    let rx = (seed * 0.73 - p * 0.16 + 10.0).fract();
+                    let ry = p * 1.05 - 0.05;
+                    stamp_streak(&mut buf, rx, ry, -0.024, 0.085, [190, 206, 224], 0.36 * wb);
+                }
+            }
+        }
+        // D2: Assault Repulsed — falling wall dust & defender arrows -> driving drizzle & smoldering ram
+        (false, 1) => {
+            if wa > 0.01 {
+                for i in 0..12 {
+                    let p = (i as f32 * 0.12 + ft * 0.008).fract();
+                    let px = 0.25 + (i as f32 * 0.29).fract() * 0.55 + p * 0.06;
+                    let py = 0.22 + p * 0.65;
+                    stamp_glow(&mut buf, px, py, 0.045 + p * 0.04, [145, 138, 128], (1.0 - p) * 0.24 * wa);
+                }
+                for i in 0..18 {
+                    let p = (i as f32 * 0.17 + ft * 0.025).fract();
+                    let px = 0.78 - p * 0.58 + (i as f32 * 0.13).fract() * 0.22;
+                    let py = 0.12 + p * 0.76;
+                    stamp_streak(&mut buf, px, py, -0.026, 0.032, [238, 224, 186], (1.0 - p * 0.4) * 0.62 * wa);
+                }
+            }
+            if wb > 0.01 {
+                for i in 0..10 {
+                    let p = (i as f32 * 0.13 + ft * 0.006).fract();
+                    let px = 0.62 + (i as f32 * 1.5).sin() * 0.12 + p * 0.08;
+                    let py = 0.66 - p * 0.44;
+                    stamp_glow(&mut buf, px, py, 0.04 + p * 0.06, [152, 158, 166], (1.0 - p) * 0.26 * wb);
+                }
+                for i in 0..38 {
+                    let seed = i as f32 * 1.43 + 0.11;
+                    let p = (seed * 0.37 + ft * 0.042).fract();
+                    let rx = (seed * 0.67 - p * 0.12 + 10.0).fract();
+                    let ry = p * 1.05 - 0.05;
+                    stamp_streak(&mut buf, rx, ry, -0.018, 0.075, [186, 200, 214], 0.30 * wb);
+                }
+            }
+        }
+        // D3: Castle Lost — blazing courtyard inferno -> burning stone gatehouse nightfall & rising sparks
+        (false, 2) => {
+            if wa > 0.01 {
+                for &(fx, fy) in &[(0.28f32, 0.44f32), (0.81, 0.46), (0.14, 0.82)] {
+                    for i in 0..8 {
+                        let p = (i as f32 * 0.13 + ft * 0.008).fract();
+                        let px = fx + p * 0.09 + (p * 5.0 + i as f32).sin() * 0.02;
+                        let py = fy - p * 0.42;
+                        stamp_glow(&mut buf, px, py, 0.042 + p * 0.065, [34, 30, 28], (1.0 - p) * 0.36 * wa);
+                    }
+                    for i in 0..10 {
+                        let p = (i as f32 * 0.11 + ft * 0.018).fract();
+                        let px = fx + (i as f32 * 2.7 + ft * 0.04).sin() * 0.05;
+                        let py = fy + 0.05 - p * 0.45;
+                        stamp_glow(&mut buf, px, py, 0.008, [255, 138, 38], (1.0 - p) * 0.85 * wa);
+                    }
+                }
+            }
+            if wb > 0.01 {
+                for &(fx, fy) in &[(0.28f32, 0.24f32), (0.68, 0.22), (0.50, 0.56)] {
+                    for i in 0..7 {
+                        let p = (i as f32 * 0.14 + ft * 0.009).fract();
+                        let px = fx + p * 0.06 + (p * 4.5 + i as f32).sin() * 0.02;
+                        let py = fy - p * 0.34;
+                        stamp_glow(&mut buf, px, py, 0.045 + p * 0.06, [28, 24, 24], (1.0 - p) * 0.38 * wb);
+                    }
+                    for i in 0..12 {
+                        let p = (i as f32 * 0.13 + ft * 0.020).fract();
+                        let px = fx + (i as f32 * 2.1 + ft * 0.05).sin() * 0.09;
+                        let py = fy + 0.12 - p * 0.50;
+                        stamp_glow(&mut buf, px, py, 0.008, [255, 150, 42], (1.0 - p) * 0.88 * wb);
+                    }
+                }
+            }
+        }
+        // D4: Broken Shield Wall — drifting silver fog banks -> cold mist drizzle & fading smoke
+        (false, 3) => {
+            if wa > 0.01 {
+                for i in 0..14 {
+                    let p = (i as f32 * 0.14 + ft * 0.0045).fract();
+                    let px = p * 1.2 - 0.1;
+                    let py = 0.28 + (i as f32 * 0.37).fract() * 0.50;
+                    stamp_glow(&mut buf, px, py, 0.095, [196, 206, 214], (1.0 - (p - 0.5).abs() * 1.8).max(0.0) * 0.24 * wa);
+                }
+            }
+            if wb > 0.01 {
+                for i in 0..34 {
+                    let seed = i as f32 * 1.53 + 0.21;
+                    let p = (seed * 0.29 + ft * 0.038).fract();
+                    let rx = (seed * 0.63 - p * 0.14 + 10.0).fract();
+                    let ry = p * 1.05 - 0.05;
+                    stamp_streak(&mut buf, rx, ry, -0.020, 0.072, [176, 192, 210], 0.28 * wb);
                 }
                 for i in 0..10 {
-                    let p = (i as f32 * 0.11 + ft * 0.018).fract();
-                    let px = fx + (i as f32 * 2.7 + ft * 0.04).sin() * 0.05;
-                    let py = fy + 0.05 - p * 0.45;
-                    stamp_glow(&mut buf, px, py, 0.008, [255, 138, 38], (1.0 - p) * 0.85);
+                    let p = (i as f32 * 0.13 + ft * 0.005).fract();
+                    let px = 0.18 + (i as f32 * 1.7).sin() * 0.15 + p * 0.10;
+                    let py = 0.52 - p * 0.44;
+                    stamp_glow(&mut buf, px, py, 0.05 + p * 0.06, [66, 72, 82], (1.0 - p) * 0.24 * wb);
+                }
+            }
+        }
+        // D5: Burning War Camp — intense pavilion flames & swirling spark storm across both shots
+        (false, _) => {
+            for &(fx, fy) in &[(0.22f32, 0.52f32), (0.76, 0.48), (0.52, 0.62)] {
+                for i in 0..7 {
+                    let p = (i as f32 * 0.15 + ft * 0.008).fract();
+                    let px = fx + p * 0.08 + (p * 5.0 + i as f32).sin() * 0.025;
+                    let py = fy - p * 0.46;
+                    stamp_glow(&mut buf, px, py, 0.048 + p * 0.07, [30, 26, 24], (1.0 - p) * 0.36);
+                }
+                for i in 0..13 {
+                    let p = (i as f32 * 0.11 + ft * 0.021).fract();
+                    let px = fx + (i as f32 * 2.5 + ft * 0.05).sin() * 0.10 + p * 0.08;
+                    let py = fy + 0.10 - p * 0.58;
+                    stamp_glow(&mut buf, px, py, 0.008, [255, 146, 36], (1.0 - p) * 0.90);
                 }
             }
         }

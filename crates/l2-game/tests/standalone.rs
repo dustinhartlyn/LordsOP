@@ -795,3 +795,95 @@ fn royal_castle_reduced_points_custom_archers_and_crossbowman_deploy_exact_troop
     assert_eq!(deployed[l2_sim::Troop::Oil.index()], 0, "battlefield must have 0 Oil Pots");
     assert_eq!(live.runner.men_of_side(l2_sim::SIDE_A), 7, "exact total fighting men must match setup");
 }
+
+#[test]
+fn ten_multishot_battle_cinematics_and_random_rotation() {
+    use l2_game::movie::{standalone_battle_film, Film, Reel};
+    use l2_game::screens::movie::MovieScreen;
+
+    let platform = Platform::builder().build().unwrap();
+    let assets = Assets::load_original(&platform.vfs).unwrap();
+    let mut game = Game::new(7);
+    let dump_dir = std::env::var("L2_DUMP_MULTISHOT").ok();
+
+    // 1. Verify randomized 5-clip shuffled-bag rotation for both Victory and Defeat:
+    //    - Each 5-draw cycle visits all 5 clips {0,1,2,3,4} exactly once
+    //    - No back-to-back repeats across 25 draws (even across bag reshuffles)
+    //    - Different entropy seeds yield different randomized orderings
+    for won in [true, false] {
+        let mut reel = Reel::default();
+        let mut prev = None;
+        for cycle in 0..5 {
+            let mut seen = [false; 5];
+            for step in 0..5 {
+                let entropy = ((cycle * 13 + step * 7 + 1) as u64).wrapping_mul(0x517C_C1B7_2722_0A95);
+                let clip = reel.next_random_battle_clip(won, entropy);
+                assert!(clip < 5, "clip index out of range: {clip}");
+                assert!(!seen[clip], "clip {clip} repeated inside 5-clip bag (won={won}, cycle={cycle})");
+                if let Some(p) = prev {
+                    assert_ne!(clip, p, "back-to-back repeat of clip {clip} (won={won})");
+                }
+                seen[clip] = true;
+                prev = Some(clip);
+            }
+            assert!(seen.iter().all(|&s| s), "all 5 clips must play in each bag");
+        }
+
+        let mut r_a = Reel::default();
+        let mut r_b = Reel::default();
+        let seq_a: Vec<usize> = (0..5).map(|i| r_a.next_random_battle_clip(won, 0x1111 + i)).collect();
+        let seq_b: Vec<usize> = (0..5).map(|i| r_b.next_random_battle_clip(won, 0x9999_BEEF + i)).collect();
+        assert_ne!(seq_a, seq_b, "different seeds must produce distinct randomized clip orders");
+    }
+
+    // 2. Verify all 5 Victory and 5 Defeat multi-shot clips render cleanly across Shot A,
+    //    the mid-clip crossfade dissolve, and Shot B, with visibly distinct frames!
+    let render_at = |file: &'static str, frame_target: usize, game: &mut Game| -> Vec<u8> {
+        let mut mv = MovieScreen::new(Film::Battle { file });
+        for _ in 0..=frame_target {
+            let mut ctx = Ctx { game, assets: &assets };
+            assert_eq!(mv.update(&mut ctx), Transition::Stay);
+        }
+        let mut canvas = Canvas::new(640, 480);
+        canvas.enable_sharp();
+        canvas.enable_detail();
+        {
+            let ctx = Ctx { game, assets: &assets };
+            mv.draw(&ctx, &mut canvas);
+        }
+        let scale = l2_view::detail::SCALE;
+        let mut rgba = vec![0u8; 640 * scale * 480 * scale * 4];
+        canvas.to_rgba_at(&assets.palette, scale, &mut rgba);
+        rgba
+    };
+
+    let mut shot_a_hashes = Vec::new();
+    let mut shot_b_hashes = Vec::new();
+    for (won, banner, prefix) in [(true, 0usize, "win"), (false, 1usize, "los")] {
+        for clip_idx in 0..5 {
+            let file = standalone_battle_film(banner, clip_idx);
+            let fa = render_at(file, 36, &mut game);
+            let fm = render_at(file, 130, &mut game);
+            let fb = render_at(file, 204, &mut game);
+            assert_ne!(fa, fm, "{prefix}{} must transition into crossfade", clip_idx + 1);
+            assert_ne!(fm, fb, "{prefix}{} must complete crossfade into Shot B", clip_idx + 1);
+            assert_ne!(fa, fb, "{prefix}{} Shot A and Shot B must be visually distinct", clip_idx + 1);
+            if won {
+                shot_a_hashes.push(fa.clone());
+                shot_b_hashes.push(fb.clone());
+            }
+            if let Some(dir) = &dump_dir {
+                let scale = l2_view::detail::SCALE;
+                dump_rgba_ppm(640 * scale, 480 * scale, &fa, dir, &format!("{prefix}{}_a", clip_idx + 1));
+                dump_rgba_ppm(640 * scale, 480 * scale, &fb, dir, &format!("{prefix}{}_b", clip_idx + 1));
+            }
+        }
+    }
+    // All 5 Victory clips must be pairwise distinct in both Shot A and Shot B.
+    for i in 0..5 {
+        for j in (i + 1)..5 {
+            assert_ne!(shot_a_hashes[i], shot_a_hashes[j], "Victory clip {} and {} Shot A collided", i + 1, j + 1);
+            assert_ne!(shot_b_hashes[i], shot_b_hashes[j], "Victory clip {} and {} Shot B collided", i + 1, j + 1);
+        }
+    }
+}

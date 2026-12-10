@@ -21,6 +21,16 @@ pub struct Reel {
     /// which is the difference between `Smk_OnFinished` running and not. The
     /// battlefield reads it for `if (g_screenId == 0x2B) DAT_00568470 = 5001`.
     pub finished: Option<Film>,
+    /// Shuffled 5-clip bag for standalone Victory cinematics (avoids repeats until all 5 play).
+    win_bag: [u8; 5],
+    win_pos: u8,
+    win_last: u8,
+    /// Shuffled 5-clip bag for standalone Defeat cinematics (avoids repeats until all 5 play).
+    los_bag: [u8; 5],
+    los_pos: u8,
+    los_last: u8,
+    /// Monotonic counter mixed into shuffle entropy so rapid back-to-back calls stay varied.
+    shuffle_seq: u32,
 }
 
 impl Reel {
@@ -41,6 +51,46 @@ impl Reel {
             self.battle = 0;
         }
         take
+    }
+
+    /// Pick the next randomized clip index (`0..5`) for standalone Victory (`won = true`) or
+    /// Defeat (`won = false`) cinematics using a Fisher-Yates shuffled 5-clip bag so all 5 clips
+    /// rotate randomly without ever repeating back-to-back across reshuffles.
+    pub fn next_random_battle_clip(&mut self, won: bool, entropy: u64) -> usize {
+        self.shuffle_seq = self.shuffle_seq.wrapping_add(1);
+        let seq = self.shuffle_seq as u64;
+        let (bag, pos, last) = if won {
+            (&mut self.win_bag, &mut self.win_pos, &mut self.win_last)
+        } else {
+            (&mut self.los_bag, &mut self.los_pos, &mut self.los_last)
+        };
+        if *pos == 0 || *pos >= 5 {
+            *bag = [0, 1, 2, 3, 4];
+            let mut s = entropy
+                ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ if won { 0xA076_1D64_78BD_642F } else { 0xE703_7ED1_A0B4_28DB };
+            let next_u64 = |state: &mut u64| -> u64 {
+                *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut z = *state;
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                z ^ (z >> 31)
+            };
+            for i in (1..5).rev() {
+                let j = (next_u64(&mut s) as usize) % (i + 1);
+                bag.swap(i, j);
+            }
+            // Never repeat the last played clip immediately after a bag reshuffle.
+            if *last > 0 && bag[0] == *last - 1 {
+                let swap_idx = 1 + (next_u64(&mut s) as usize % 4);
+                bag.swap(0, swap_idx);
+            }
+            *pos = 0;
+        }
+        let clip = bag[*pos as usize];
+        *pos += 1;
+        *last = clip + 1;
+        clip as usize
     }
 
     pub fn take_finished(&mut self) -> Option<Film> {

@@ -150,6 +150,27 @@ pub const BATTLE_FILMS: [[&str; 4]; 6] = [
     ["sge_los1.smk", "sge_los2.smk", "sge_los1.smk", "sge_los2.smk"],
 ];
 
+/// Standalone multi-shot cinematic filenames: 5 distinct Victory clips and 5 distinct Defeat clips
+/// per outcome banner prefix (`bat_*`, `cas_*`, `sge_*`), rotated randomly without back-to-back repeats.
+pub const STANDALONE_BATTLE_FILMS: [[&str; 5]; 6] = [
+    ["bat_win1.smk", "bat_win2.smk", "bat_win3.smk", "bat_win4.smk", "bat_win5.smk"],
+    ["bat_los1.smk", "bat_los2.smk", "bat_los3.smk", "bat_los4.smk", "bat_los5.smk"],
+    ["cas_win1.smk", "cas_win2.smk", "cas_win3.smk", "cas_win4.smk", "cas_win5.smk"],
+    ["cas_los1.smk", "cas_los2.smk", "cas_los3.smk", "cas_los4.smk", "cas_los5.smk"],
+    ["sge_win1.smk", "sge_win2.smk", "sge_win3.smk", "sge_win4.smk", "sge_win5.smk"],
+    ["sge_los1.smk", "sge_los2.smk", "sge_los3.smk", "sge_los4.smk", "sge_los5.smk"],
+];
+
+/// Resolve a `(banner, clip_idx in 0..5)` pair into the matching filename in
+/// [`STANDALONE_BATTLE_FILMS`] so the banner prefix (`bat_win`/`cas_win`/`sge_win`/etc.) stays
+/// accurate while the visual clip selector resolves cleanly to `clip_idx % 5`.
+pub fn standalone_battle_film(banner: usize, clip_idx: usize) -> &'static str {
+    let row = banner.min(5);
+    let base = (row / 2) % 3;
+    let slot = (clip_idx % 5 + 5 - base) % 5;
+    STANDALONE_BATTLE_FILMS[row][slot]
+}
+
 /// `s_bat_win5_smk_004d93f8` — the same shape, taken when `DAT_0057A0F0` is
 /// set: the third battle mode, which is the only reach of `bat_win5`,
 /// `bat_win6`, `bat_los5`, `bat_los6`, `cas_win3` and `cas_los3` — the six

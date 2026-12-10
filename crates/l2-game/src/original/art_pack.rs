@@ -1021,18 +1021,47 @@ static PROP_SIEGE_TOWER: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-siege-tower.qoi")));
 static PROP_GATE_WRECKAGE: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-gate-wreckage.qoi")));
-static CINE_BAT_WIN: LazyLock<RawImage> =
-    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-bat-win.qoi")));
-static CINE_BAT_LOS: LazyLock<RawImage> =
-    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-bat-los.qoi")));
-static CINE_CAS_WIN: LazyLock<RawImage> =
-    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-cas-win.qoi")));
-static CINE_CAS_LOS: LazyLock<RawImage> =
-    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-cas-los.qoi")));
-static CINE_SGE_WIN: LazyLock<RawImage> =
-    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-sge-win.qoi")));
-static CINE_SGE_LOS: LazyLock<RawImage> =
-    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-sge-los.qoi")));
+static CINE_WIN1_A: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-win1-a.qoi")));
+static CINE_WIN1_B: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-win1-b.qoi")));
+static CINE_WIN2_A: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-win2-a.qoi")));
+static CINE_WIN2_B: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-win2-b.qoi")));
+static CINE_WIN3_A: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-win3-a.qoi")));
+static CINE_WIN3_B: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-win3-b.qoi")));
+static CINE_WIN4_A: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-win4-a.qoi")));
+static CINE_WIN4_B: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-win4-b.qoi")));
+static CINE_WIN5_A: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-win5-a.qoi")));
+static CINE_WIN5_B: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-win5-b.qoi")));
+
+static CINE_LOS1_A: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-los1-a.qoi")));
+static CINE_LOS1_B: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-los1-b.qoi")));
+static CINE_LOS2_A: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-los2-a.qoi")));
+static CINE_LOS2_B: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-los2-b.qoi")));
+static CINE_LOS3_A: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-los3-a.qoi")));
+static CINE_LOS3_B: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-los3-b.qoi")));
+static CINE_LOS4_A: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-los4-a.qoi")));
+static CINE_LOS4_B: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-los4-b.qoi")));
+static CINE_LOS5_A: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-los5-a.qoi")));
+static CINE_LOS5_B: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/cine-los5-b.qoi")));
 
 #[allow(dead_code)]
 pub(crate) fn grass() -> &'static Texture { &TEX_GRASS }
@@ -1092,9 +1121,19 @@ pub(crate) fn prop_siege_ram() -> &'static RawImage { &PROP_SIEGE_RAM }
 pub(crate) fn prop_siege_ram_log() -> &'static RawImage { &PROP_SIEGE_RAM_LOG }
 pub(crate) fn prop_siege_tower() -> &'static RawImage { &PROP_SIEGE_TOWER }
 pub(crate) fn prop_gate_wreckage() -> &'static RawImage { &PROP_GATE_WRECKAGE }
-pub(crate) fn cine_bat_win() -> &'static RawImage { &CINE_BAT_WIN }
-pub(crate) fn cine_bat_los() -> &'static RawImage { &CINE_BAT_LOS }
-pub(crate) fn cine_cas_win() -> &'static RawImage { &CINE_CAS_WIN }
-pub(crate) fn cine_cas_los() -> &'static RawImage { &CINE_CAS_LOS }
-pub(crate) fn cine_sge_win() -> &'static RawImage { &CINE_SGE_WIN }
-pub(crate) fn cine_sge_los() -> &'static RawImage { &CINE_SGE_LOS }
+/// Return `(shot_a, shot_b)` for one of the 5 Victory (`won = true`) or 5 Defeat (`won = false`)
+/// multi-shot battle cinematics.
+pub(crate) fn battle_cine_shots(won: bool, clip_idx: usize) -> (&'static RawImage, &'static RawImage) {
+    match (won, clip_idx % 5) {
+        (true, 0) => (&CINE_WIN1_A, &CINE_WIN1_B),
+        (true, 1) => (&CINE_WIN2_A, &CINE_WIN2_B),
+        (true, 2) => (&CINE_WIN3_A, &CINE_WIN3_B),
+        (true, 3) => (&CINE_WIN4_A, &CINE_WIN4_B),
+        (true, _) => (&CINE_WIN5_A, &CINE_WIN5_B),
+        (false, 0) => (&CINE_LOS1_A, &CINE_LOS1_B),
+        (false, 1) => (&CINE_LOS2_A, &CINE_LOS2_B),
+        (false, 2) => (&CINE_LOS3_A, &CINE_LOS3_B),
+        (false, 3) => (&CINE_LOS4_A, &CINE_LOS4_B),
+        (false, _) => (&CINE_LOS5_A, &CINE_LOS5_B),
+    }
+}

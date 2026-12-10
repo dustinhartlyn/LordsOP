@@ -120,7 +120,7 @@ impl MovieScreen {
             Some(p) => State::Playing(Box::new(p)),
             None if ctx.assets.is_original() => match crate::original::tableau_rect(self.film) {
                 Some((x, y, w, h)) => {
-                    let total = if matches!(self.film, Film::Battle { .. }) { 210 } else { 150 };
+                    let total = if matches!(self.film, Film::Battle { .. }) { 260 } else { 150 };
                     State::Illustrated { x, y, w, h, frame: 0, total }
                 }
                 None => State::Failed,

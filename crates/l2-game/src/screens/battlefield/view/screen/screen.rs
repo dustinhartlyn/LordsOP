@@ -317,8 +317,21 @@ impl Screen for BattlefieldScreen {
             // to keep, not this arm's.
             if ctx.game.prefs.animations && decides {
                 if let Some(banner) = ctx.game.battle.as_deref().map(|l| outcome_banner(ctx.game, l)) {
-                    let take = ctx.game.films.next_battle() as usize;
-                    let file = crate::movie::BATTLE_FILMS[banner.min(5)][take];
+                    let file = if ctx.assets.is_original() {
+                        let won = banner % 2 == 0;
+                        let tick = ctx.game.battle.as_deref().map_or(0u64, |l| l.runner.sim.tick as u64);
+                        let now_ns = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0u64, |d| d.as_nanos() as u64);
+                        let clip = ctx.game.films.next_random_battle_clip(
+                            won,
+                            now_ns ^ tick.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                        );
+                        crate::movie::standalone_battle_film(banner, clip)
+                    } else {
+                        let take = ctx.game.films.next_battle() as usize;
+                        crate::movie::BATTLE_FILMS[banner.min(5)][take]
+                    };
                     return Transition::Push(ScreenId::Movie(crate::movie::Film::Battle { file }));
                 }
             }
