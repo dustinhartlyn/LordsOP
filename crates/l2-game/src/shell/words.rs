@@ -50,8 +50,8 @@ pub(super) fn caption(group: usize, i: usize) -> &'static str {
         71 => at(&["Castle charter", "Timber stockade", "Motte and bailey", "Stone keep", "Curtain castle", "Crown citadel", "Stone required", "Timber required", "Construction takes", "to finish", "", "Quarters for", "troops", "are stationed here.", "View the garrison", "Begin building", "Tax yield bonus", "Seasons", "Still needed", "An enemy garrison holds this castle."], i),
         72 => at(&["Send a gift", "Write a compliment", "Send a rebuke", "Propose an alliance", "End an alliance", "Ask for help", "Request a county", "Relations", "Allied", "At war", "Gift for", "Compliment to", "Rebuke for", "Alliance offer to", "End alliance with", "Request help from", "Request land from", "Send", "Gift amount", "Select a county to defend", "Select a county to request", "Defend", "Request", "Last gift"], i),
         73 => at(&["Population of", "Previous season", "Births", "Deaths", "Recruits", "Departures to", "New arrivals", "This season", "Recorded peak", "people", "No departures.", "No arrivals."], i),
-        74 => at(&["Unassigned", "Grain fields", "Cattle pastures", "Dairy work", "Reclamation", "Iron mining", "Stone quarry", "Woodcutting", "Castle works", "Forge"], i),
-        75 => at(&["Choose an item on the workbench to change production."], i),
+        74 => at(&["Unassigned", "Grain farming", "Cattle farming", "Field reclamation", "Castle building", "Iron mining", "Stone quarry", "Woodcutting", "Blacksmith", "Peasants"], i),
+        75 => at(&["Click a weapon or armour icon to change production."], i),
         80 => at(&["The enemy is in sight", "Choose whether to command your forces on the field.", "The enemy advances", "You may fight in person or let the officers decide.", "The walls are under threat", "Choose whether to command the defence yourself.", "Siege lines are drawn", "Take command of the assault or delegate it to your captains."], i),
         81 => match i { 0 => "The field is decided", 8 => "The siege is decided", _ => "" },
         82 => at(

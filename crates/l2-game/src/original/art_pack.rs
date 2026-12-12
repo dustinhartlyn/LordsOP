@@ -975,6 +975,7 @@ static UI_SHIELDS: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_b
 static ROOM_HALL: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_bytes!("art/room-hall.qoi")));
 static ROOM_ARMOURY: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_bytes!("art/room-armoury.qoi")));
 static ROOM_MERCHANT: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_bytes!("art/room-merchant.qoi")));
+static VILLAGE_PANORAMA: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_bytes!("art/village-panorama.qoi")));
 static EVENTS_QUAD: LazyLock<RawImage> = LazyLock::new(|| RawImage::qoi(include_bytes!("art/events-quad.qoi")));
 
 static SOLDIERS_PARTS: LazyLock<RawImage> =
@@ -1088,6 +1089,7 @@ pub(crate) fn ui_shields() -> &'static RawImage { &UI_SHIELDS }
 pub(crate) fn room_hall() -> &'static RawImage { &ROOM_HALL }
 pub(crate) fn room_armoury() -> &'static RawImage { &ROOM_ARMOURY }
 pub(crate) fn room_merchant() -> &'static RawImage { &ROOM_MERCHANT }
+pub(crate) fn village_panorama() -> &'static RawImage { &VILLAGE_PANORAMA }
 pub(crate) fn events_quad() -> &'static RawImage { &EVENTS_QUAD }
 
 pub(crate) fn soldiers_parts() -> &'static RawImage { &SOLDIERS_PARTS }

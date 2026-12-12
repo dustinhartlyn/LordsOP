@@ -887,3 +887,164 @@ fn ten_multishot_battle_cinematics_and_random_rotation() {
         }
     }
 }
+
+#[test]
+fn campaign_fields_village_and_blacksmith_ui() {
+    use l2_game::screens::info::{InfoScreen, Target};
+    use l2_game::screens::job::{JobScreen, BLACKSMITH};
+    use l2_game::screens::map::MapScreen;
+    use l2_game::screens::village::VillageScreen;
+    use l2_kingdom::field::terrain as ft;
+    use l2_kingdom::map::flags;
+
+    let platform = Platform::builder().build().unwrap();
+    let assets = Assets::load_original(&platform.vfs).unwrap();
+    let settings = l2_game::victory::Campaign::new(l2_game::victory::Track::First)
+        .current()
+        .unwrap()
+        .settings(Default::default());
+    let mut game = l2_game::scenario::new_game(
+        &assets,
+        0,
+        &settings,
+        1,
+        1,
+        0x51EED,
+        l2_kingdom::tables::Tables::default(),
+    )
+    .unwrap();
+
+    let county_id = game.selected;
+    let dump_dir = std::env::var("L2_DUMP_CAMPAIGN_UI").ok();
+
+    let render_screen = |scr: &mut dyn Screen, base_map: Option<&mut MapScreen>, game: &mut Game| -> Vec<u8> {
+        let mut canvas = Canvas::new(640, 480);
+        canvas.enable_sharp();
+        canvas.enable_detail();
+        {
+            let ctx = Ctx { game, assets: &assets };
+            if let Some(m) = base_map {
+                m.draw(&ctx, &mut canvas);
+            }
+            scr.draw(&ctx, &mut canvas);
+        }
+        let scale = l2_view::detail::SCALE;
+        let mut rgba = vec![0u8; 640 * scale * 480 * scale * 4];
+        canvas.to_rgba_at(&assets.palette, scale, &mut rgba);
+        rgba
+    };
+
+    // Find a farmland tile in the player's county and ensure we have visible Barren + Pasture + Fallow + Wheat tiles
+    let mut map_scr = MapScreen::new();
+    {
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        map_scr.update(&mut ctx);
+    }
+    let player_fields: Vec<usize> = (0..game.kingdom.campaign.map.flags.len())
+        .filter(|&i| {
+            game.kingdom.campaign.map.county[i] == county_id
+                && (game.kingdom.campaign.map.flags[i] & flags::FARMLAND != 0)
+        })
+        .collect();
+    assert!(!player_fields.is_empty(), "player starting county must have farmland tiles");
+    // Ensure visible fields in Dyfed include Barren (WASTE) right next to Pastures so we verify both on-screen!
+    let fallow_tiles: Vec<usize> = player_fields
+        .iter()
+        .copied()
+        .filter(|&i| game.kingdom.campaign.map.terrain[i] == ft::FALLOW)
+        .take(3)
+        .collect();
+    let barren_tile = fallow_tiles.first().copied().unwrap_or(player_fields[0]);
+    for &t in &fallow_tiles {
+        game.kingdom.campaign.map.terrain[t] = ft::WASTE;
+    }
+    game.kingdom.campaign.map.terrain[barren_tile] = ft::WASTE;
+
+    let scale = l2_view::detail::SCALE;
+    let region_hash = |rgba: &[u8], x0: i32, y0: i32, w: i32, h: i32| -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let stride = 640 * scale;
+        for py in (y0 as usize * scale)..((y0 + h) as usize * scale) {
+            for px in (x0 as usize * scale)..((x0 + w) as usize * scale) {
+                let o = (py * stride + px) * 4;
+                for &b in &rgba[o..o + 3] {
+                    hash ^= u64::from(b);
+                    hash = hash.wrapping_mul(0x100_0000_01b3);
+                }
+            }
+        }
+        hash
+    };
+
+    let px_map = render_screen(&mut map_scr, None, &mut game);
+
+    // 2. Barren field info panel: left "Reclaim" button and right "Barren" button MUST look completely different!
+    let mut info_barren = InfoScreen::new(Target::Tile(barren_tile));
+    let px_barren = render_screen(&mut info_barren, Some(&mut map_scr), &mut game);
+    let reclaim_btn_hash = region_hash(&px_barren, 304, 371, 48, 48);
+    let barren_btn_hash = region_hash(&px_barren, 368, 371, 48, 48);
+    assert_ne!(
+        reclaim_btn_hash, barren_btn_hash,
+        "barren field Reclaim and Barren buttons must display distinct icons"
+    );
+
+    // 3. Village screen: top panorama must be rich painterly art (high color variance, not a flat stub)!
+    let mut village = VillageScreen::new(county_id);
+    let px_village = render_screen(&mut village, Some(&mut map_scr), &mut game);
+    let mut unique_cols = std::collections::HashSet::new();
+    let stride = 640 * scale;
+    for py in ((105 * scale)..(180 * scale)).step_by(3) {
+        for px in ((80 * scale)..(410 * scale)).step_by(3) {
+            let o = (py * stride + px) * 4;
+            unique_cols.insert((px_village[o] >> 3, px_village[o + 1] >> 3, px_village[o + 2] >> 3));
+        }
+    }
+    assert!(
+        unique_cols.len() > 80,
+        "village panorama must render rich painterly terrain rather than a flat stub (unique quantized colors={})",
+        unique_cols.len()
+    );
+
+    // 4. Blacksmith screen: all 6 stations must have pairwise-distinct icons and clicking each switches production!
+    let mut smithy = JobScreen::new(county_id, BLACKSMITH);
+    let px_smithy = render_screen(&mut smithy, Some(&mut map_scr), &mut game);
+    let mut badge_hashes = Vec::new();
+    for st in &l2_game::screens::job::STANDALONE_SMITHY_STATIONS {
+        badge_hashes.push(region_hash(
+            &px_smithy,
+            st.badge.0 + 3,
+            st.badge.1 + 3,
+            l2_game::screens::job::SMITHY_BADGE_SZ - 6,
+            l2_game::screens::job::SMITHY_BADGE_SZ - 6,
+        ));
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        smithy.handle(
+            Event::Click {
+                x: st.badge.0 + l2_game::screens::job::SMITHY_BADGE_SZ / 2,
+                y: st.badge.1 + l2_game::screens::job::SMITHY_BADGE_SZ / 2,
+            },
+            &mut ctx,
+        );
+        assert_eq!(
+            ctx.game.kingdom.counties[county_id as usize].weapon_type,
+            st.weapon,
+            "clicking {} station must switch blacksmith production",
+            st.label
+        );
+    }
+    for i in 0..badge_hashes.len() {
+        for j in (i + 1)..badge_hashes.len() {
+            assert_ne!(
+                badge_hashes[i], badge_hashes[j],
+                "blacksmith weapon stations {i} and {j} must display distinct weapon/armour icons"
+            );
+        }
+    }
+
+    if let Some(dir) = &dump_dir {
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_map, dir, "01_campaign_map");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_barren, dir, "02_barren_field_info");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_village, dir, "03_village_screen");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_smithy, dir, "04_blacksmith_screen");
+    }
+}

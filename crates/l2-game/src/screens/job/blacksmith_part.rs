@@ -79,6 +79,89 @@ pub fn weapon_at(x: i32, y: i32) -> Option<usize> {
     })
 }
 
+/// One clickable weapon/armour station aligned directly beside the painted item in `room-armoury.qoi`
+/// (480×360 chamber drawn at `(0, 24)`).
+#[derive(Clone, Copy)]
+pub struct StandaloneSmithyStation {
+    pub weapon: usize,
+    pub icon: usize,
+    pub label: &'static str,
+    /// Top-left `(x, y)` of the `38×38` gilded weapon/armour medallion.
+    pub badge: (i32, i32),
+    /// Compact dark-oak/gold label pill `(x, y, w, h)` beneath the medallion.
+    pub pill: Rect,
+    /// Full clickable region covering BOTH the painted item on the wall/rack and its icon badge.
+    pub hit: Rect,
+}
+
+pub const SMITHY_BADGE_SZ: i32 = 38;
+
+/// Six cleanly organized stations in weapon-index order (`0=Crossbow, 1=Mace, 2=Sword, 3=Pike, 4=Bow, 5=Armour`),
+/// each pairing its exact unique `ui-icons.qoi` emblem beside the matching weapon/armour painted in `room-armoury.qoi`.
+pub const STANDALONE_SMITHY_STATIONS: [StandaloneSmithyStation; l2_kingdom::tables::WEAPON_TYPE_COUNT] = [
+    // 0: Crossbow — beside the two crossbows mounted on the rear stone wall under the shields
+    StandaloneSmithyStation {
+        weapon: 0,
+        icon: 17,
+        label: "Crossbow",
+        badge: (265, 118),
+        pill: Rect::new(250, 158, 68, 16),
+        hit: Rect::new(244, 114, 82, 84),
+    },
+    // 1: Mace — beside the heavy maces/axes in the rear center weapon rack
+    StandaloneSmithyStation {
+        weapon: 1,
+        icon: 16,
+        label: "Mace",
+        badge: (265, 240),
+        pill: Rect::new(258, 280, 52, 16),
+        hit: Rect::new(244, 202, 82, 98),
+    },
+    // 2: Sword — beside the upright steel longswords in the right floor rack
+    StandaloneSmithyStation {
+        weapon: 2,
+        icon: 18,
+        label: "Sword",
+        badge: (382, 244),
+        pill: Rect::new(374, 284, 54, 16),
+        hit: Rect::new(364, 224, 88, 80),
+    },
+    // 3: Pike — beside the tall gleaming halberds & pikes lining the left stone wall
+    StandaloneSmithyStation {
+        weapon: 3,
+        icon: 14,
+        label: "Pike",
+        badge: (66, 146),
+        pill: Rect::new(60, 186, 50, 16),
+        hit: Rect::new(52, 128, 72, 88),
+    },
+    // 4: Bow — beside the tall staves & bows mounted on the upper right stone wall
+    StandaloneSmithyStation {
+        weapon: 4,
+        icon: 15,
+        label: "Bow",
+        badge: (416, 148),
+        pill: Rect::new(411, 188, 48, 16),
+        hit: Rect::new(398, 138, 74, 72),
+    },
+    // 5: Armour — beside the gleaming full-plate steel armour stands on the left-center floor
+    StandaloneSmithyStation {
+        weapon: 5,
+        icon: 19,
+        label: "Armour",
+        badge: (146, 240),
+        pill: Rect::new(136, 280, 58, 16),
+        hit: Rect::new(124, 178, 86, 122),
+    },
+];
+
+pub fn standalone_weapon_at(x: i32, y: i32) -> Option<usize> {
+    STANDALONE_SMITHY_STATIONS
+        .iter()
+        .find(|st| st.hit.contains(x, y) || st.pill.contains(x, y))
+        .map(|st| st.weapon)
+}
+
 const SMITHY_SHEET: &str = "Smithy.pl8";
 const SMITHY_AT: (i32, i32) = (0, 0x18);
 
@@ -182,27 +265,69 @@ pub(super) fn blacksmith(pen: &Pen, ctx: &Ctx, canvas: &mut Canvas, c: &County, 
 
     if a.original && canvas.has_detail() {
         let _ = crate::original::ui_chrome::room_backdrop(canvas, SMITHY_SHEET);
-        // Crisp beveled weapon selection badges over the painted smithy chamber
-        let weapon_icons = [10, 7, 7, 7, 10, 10];
-        for (i, &(x0, y0, x1, y1)) in WEAPON_HOTSPOTS.iter().enumerate() {
-            let (dx, dy) = HOTSPOT_ORIGIN;
-            let active = i == weapon;
-            let (bx, by, bw, bh) = (x0 + dx + 4, y0 + dy + 4, (x1 - x0 - 8).max(24), (y1 - y0 - 8).max(24));
+        // Subtle animated firelight pulse over the left forge hearth
+        let pulse = ((forge as f32 * 0.58).sin() * 0.5 + 0.5) * 18.0;
+        crate::original::ui_chrome::rule(
+            canvas,
+            0,
+            210,
+            82,
+            72,
+            [255, 148, 48, (14.0 + pulse) as u8],
+        );
+
+        // Place each unique weapon/armour medallion & crisp label pill directly beside its painted item
+        for st in &STANDALONE_SMITHY_STATIONS {
+            let active = st.weapon == weapon;
+            let (bx, by) = st.badge;
+            crate::original::ui_chrome::shadow(canvas, bx, by, SMITHY_BADGE_SZ, SMITHY_BADGE_SZ);
             if active {
-                crate::original::ui_chrome::rule(canvas, bx, by, bw, bh, [218, 174, 84, 52]);
-                crate::original::ui_chrome::frame(canvas, bx, by, bw, bh, true);
-            } else {
-                crate::original::ui_chrome::frame(canvas, bx, by, bw, bh, false);
+                // Radiant golden selection halo around the currently forged weapon/armour
+                crate::original::ui_chrome::rule(
+                    canvas,
+                    bx - 4,
+                    by - 4,
+                    SMITHY_BADGE_SZ + 8,
+                    SMITHY_BADGE_SZ + 8,
+                    [246, 198, 86, 110],
+                );
+                crate::original::ui_chrome::frame(
+                    canvas,
+                    bx - 3,
+                    by - 3,
+                    SMITHY_BADGE_SZ + 6,
+                    SMITHY_BADGE_SZ + 6,
+                    true,
+                );
             }
-            let side = bw.min(bh).min(48);
             crate::original::ui_chrome::icon_badge(
                 canvas,
-                bx + (bw - side) / 2,
-                by + (bh - side) / 2,
-                side,
-                side,
-                weapon_icons[i],
+                bx,
+                by,
+                SMITHY_BADGE_SZ,
+                SMITHY_BADGE_SZ,
+                st.icon,
             );
+            let p = st.pill;
+            crate::original::ui_chrome::shadow(canvas, p.x, p.y, p.w, p.h);
+            crate::original::ui_chrome::panel(
+                canvas,
+                p.x,
+                p.y,
+                p.w,
+                p.h,
+                if active {
+                    crate::original::ui_chrome::Surface::Bronze
+                } else {
+                    crate::original::ui_chrome::Surface::DarkOak
+                },
+                if active {
+                    crate::original::ui_chrome::Border::Gold
+                } else {
+                    crate::original::ui_chrome::Border::Bevel
+                },
+            );
+            pen.body_centred(canvas, p.x, p.y + 2, p.w, st.label, BODY_INK);
         }
     } else {
         if let Some(f) = a.sheet(SMITHY_SHEET).and_then(|s| s.frame(0)) {

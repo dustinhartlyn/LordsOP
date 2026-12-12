@@ -35,7 +35,8 @@ pub fn page(ctx: &Ctx, canvas: &mut Canvas, buttons: bool) {
 
     // `FUN_00418426`: the walls. A weapon the realm does not own is not there.
     if a.original && canvas.has_detail() {
-        let icons = [10, 7, 7, 7, 10, 10];
+        // Exact unique weapon/armour emblems: Crossbow(17), Mace(16), Sword(18), Pike(14), Bow(15), Armour(19)
+        let icons = [17, 16, 18, 14, 15, 19];
         for (slot, &(_, x, y)) in WALL.iter().enumerate() {
             if realm.is_some_and(|r| r.weapons[slot] > 0) {
                 crate::original::ui_chrome::icon_badge(canvas, x, y, 42, 42, icons[slot]);
@@ -74,7 +75,8 @@ pub fn page(ctx: &Ctx, canvas: &mut Canvas, buttons: bool) {
             continue;
         }
         if a.original && canvas.has_detail() {
-            let rack_icons = [9, 10, 7, 7, 7, 10, 8];
+            // Exact troop rack emblems: Peasants(9), Crossbow(17), Mace(16), Sword(18), Pike(14), Bow(15), Knights/Armour(19)
+            let rack_icons = [9, 17, 16, 18, 14, 15, 19];
             crate::original::ui_chrome::panel(
                 canvas,
                 sx,

@@ -569,20 +569,21 @@ impl Screen for InfoScreen {
                     );
                     let xs: &[i32] = if ids.len() == 3 { &BRUSH_FIELD_X } else { &BRUSH_WASTE_X };
                     for (i, &bx) in xs.iter().enumerate() {
-                        let frame = match ids[i] {
-                            0 => icon::BRUSH_ABANDON,
-                            1 => icon::BRUSH_FALLOW,
-                            2 => icon::BRUSH_GRAIN,
-                            0x13 => icon::BRUSH_PASTURE,
-                            _ => icon::BRUSH_RECLAIM,
+                        let (frame, label) = match ids[i] {
+                            0 => (icon::BRUSH_ABANDON, "Barren"),
+                            1 => (icon::BRUSH_FALLOW, "Fallow"),
+                            2 => (icon::BRUSH_GRAIN, "Wheat"),
+                            0x13 => (icon::BRUSH_PASTURE, "Pasture"),
+                            _ => (icon::BRUSH_RECLAIM, "Reclaim"),
                         };
                         if a.original && canvas.has_detail() {
-                            crate::original::ui_chrome::info_medallion(canvas, frame, bx, BRUSH_ROW_Y);
+                            crate::original::ui_chrome::info_medallion(canvas, frame, bx, BRUSH_ROW_Y - 5);
+                            pen.body_centred(canvas, bx - 6, BRUSH_ROW_Y + 44, BRUSH_DIM + 12, label, font::TEXT);
                         } else if let Some(f) = a.sheet(ICON_SHEET).and_then(|s| s.frame(frame)) {
                             canvas.blit(&f, bx, BRUSH_ROW_Y);
                         }
                     }
-                    let s = a.text(TILE_GROUP, BRUSH_CAPTION).to_string();
+                    let s = words(a, TILE_GROUP, BRUSH_CAPTION);
                     pen.body_wrapped(
                         canvas,
                         BRUSH_CAPTION_AT.0,

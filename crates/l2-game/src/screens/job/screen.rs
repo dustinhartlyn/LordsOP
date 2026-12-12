@@ -90,7 +90,12 @@ impl Screen for JobScreen {
             //
             // arm: 0x004BA9C8/blacksmith-weapon-choice left-press
             Event::Click { x, y } if self.job == BLACKSMITH => {
-                match weapon_at(x, y) {
+                let picked = if ctx.assets.is_original() {
+                    standalone_weapon_at(x, y)
+                } else {
+                    weapon_at(x, y)
+                };
+                match picked {
                     Some(w) => {
                         let county = self.county as usize;
                         ctx.issue(crate::command::SetWeaponType { county, weapon: w });

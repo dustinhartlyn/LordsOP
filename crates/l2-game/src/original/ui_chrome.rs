@@ -1288,6 +1288,228 @@ pub(crate) fn misc_widget(canvas: &mut Canvas, frame: usize, x: i32, y: i32) -> 
     }
 }
 
+/// Paint a crisp 3x gilded medallion for a **Barren / Unworked Dried Dirt** field
+/// (sun-baked cracked ochre earth + dry pebbles + withered twig, matching the ornate
+/// gold-trimmed frame aesthetic of `ui-icons.qoi`).
+fn barren_field_medallion(canvas: &mut Canvas, x: i32, y: i32, size: i32) {
+    let pw = (size as usize) * SCALE;
+    let ph = (size as usize) * SCALE;
+    let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
+    let earth = art_pack::earth();
+    let data = pix.data_mut();
+    let inv_w = 1.0 / pw.max(1) as f32;
+    let inv_h = 1.0 / ph.max(1) as f32;
+    for py in 0..ph {
+        let v = py as f32 * inv_h;
+        let row = py * pw;
+        for px in 0..pw {
+            let u = px as f32 * inv_w;
+            let et = earth.sample_u8(px as i32 * 2, py as i32 * 2);
+            let vig = 1.0 - 0.32 * (((u - 0.5) * 2.0).powi(2) + ((v - 0.5) * 2.0).powi(2)).min(1.4);
+            // Parched dusty ochre-tan dried clay base
+            let r = (158.0 + f32::from(et[0]) * 0.42) * vig;
+            let g = (126.0 + f32::from(et[1]) * 0.36) * vig;
+            let b = (82.0 + f32::from(et[2]) * 0.28) * vig;
+            let di = (row + px) * 4;
+            data[di..di + 4].copy_from_slice(&[
+                r.clamp(0.0, 255.0) as u8,
+                g.clamp(0.0, 255.0) as u8,
+                b.clamp(0.0, 255.0) as u8,
+                255,
+            ]);
+        }
+    }
+
+    let t = Transform::from_scale(pw as f32 / 48.0, ph as f32 / 48.0);
+    let mut paint = Paint { anti_alias: true, ..Paint::default() };
+
+    // Crisp sun-baked dry-earth mud-crack fissure network
+    let cracks: &[&[(f32, f32)]] = &[
+        &[(6.0, 12.0), (16.0, 18.0), (24.0, 14.0), (35.0, 20.0), (43.0, 15.0)],
+        &[(16.0, 18.0), (14.0, 29.0), (8.0, 38.0)],
+        &[(24.0, 14.0), (27.0, 26.0), (22.0, 36.0), (28.0, 43.0)],
+        &[(14.0, 29.0), (27.0, 26.0), (38.0, 31.0), (42.0, 41.0)],
+        &[(20.0, 6.0), (24.0, 14.0)],
+        &[(35.0, 20.0), (38.0, 31.0)],
+    ];
+    let mut pb = PathBuilder::new();
+    for seg in cracks {
+        pb.move_to(seg[0].0, seg[0].1);
+        for &(cx, cy) in &seg[1..] {
+            pb.line_to(cx, cy);
+        }
+    }
+    if let Some(path) = pb.finish() {
+        // Subtle sunlit crack rim
+        paint.set_color_rgba8(222, 196, 148, 130);
+        pix.stroke_path(&path, &paint, &Stroke { width: 2.2, ..Stroke::default() }, t.post_translate(0.9, 0.9), None);
+        // Deep dark-brown dried clay crack
+        paint.set_color_rgba8(68, 48, 28, 235);
+        pix.stroke_path(
+            &path,
+            &paint,
+            &Stroke { width: 1.5, line_cap: tiny_skia::LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Stroke::default() },
+            t,
+            None,
+        );
+    }
+
+    // Scattered dry pebbles & bleached stones
+    for &(sx, sy, sr, shade) in &[
+        (11.0f32, 23.0f32, 2.3f32, 196u8),
+        (33.0, 13.0, 1.9, 182),
+        (36.0, 37.0, 2.5, 174),
+        (18.0, 39.0, 1.7, 206),
+        (10.0, 9.0, 1.6, 186),
+    ] {
+        if let Some(c) = PathBuilder::from_circle(sx + 0.7, sy + 0.9, sr) {
+            paint.set_color_rgba8(54, 38, 22, 175);
+            pix.fill_path(&c, &paint, FillRule::Winding, t, None);
+        }
+        if let Some(c) = PathBuilder::from_circle(sx, sy, sr) {
+            paint.set_color_rgba8(shade, (u16::from(shade) * 90 / 100) as u8, (u16::from(shade) * 72 / 100) as u8, 255);
+            pix.fill_path(&c, &paint, FillRule::Winding, t, None);
+        }
+    }
+
+    // Subtle withered dry brown scrub twig in center
+    let mut tw = PathBuilder::new();
+    tw.move_to(20.0, 33.0);
+    tw.line_to(25.0, 23.0);
+    tw.line_to(30.0, 17.0);
+    tw.move_to(24.0, 25.0);
+    tw.line_to(18.0, 19.0);
+    tw.move_to(27.0, 21.0);
+    tw.line_to(33.0, 23.0);
+    if let Some(path) = tw.finish() {
+        paint.set_color_rgba8(82, 58, 34, 220);
+        pix.stroke_path(&path, &paint, &Stroke { width: 1.4, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() }, t, None);
+    }
+
+    canvas.blit_detail_opaque(pix.data(), pw, x, y, Clip::new(x, y, x + size, y + size));
+    frame(canvas, x, y, size, size, true);
+}
+
+/// Paint a crisp 3x gilded medallion for **Reclaim Field**
+/// (forged steel spade/pick turning dry dirt into rich dark soil with bright fresh green sprouts!).
+fn reclaim_field_medallion(canvas: &mut Canvas, x: i32, y: i32, size: i32) {
+    let pw = (size as usize) * SCALE;
+    let ph = (size as usize) * SCALE;
+    let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
+    let earth = art_pack::earth();
+    let data = pix.data_mut();
+    let inv_w = 1.0 / pw.max(1) as f32;
+    let inv_h = 1.0 / ph.max(1) as f32;
+    for py in 0..ph {
+        let v = py as f32 * inv_h;
+        let row = py * pw;
+        for px in 0..pw {
+            let u = px as f32 * inv_w;
+            let et = earth.sample_u8(px as i32 * 2, py as i32 * 2);
+            let vig = 1.0 - 0.30 * (((u - 0.5) * 2.0).powi(2) + ((v - 0.5) * 2.0).powi(2)).min(1.4);
+            // Upper soft dawn-sky backdrop transitioning to freshly turned rich loam below
+            let [r, g, b] = if v < 0.52 {
+                let sky_t = v / 0.52;
+                [
+                    (46.0 + 48.0 * sky_t) * vig,
+                    (74.0 + 54.0 * sky_t) * vig,
+                    (62.0 + 28.0 * sky_t) * vig,
+                ]
+            } else {
+                let furrow = 0.88 + 0.16 * ((u * 8.0).sin().abs());
+                [
+                    (92.0 + f32::from(et[0]) * 0.35) * furrow * vig,
+                    (64.0 + f32::from(et[1]) * 0.28) * furrow * vig,
+                    (38.0 + f32::from(et[2]) * 0.20) * furrow * vig,
+                ]
+            };
+            let di = (row + px) * 4;
+            data[di..di + 4].copy_from_slice(&[
+                r.clamp(0.0, 255.0) as u8,
+                g.clamp(0.0, 255.0) as u8,
+                b.clamp(0.0, 255.0) as u8,
+                255,
+            ]);
+        }
+    }
+
+    let t = Transform::from_scale(pw as f32 / 48.0, ph as f32 / 48.0);
+    let mut paint = Paint { anti_alias: true, ..Paint::default() };
+
+    // Fresh emerald grass hill / reclaimed fertile edge
+    if let Some(mound) = PathBuilder::from_oval(Rect::from_xywh(4.0, 21.0, 40.0, 14.0).unwrap()) {
+        paint.set_color_rgba8(68, 128, 48, 220);
+        pix.fill_path(&mound, &paint, FillRule::Winding, t, None);
+    }
+    // Freshly turned dark soil mound at base
+    if let Some(loam) = PathBuilder::from_oval(Rect::from_xywh(6.0, 27.0, 36.0, 17.0).unwrap()) {
+        paint.set_color_rgba8(96, 66, 38, 245);
+        pix.fill_path(&loam, &paint, FillRule::Winding, t, None);
+    }
+
+    // Vibrant green sprouting shoots (symbolizing bringing barren land back to life!)
+    for &(bx, by, lean) in &[(13.0f32, 31.0f32, -5.0f32), (18.0, 29.0, 4.0), (32.0, 32.0, -4.0), (36.0, 30.0, 5.0)] {
+        let mut sp = PathBuilder::new();
+        sp.move_to(bx, by);
+        sp.quad_to(bx + lean * 0.3, by - 8.0, bx + lean, by - 13.0);
+        if let Some(path) = sp.finish() {
+            paint.set_color_rgba8(28, 72, 22, 235);
+            pix.stroke_path(&path, &paint, &Stroke { width: 3.0, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() }, t, None);
+            paint.set_color_rgba8(136, 218, 74, 255);
+            pix.stroke_path(&path, &paint, &Stroke { width: 1.8, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() }, t, None);
+        }
+        // Bright sunlit leaf tip
+        if let Some(leaf) = PathBuilder::from_circle(bx + lean, by - 13.0, 1.9) {
+            paint.set_color_rgba8(178, 242, 102, 255);
+            pix.fill_path(&leaf, &paint, FillRule::Winding, t, None);
+        }
+    }
+
+    // Forged steel digging shovel angled firmly into the freshly turned soil
+    let mut handle = PathBuilder::new();
+    handle.move_to(35.0, 8.0);
+    handle.line_to(22.0, 27.0);
+    if let Some(path) = handle.finish() {
+        paint.set_color_rgba8(34, 20, 10, 235);
+        pix.stroke_path(&path, &paint, &Stroke { width: 4.2, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() }, t, None);
+        paint.set_color_rgba8(176, 126, 72, 255);
+        pix.stroke_path(&path, &paint, &Stroke { width: 2.5, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() }, t, None);
+    }
+    // Cross-grip handle at top of shovel
+    let mut grip = PathBuilder::new();
+    grip.move_to(31.5, 6.0);
+    grip.line_to(38.5, 10.5);
+    if let Some(path) = grip.finish() {
+        paint.set_color_rgba8(196, 146, 86, 255);
+        pix.stroke_path(&path, &paint, &Stroke { width: 2.6, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() }, t, None);
+    }
+    // Gleaming iron spade blade digging into the earth
+    let mut blade = PathBuilder::new();
+    blade.move_to(17.5, 24.5);
+    blade.line_to(26.5, 30.0);
+    blade.line_to(20.5, 39.5);
+    blade.line_to(14.5, 38.5);
+    blade.line_to(13.5, 33.5);
+    blade.close();
+    if let Some(path) = blade.finish() {
+        paint.set_color_rgba8(42, 46, 52, 255);
+        pix.stroke_path(&path, &paint, &Stroke { width: 1.8, ..Stroke::default() }, t, None);
+        paint.set_color_rgba8(192, 202, 214, 255);
+        pix.fill_path(&path, &paint, FillRule::Winding, t, None);
+    }
+    // Bright specular glint along blade edge
+    let mut glint = PathBuilder::new();
+    glint.move_to(18.5, 26.5);
+    glint.line_to(15.5, 33.5);
+    if let Some(path) = glint.finish() {
+        paint.set_color_rgba8(244, 248, 255, 225);
+        pix.stroke_path(&path, &paint, &Stroke { width: 1.2, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() }, t, None);
+    }
+
+    canvas.blit_detail_opaque(pix.data(), pw, x, y, Clip::new(x, y, x + size, y + size));
+    frame(canvas, x, y, size, size, true);
+}
+
 /// True-color 3x replacement for `Icon_tmp.pl8` medallions on InfoScreen & Battle Prompt/Result.
 pub(crate) fn info_medallion(canvas: &mut Canvas, frame: usize, x: i32, y: i32) {
     if !canvas.has_detail() {
@@ -1298,15 +1520,29 @@ pub(crate) fn info_medallion(canvas: &mut Canvas, frame: usize, x: i32, y: i32) 
         mini_shield(canvas, x, y, 42, 46, frame - 0x2E);
         return;
     }
+    // Distinct custom medallions for Barren/Waste vs Reclaiming vs Fallow fields!
+    match frame {
+        // Barren / Leave Barren / Flooded / Parched (BRUSH_ABANDON = 0x00, Flooded = 33, Parched = 34)
+        0x00 | 33 | 34 => {
+            barren_field_medallion(canvas, x, y, 48);
+            return;
+        }
+        // Reclaim barren field (BRUSH_RECLAIM = 0x11, plus reclaiming tile states 0x0F..=0x12 / 15..=18)
+        0x0F | 0x10 | 0x11 => {
+            reclaim_field_medallion(canvas, x, y, 48);
+            return;
+        }
+        _ => {}
+    }
     let idx = match frame {
-        // Abandon / Fallow / Reclaim plowed resting soil (BRUSH_ABANDON=0x00, BRUSH_FALLOW=0x01, BRUSH_RECLAIM=0x11)
-        0x00 | 0x01 | 0x11 => 12,
-        // Growing Wheat / Grain brush (0x02..=0x0E, BRUSH_GRAIN=0x0D)
+        // Fallow resting plowed soil (BRUSH_FALLOW = 0x01)
+        0x01 => 12,
+        // Growing Wheat / Grain brush (0x02..=0x0E, BRUSH_GRAIN = 0x0D)
         0x02..=0x0E => 0,
         // Blacksmith / Forge
         0x12 => 5,
-        // Pasture / Cattle brush (0x0F..=0x10, 0x13..=0x16, BRUSH_PASTURE=0x16)
-        0x0F..=0x10 | 0x13..=0x16 => 1,
+        // Pasture / Cattle brush (0x13..=0x16, BRUSH_PASTURE = 0x16)
+        0x13..=0x16 => 1,
         // Scrubland / Village / Ruined village
         0x17 | 0x1B => 9,
         // Road / Sea

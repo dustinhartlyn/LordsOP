@@ -450,14 +450,21 @@ fn build_fields(key: FieldKey, map: &CampaignMap, fog: Fog<'_>) -> WorldFields {
             if f & flags::FARMLAND != 0 {
                 let t = map.terrain[idx];
                 if matches!(t, 0x10..=0x12 | 0x14..=0x16) {
-                    farm_kind[idx] = 4; // Active cattle pasture (wooden post-and-rail fence!)
+                    farm_kind[idx] = 4; // Active cattle pasture (wildflower meadow + fence)
                 } else if matches!(t, 0x0f | 0x13) {
-                    farm_kind[idx] = 3; // Empty pasture (no cattle)
+                    farm_kind[idx] = 3; // Empty pasture (wildflower meadow, no cattle)
                 } else if (0x02..=0x0e).contains(&t) {
                     farm_kind[idx] = 2; // Growing / mature wheat
                     farm_stage[idx] = t - 0x02;
+                } else if matches!(t, 0x00 | 0x18) {
+                    farm_kind[idx] = 5; // Barren / waste or parched dried cracked dirt
+                } else if (0x19..=0x1c).contains(&t) {
+                    farm_kind[idx] = 6; // Being reclaimed (4 progressive clearing stages)
+                    farm_stage[idx] = t - 0x19;
+                } else if t == 0x17 {
+                    farm_kind[idx] = 7; // Flooded muddy field
                 } else {
-                    farm_kind[idx] = 1; // Plowed / fallow / reclaiming / harvested
+                    farm_kind[idx] = 1; // Fallow resting plowed soil (0x01)
                 }
                 tile_special[idx] |= SPEC_FARM;
             }
@@ -2408,6 +2415,19 @@ fn render_band(
                                             cg += (tg - cg) * 0.58;
                                             cb += (tb - cb) * 0.58;
                                         }
+                                    } else if fk == 5 {
+                                        // Barren field edge: low dusty weathered earth verge & scattered dry stones
+                                        let ed = earth_detail();
+                                        let st_n = smooth_noise_raw(noise_lut, tx * 12.0, ty * 12.0, 29, 71);
+                                        if season == 3 {
+                                            cr = 176.0 + st_n * 22.0;
+                                            cg = 174.0 + st_n * 22.0;
+                                            cb = 168.0 + st_n * 22.0;
+                                        } else {
+                                            cr = 158.0 + ed * 0.45 + st_n * 18.0;
+                                            cg = 134.0 + ed * 0.38 + st_n * 14.0;
+                                            cb = 96.0 + ed * 0.30 + st_n * 10.0;
+                                        }
                                     } else {
                                         let st_n = smooth_noise_raw(noise_lut, tx * 14.0, ty * 14.0, 31, 59);
                                         let sunlit_edge = (w_n && ly_t < -0.5 + wall_th * 0.55)
@@ -2427,6 +2447,7 @@ fn render_band(
                                 } else if inside {
                                     match fk {
                                         1 => {
+                                            // Fallow resting field: rich dark brown tilled plow furrows
                                             let ed = earth_detail();
                                             let fphase = tx * 9.0;
                                             let tri = ((fphase - fast_floor(fphase) as f32) - 0.5).abs() * 2.0;
@@ -2434,11 +2455,75 @@ fn render_band(
                                             let (fr, fg, fb) = if season == 3 {
                                                 (168.0 + ed * 0.45, 166.0 + ed * 0.45, 164.0 + ed * 0.45)
                                             } else {
-                                                (146.0 + ed * 0.7, 108.0 + ed * 0.6, 70.0 + ed * 0.45)
+                                                (132.0 + ed * 0.7, 94.0 + ed * 0.55, 58.0 + ed * 0.4)
                                             };
                                             cr = fr * ridge;
                                             cg = fg * ridge;
                                             cb = fb * ridge;
+                                        }
+                                        5 => {
+                                            // Barren / Waste field: parched, sun-baked dried cracked dirt
+                                            let ed = earth_detail();
+                                            let patch = smooth_noise_raw(noise_lut, tx * 4.0, ty * 4.0, 17, 43);
+                                            let dust = smooth_noise_raw(noise_lut, tx * 8.5, ty * 8.5, 53, 97);
+                                            let c1 = smooth_noise_raw(noise_lut, tx * 9.0, ty * 9.0, 61, 89);
+                                            let c2 = smooth_noise_raw(noise_lut, tx * 13.5 + 3.7, ty * 13.5 - 2.1, 103, 23);
+                                            // Distinct organic dry-earth cracks across parched dusty soil
+                                            let crack1 = (1.0 - ((c1 - 0.50).abs() * 11.0).clamp(0.0, 1.0)).powf(1.8);
+                                            let crack2 = (1.0 - ((c2 - 0.50).abs() * 13.0).clamp(0.0, 1.0)).powf(1.8);
+                                            let crack = (crack1 * 0.85 + crack2 * 0.60).clamp(0.0, 0.90);
+                                            // Scattered pale dry clods & dust pebbles
+                                            let peb_h = hash2(fast_floor(tx * 16.0), fast_floor(ty * 16.0), 77);
+                                            let peb = if (peb_h & 15) == 0 { 22.0 } else if (peb_h & 31) == 1 { -18.0 } else { 0.0 };
+                                            if season == 3 {
+                                                cr = (196.0 + patch * 16.0 + ed * 0.3) * (1.0 - crack * 0.22);
+                                                cg = (192.0 + patch * 15.0 + ed * 0.3) * (1.0 - crack * 0.22);
+                                                cb = (184.0 + patch * 14.0 + ed * 0.25) * (1.0 - crack * 0.22);
+                                            } else {
+                                                // Pale sun-baked tan/ochre dried dirt (clearly drier & paler than dark tilled fallow)
+                                                let base_r = 198.0 + patch * 22.0 + dust * 14.0 + ed * 0.45 + peb;
+                                                let base_g = 172.0 + patch * 18.0 + dust * 12.0 + ed * 0.38 + peb * 0.85;
+                                                let base_b = 128.0 + patch * 14.0 + dust * 8.0 + ed * 0.28 + peb * 0.65;
+                                                let k = 1.0 - crack * 0.48;
+                                                cr = (base_r * k).clamp(0.0, 255.0);
+                                                cg = (base_g * k).clamp(0.0, 255.0);
+                                                cb = (base_b * k).clamp(0.0, 255.0);
+                                            }
+                                        }
+                                        6 => {
+                                            // Being reclaimed: progressive transition from dried dirt -> freshly turned soil
+                                            let ed = earth_detail();
+                                            let prog = (f32::from(wf.farm_stage[tidx]) + 1.0) * 0.25;
+                                            let fphase = tx * 8.5;
+                                            let tri = ((fphase - fast_floor(fphase) as f32) - 0.5).abs() * 2.0;
+                                            let ridge = 1.0 - prog * 0.16 + tri * prog * 0.30;
+                                            if season == 3 {
+                                                cr = (184.0 - prog * 16.0 + ed * 0.4) * ridge;
+                                                cg = (180.0 - prog * 14.0 + ed * 0.4) * ridge;
+                                                cb = (174.0 - prog * 10.0 + ed * 0.35) * ridge;
+                                            } else {
+                                                let dr = 186.0 + ed * 0.5;
+                                                let dg = 156.0 + ed * 0.42;
+                                                let db = 110.0 + ed * 0.32;
+                                                let pr = 136.0 + ed * 0.68;
+                                                let pg = 100.0 + ed * 0.55;
+                                                let pb = 62.0 + ed * 0.40;
+                                                cr = (dr + (pr - dr) * prog) * ridge;
+                                                cg = (dg + (pg - dg) * prog) * ridge;
+                                                cb = (db + (pb - db) * prog) * ridge;
+                                            }
+                                        }
+                                        7 => {
+                                            // Flooded field: dark wet mud with glistening shallow puddles
+                                            let ed = earth_detail();
+                                            let pud = smooth_noise_raw(noise_lut, tx * 6.5, ty * 6.5, 41, 83);
+                                            let wet = ((pud - 0.46) * 4.5).clamp(0.0, 1.0);
+                                            let mr = 104.0 + ed * 0.45;
+                                            let mg = 86.0 + ed * 0.40;
+                                            let mb = 64.0 + ed * 0.32;
+                                            cr = mr * (1.0 - wet) + 74.0 * wet;
+                                            cg = mg * (1.0 - wet) + 106.0 * wet;
+                                            cb = mb * (1.0 - wet) + 128.0 * wet;
                                         }
                                         2 => {
                                             let wt = wheat_tex.sample_u8(wu, wv);
@@ -2462,10 +2547,51 @@ fn render_band(
                                             }
                                         }
                                         _ => {
+                                            // Pastures (farm_kind 3 & 4): lush sunlit wildflower meadow & grass!
                                             if season != 3 {
-                                                cr = (132.0 + dapple * 28.0 + gd0 * 0.72).clamp(0.0, 255.0);
-                                                cg = (158.0 + dapple * 24.0 + gd1 * 0.76).clamp(0.0, 255.0);
-                                                cb = (58.0 + dapple * 12.0 + gd2 * 0.55).clamp(0.0, 255.0);
+                                                let tuft = smooth_noise_raw(noise_lut, tx * 8.5, ty * 8.5, 13, 37);
+                                                let blade = smooth_noise_raw(noise_lut, tx * 19.0, ty * 19.0, 41, 67);
+                                                cr = (92.0 + dapple * 22.0 + tuft * 20.0 + blade * 10.0 + gd0 * 0.62).clamp(0.0, 255.0);
+                                                cg = (140.0 + dapple * 26.0 + tuft * 24.0 + blade * 12.0 + gd1 * 0.72).clamp(0.0, 255.0);
+                                                cb = (48.0 + dapple * 10.0 + tuft * 8.0 + gd2 * 0.45).clamp(0.0, 255.0);
+
+                                                // Abundant natural English wildflowers (buttercups, daisies, clover, bluebells)
+                                                // Two layered blossom scales so clusters read clearly at normal campaign zoom!
+                                                for &(cell_scale, rad2, seed, density) in &[
+                                                    (if far { 7.5f32 } else { 10.5f32 }, if far { 0.22f32 } else { 0.17f32 }, 193u32, 5u32),
+                                                    (if far { 11.0f32 } else { 15.5f32 }, if far { 0.20f32 } else { 0.15f32 }, 317u32, 4u32),
+                                                ] {
+                                                    let fx_c = tx * cell_scale;
+                                                    let fy_c = ty * cell_scale;
+                                                    let cx_i = fast_floor(fx_c);
+                                                    let cy_i = fast_floor(fy_c);
+                                                    let fh = hash2(cx_i, cy_i, seed);
+                                                    if (fh & 7) < density {
+                                                        let ox = 0.22 + ((fh >> 4) & 15) as f32 * (0.56 / 15.0);
+                                                        let oy = 0.22 + ((fh >> 8) & 15) as f32 * (0.56 / 15.0);
+                                                        let dx = (fx_c - cx_i as f32) - ox;
+                                                        let dy = (fy_c - cy_i as f32) - oy;
+                                                        let d2 = dx * dx + dy * dy;
+                                                        if d2 < rad2 {
+                                                            let bloom = (1.0 - d2 / rad2).sqrt().clamp(0.0, 1.0);
+                                                            let strength = (bloom * 0.96).clamp(0.0, 0.96);
+                                                            let (fr, fg, fb) = match (fh >> 12) & 7 {
+                                                                0 | 1 | 2 => (252.0, 222.0, 58.0),  // Golden buttercup
+                                                                3 | 4 => (252.0, 250.0, 232.0),     // Crisp white oxeye daisy
+                                                                5 | 6 => (238.0, 128.0, 178.0),     // Rose-pink meadow clover
+                                                                _ => (116.0, 168.0, 246.0),         // Cornflower blue
+                                                            };
+                                                            cr = cr * (1.0 - strength) + fr * strength;
+                                                            cg = cg * (1.0 - strength) + fg * strength;
+                                                            cb = cb * (1.0 - strength) + fb * strength;
+                                                        } else if d2 < rad2 * 2.1 {
+                                                            // Soft deeper grass foliage collar framing each blossom
+                                                            cr *= 0.92;
+                                                            cg *= 0.95;
+                                                            cb *= 0.90;
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
