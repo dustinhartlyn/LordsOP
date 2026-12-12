@@ -72,6 +72,7 @@ native/**/*.lib
 native/**/*.exp
 native/**/*.pdb
 
-# The player zip (tools/run/package.ps1).
+# The player zip (tools/run/package.ps1) and root standalone executable.
 /dist/
+/*.exe
 __pycache__/
