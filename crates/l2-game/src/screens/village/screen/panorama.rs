@@ -2,7 +2,7 @@
 
 use l2_kingdom::tables::{Commodity, Season, Weather};
 use l2_view::{detail::SCALE, village as vill, Canvas, Clip};
-use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::Pixmap;
 
 const W: i32 = vill::SCENE_W;
 const H: i32 = super::SCENE_BOTTOM - super::SCENE_TOP;
@@ -125,6 +125,20 @@ fn paint(scene: Scene) -> Pixmap {
                 b = (b * 0.76 + luma * 0.28 + 8.0).min(255.0);
             }
 
+            // Subtle organic hillside mineral lighting when iron deposits exist in the county
+            // (zero floating dots or pins on the valley painting).
+            if scene.resources[Commodity::Iron.index()] {
+                let dx = (u - 0.80) / 0.14;
+                let dy = (v - 0.50) / 0.22;
+                let d2 = dx * dx + dy * dy;
+                if d2 < 1.0 {
+                    let s = (1.0 - d2) * 0.12;
+                    r = r * (1.0 - s) + 92.0 * s;
+                    g = g * (1.0 - s) + 98.0 * s;
+                    b = b * (1.0 - s) + 108.0 * s;
+                }
+            }
+
             // Gentle edge vignette so the panorama settles naturally inside the dark-oak atlas frame
             let vx = (u - 0.5) * 2.0;
             let vy = (v - 0.5) * 2.0;
@@ -138,41 +152,6 @@ fn paint(scene: Scene) -> Pixmap {
         }
     }
 
-    // Refined gilded map pins marking which county industry sites exist in this valley
-    let t = Transform::from_scale(SCALE as f32, SCALE as f32);
-    let mut pin = |x: f32, y: f32, fill: [u8; 4]| {
-        let mut paint = Paint { anti_alias: true, ..Paint::default() };
-        if let Some(sh) = PathBuilder::from_circle(x + 0.9, y + 1.2, 5.4) {
-            paint.set_color_rgba8(18, 12, 8, 165);
-            pix.fill_path(&sh, &paint, FillRule::Winding, t, None);
-        }
-        if let Some(outer) = PathBuilder::from_circle(x, y, 5.0) {
-            paint.set_color_rgba8(226, 186, 102, 245);
-            pix.fill_path(&outer, &paint, FillRule::Winding, t, None);
-            paint.set_color_rgba8(42, 26, 12, 235);
-            pix.stroke_path(&outer, &paint, &Stroke { width: 0.9, ..Stroke::default() }, t, None);
-        }
-        if let Some(inner) = PathBuilder::from_circle(x, y, 3.3) {
-            paint.set_color_rgba8(fill[0], fill[1], fill[2], fill[3]);
-            pix.fill_path(&inner, &paint, FillRule::Winding, t, None);
-        }
-        if let Some(hi) = PathBuilder::from_circle(x - 1.0, y - 1.0, 1.1) {
-            paint.set_color_rgba8(255, 248, 224, 210);
-            pix.fill_path(&hi, &paint, FillRule::Winding, t, None);
-        }
-    };
-    if scene.resources[Commodity::Iron.index()] {
-        pin(295.0, 59.0, [132, 142, 158, 255]);
-    }
-    if scene.resources[Commodity::Stone.index()] {
-        pin(314.0, 48.0, [188, 182, 168, 255]);
-    }
-    if scene.resources[Commodity::Wood.index()] {
-        pin(340.0, 34.0, [86, 134, 64, 255]);
-    }
-    if scene.resources[Commodity::Weapons.index()] {
-        pin(326.0, 92.0, [216, 114, 42, 255]);
-    }
     pix
 }
 

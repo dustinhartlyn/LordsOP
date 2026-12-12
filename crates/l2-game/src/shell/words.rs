@@ -41,13 +41,13 @@ pub(super) fn caption(group: usize, i: usize) -> &'static str {
             "Rank of Duke",
             "Rank of High Marshal",
         ], i),
-        39 => at(&["Choose your campaign", "Full conquest", "Skirmish", "", "Crown and Coast", "March of the Vale"], i),
+        39 => at(&["Choose your campaign", "Full conquest", "Skirmish", "", "Classic (8 Maps)", "World (6 Maps)"], i),
         40 => at(&["Saved conquests", "Save a conquest", "Opening the ledger...", "Writing the ledger...", "The ledger could not be opened.", "Load a conquest", "Import a skirmish", "No entries", "Right-click to return"], i),
         61 => at(&["Tax", "Rations"], i),
         68 => at(&["Inspect a ware", "We receive", "Trade in", "Buy", "Sell", "Buying", "Selling", "Complete the trade", "Total", "Price to buy", "Price to sell", "and", "In your stores", "My lord", "Confirm purchase", "Confirm sale", "The stall has no more.", "Your purse is short.", "There is nothing to sell.", "Choose the quantity to trade."], i),
-        69 => at(&["crowns to sign on", "crowns in wages", "Hire this company?", "The treasury cannot pay them.", "No free companies are waiting.", "Unassigned", "Create", "Change", "Cancel", "Continue", "Contentment will fall", "to", "Contentment remains", "at", "Stock of arms", "The treasury holds", "Calling up the people of"], i),
+        69 => at(&["crowns to sign on", "crowns in wages", "Hire this company?", "The treasury cannot pay them.", "No free companies are waiting.", "more available", "Create", "Change", "Cancel", "Continue", "Contentment will fall", "to", "Contentment remains", "at", "Stock of arms", "The treasury holds", "Calling up the people of"], i),
         70 => at(&["Treasury", "Armoury", "Iron", "Stone", "Timber", "Court of", "Standings", "Wages due", "Expected tax"], i),
-        71 => at(&["Castle charter", "Timber stockade", "Motte and bailey", "Stone keep", "Curtain castle", "Crown citadel", "Stone required", "Timber required", "Construction takes", "to finish", "", "Quarters for", "troops", "are stationed here.", "View the garrison", "Begin building", "Tax yield bonus", "Seasons", "Still needed", "An enemy garrison holds this castle."], i),
+        71 => at(&["Castle charter", "Wooden Palisade", "Motte & Bailey", "Stone Keep", "Stone Castle", "Royal Castle", "Stone required", "Timber required", "Construction takes", "to finish", "", "Quarters for", "troops", "are stationed here.", "View the garrison", "Begin building", "Tax yield bonus", "Seasons", "Still needed", "An enemy garrison holds this castle."], i),
         72 => at(&["Send a gift", "Write a compliment", "Send a rebuke", "Propose an alliance", "End an alliance", "Ask for help", "Request a county", "Relations", "Allied", "At war", "Gift for", "Compliment to", "Rebuke for", "Alliance offer to", "End alliance with", "Request help from", "Request land from", "Send", "Gift amount", "Select a county to defend", "Select a county to request", "Defend", "Request", "Last gift"], i),
         73 => at(&["Population of", "Previous season", "Births", "Deaths", "Recruits", "Departures to", "New arrivals", "This season", "Recorded peak", "people", "No departures.", "No arrivals."], i),
         74 => at(&["Unassigned", "Grain farming", "Cattle farming", "Field reclamation", "Castle building", "Iron mining", "Stone quarry", "Woodcutting", "Blacksmith", "Peasants"], i),
@@ -107,7 +107,7 @@ const FRONT: &[&str] = &[
 
 const SETUP_VALUES: &[&str] = &[
     "Simple", "Detailed", "Visible", "Hidden", "One", "Two", "Three", "Four", "Five", "Off", "On",
-    "Easy", "Standard", "Hard", "Expert", "None", "Small", "Medium", "Large", "None", "Stockade", "Motte", "Keep", "Curtain", "Citadel",
+    "Easy", "Standard", "Hard", "Expert", "None", "Small", "Medium", "Large", "None", "Palisade", "Motte", "Stone Keep", "Stone Castle", "Royal",
     "None", "Small", "Medium", "Large", "100", "500", "1000", "2500", "5000", "Scarce", "Balanced", "Abundant",
     "30 sec", "1 min", "2 min", "4 min", "8 min", "10 min", "Unlimited", "Humans only", "All sides",
 ];

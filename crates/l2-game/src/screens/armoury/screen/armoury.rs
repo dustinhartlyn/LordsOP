@@ -54,8 +54,21 @@ impl ArmouryScreen {
     }
 
     /// `FUN_0043582A` then `Hotspot_Test(&g_armouryHotspots, 6)`: the grid
-    /// first, the rectangles second. Returns the weapon type under the pointer.
+    /// first, the rectangles second. In standalone Barracks mode, clicking EITHER
+    /// an on-screen wall weapon station OR a bottom troop rack card selects that troop.
     pub fn rack_at(ctx: &Ctx, x: i32, y: i32) -> Option<u8> {
+        if ctx.assets.is_original() {
+            if let Some(st) = STANDALONE_BARRACKS_STATIONS.iter().find(|s| s.rect.contains(x, y)) {
+                return Some(st.troop);
+            }
+            if let Some(&(.., t)) = RACK_HOTSPOTS
+                .iter()
+                .find(|&&(x0, y0, x1, y1, _)| (x0..x1).contains(&x) && (y0..y1).contains(&y))
+            {
+                return Some(t);
+            }
+            return None;
+        }
         if let Some(t) = ctx.assets.shell.armoury_grid(x, y) {
             return Some(t);
         }

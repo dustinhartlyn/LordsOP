@@ -39,6 +39,7 @@
 //! it refuses to move anybody and says so.
 
 mod screen;
+pub(crate) use screen::station_production;
 
 use l2_view::village::{self as vill, ICONS_PER_CLUSTER};
 

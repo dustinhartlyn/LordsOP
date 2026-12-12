@@ -1273,22 +1273,50 @@ fn render_rect(
             }
 
             // 2. Sculpted Limestone Mountain Ridges & Crags
+            // Never let a tall mountain peak occlude a Mine, Quarry, Smithy, Lumber Mill, Town, or Castle behind it!
             if is_mountain(map, idx) {
+                let is_facility = |nx: i32, ny: i32| -> bool {
+                    if (nx as u32) >= MAP_DIM as u32 || (ny as u32) >= MAP_DIM as u32 {
+                        return false;
+                    }
+                    let nidx = ny as usize * MAP_DIM + nx as usize;
+                    (map.flags[nidx] & (flags::SETTLEMENT | flags::CASTLE | flags::PLOT)) != 0
+                };
+                // Isometric screen-up is (-dx, -dy): tiles immediately NW/N/W of this mountain sit visually behind it.
+                let blocks_near = is_facility(tx as i32 - 1, ty as i32)
+                    || is_facility(tx as i32, ty as i32 - 1)
+                    || is_facility(tx as i32 - 1, ty as i32 - 1);
+                let blocks_mid = !blocks_near
+                    && (is_facility(tx as i32 - 2, ty as i32 - 1)
+                        || is_facility(tx as i32 - 1, ty as i32 - 2)
+                        || is_facility(tx as i32 - 2, ty as i32 - 2));
                 let (cx, cy) = to_pix(tx as f32, ty as f32);
-                let sz = (if far { 28.0 } else { 66.0 + (h % 14) as f32 }) * zoom_s * s;
-                let (atlas, cell) = match h % 5 {
-                    0 => (PropAtlas::Mountains, 0),
-                    1 => (PropAtlas::Mountains, 1),
-                    2 => (PropAtlas::Mountains, 2),
-                    3 => (PropAtlas::WorldProps, 2),
-                    _ => (PropAtlas::WorldProps, 3),
+                let base_sz = if far { 28.0 } else { 66.0 + (h % 14) as f32 };
+                let scale_h = if blocks_near {
+                    0.40
+                } else if blocks_mid {
+                    0.66
+                } else {
+                    1.0
+                };
+                let sz = base_sz * scale_h * zoom_s * s;
+                let (atlas, cell) = if blocks_near {
+                    (PropAtlas::Mountains, 3) // Low rocky foothill crag — leaves facilities behind 100% visible
+                } else {
+                    match h % 5 {
+                        0 => (PropAtlas::Mountains, 0),
+                        1 => (PropAtlas::Mountains, 1),
+                        2 => (PropAtlas::Mountains, 2),
+                        3 => (PropAtlas::WorldProps, 2),
+                        _ => (PropAtlas::WorldProps, 3),
+                    }
                 };
                 let w_mult = if matches!(atlas, PropAtlas::Mountains) { 1.25 } else { 1.05 };
                 push_if_visible(Prop {
                     atlas,
                     cell,
                     cx,
-                    foot_y: cy + 12.0 * zoom_s * s,
+                    foot_y: cy + (if blocks_near { 8.0 } else { 12.0 }) * zoom_s * s,
                     w: sz * w_mult,
                     h: sz,
                     tint: if season == 2 { [1.03, 0.98, 0.92] } else { [1.0, 1.0, 1.0] },
@@ -1296,7 +1324,7 @@ fn render_rect(
                     flip_x: (h & 8) != 0,
                     shadow: mtn_shadow,
                 });
-                if !far && h % 2 == 0 {
+                if !far && !blocks_near && h % 2 == 0 {
                     let (px, py) = to_pix(tx as f32 - 0.28, ty as f32 + 0.24);
                     let tsz = (28.0 + (h % 8) as f32) * s;
                     push_if_visible(Prop {
@@ -1317,11 +1345,21 @@ fn render_rect(
 
             // 3. Dense Lush Conifer & Oak Forests
             if is_woodland(map, idx) {
-                let count = if far { 1 } else { 3 + (h % 2) as usize };
+                let is_facility = |nx: i32, ny: i32| -> bool {
+                    if (nx as u32) >= MAP_DIM as u32 || (ny as u32) >= MAP_DIM as u32 {
+                        return false;
+                    }
+                    let nidx = ny as usize * MAP_DIM + nx as usize;
+                    (map.flags[nidx] & (flags::SETTLEMENT | flags::CASTLE | flags::PLOT)) != 0
+                };
+                let blocks_facility = is_facility(tx as i32 - 1, ty as i32)
+                    || is_facility(tx as i32, ty as i32 - 1)
+                    || is_facility(tx as i32 - 1, ty as i32 - 1);
+                let count = if far || blocks_facility { 1 } else { 3 + (h % 2) as usize };
                 for k in 0..count {
                     let hk = hash2(tx as i32 * 5 + k as i32, ty as i32 * 7 + k as i32, key.slot as u32 ^ 0x3b1);
-                    let ox = if far { 0.0 } else { ((hk & 0xFF) as f32 / 255.0 - 0.5) * 0.78 };
-                    let oy = if far { 0.0 } else { (((hk >> 8) & 0xFF) as f32 / 255.0 - 0.5) * 0.78 };
+                    let ox = if far { 0.0 } else if blocks_facility { 0.22 } else { ((hk & 0xFF) as f32 / 255.0 - 0.5) * 0.78 };
+                    let oy = if far { 0.0 } else if blocks_facility { 0.22 } else { (((hk >> 8) & 0xFF) as f32 / 255.0 - 0.5) * 0.78 };
                     let (cx, cy) = to_pix(tx as f32 + ox, ty as f32 + oy);
                     let cell = match season {
                         2 => [0, 1, 2, 5, 6, 7, 7][(hk as usize >> 16) % 7],
@@ -1329,6 +1367,8 @@ fn render_rect(
                         _ => [0, 1, 2, 2, 4, 5, 6][(hk as usize >> 16) % 7],
                     };
                     let base_sz = if far {
+                        22.0 + (hk % 6) as f32
+                    } else if blocks_facility {
                         22.0 + (hk % 6) as f32
                     } else if matches!(cell, 1 | 2 | 6) {
                         44.0 + (hk % 14) as f32

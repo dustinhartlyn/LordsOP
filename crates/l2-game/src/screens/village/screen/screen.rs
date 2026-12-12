@@ -149,6 +149,55 @@ impl Screen for VillageScreen {
                     self.drop_on(ctx, x, y);
                     return Transition::Stay;
                 }
+                if standalone && can_assign {
+                    if planner::AUTO_BALANCE.contains(x, y) {
+                        self.pending_click = None;
+                        self.anchor = None;
+                        self.balance(ctx, vill::IDLE_CLUSTER);
+                        return Transition::Stay;
+                    }
+                    let adj = self.county_ref(&*ctx).and_then(|c| planner::adjust_button_at(c, x, y));
+                    if let Some((cluster, delta)) = adj {
+                        self.pending_click = None;
+                        self.anchor = None;
+                        if let Some(c) = self.county_ref(&*ctx) {
+                            let slots = Self::slots(c);
+                            let slot = slots[cluster];
+                            let (from, to) = if delta < 0 {
+                                (slot, JOB_IDLE_TOWNSFOLK)
+                            } else if c.labour[JOB_IDLE_TOWNSFOLK] > 0 {
+                                (JOB_IDLE_TOWNSFOLK, slot)
+                            } else {
+                                // Pull from the station with the largest surplus (or highest staffing)
+                                let donor = (0..l2_kingdom::tables::JOB_COUNT)
+                                    .filter(|&j| j != slot && c.labour[j] > 0)
+                                    .max_by_key(|&j| {
+                                        let surplus = c.labour[j] - c.labour_wanted[j].max(0);
+                                        (surplus, c.labour[j])
+                                    });
+                                match donor {
+                                    Some(d) => (d, slot),
+                                    None => return Transition::Stay,
+                                }
+                            };
+                            let moved = ctx.issue(crate::command::MoveLabour {
+                                county: self.county,
+                                from,
+                                to,
+                                icons: 1,
+                            });
+                            self.status = if moved > 0 {
+                                format!(
+                                    "{moved} workers moved to {}.",
+                                    JOB_NAMES[to].to_lowercase()
+                                )
+                            } else {
+                                "No available workers to shift.".into()
+                            };
+                        }
+                        return Transition::Stay;
+                    }
+                }
                 // arm: 0x004393EB/band-start left-press
                 if VillageScreen::in_band_area(&*ctx, x, y) {
                     self.anchor = Some((x, y));

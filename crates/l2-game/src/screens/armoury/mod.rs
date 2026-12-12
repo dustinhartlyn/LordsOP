@@ -276,6 +276,69 @@ pub const RACKS: [(usize, i32, i32, i32, i32); 8] = [
 /// `if (6 < i) return`, so it draws slots 0…6 and slot 7's arm is unreachable.
 pub const RACKS_DRAWN: usize = 7;
 
+/// One clickable weapon/troop station displayed along the walls of the standalone Barracks hall.
+#[derive(Clone, Copy)]
+pub struct StandaloneBarracksStation {
+    /// Basket / troop index (`1=Crossbowmen, 2=Macemen, 3=Swordsmen, 4=Pikemen, 5=Archers, 6=Knights`).
+    pub troop: u8,
+    /// Weapon index into `Realm::weapons` (`0..6`, equal to `troop - 1`).
+    pub weapon: usize,
+    /// Exact unique `ui-icons.qoi` slot (`17=Crossbow, 16=Mace, 18=Sword, 14=Pike, 15=Bow, 19=Armour`).
+    pub icon: usize,
+    pub label: &'static str,
+    /// Full clickable card rectangle `(x, y, w, h)` aligned beside the barracks wall racks.
+    pub rect: Rect,
+}
+
+/// Six cleanly organized weapon stations flanking the sunlit Barracks hall (leaving the central
+/// muster hall, top rack popup window `x=96..512, y=4..116`, and bottom rack bar `y=391..480` clear).
+pub const STANDALONE_BARRACKS_STATIONS: [StandaloneBarracksStation; WEAPON_TYPE_COUNT] = [
+    // Left wall (beside tall bows, crossbows, and pikes racks)
+    StandaloneBarracksStation {
+        troop: 5,
+        weapon: 4,
+        icon: 15,
+        label: "Archers",
+        rect: Rect::new(14, 158, 128, 56),
+    },
+    StandaloneBarracksStation {
+        troop: 1,
+        weapon: 0,
+        icon: 17,
+        label: "Crossbows",
+        rect: Rect::new(14, 224, 128, 56),
+    },
+    StandaloneBarracksStation {
+        troop: 4,
+        weapon: 3,
+        icon: 14,
+        label: "Pikemen",
+        rect: Rect::new(14, 290, 128, 56),
+    },
+    // Right wall (beside swords, maces, and chainmail armour stand)
+    StandaloneBarracksStation {
+        troop: 3,
+        weapon: 2,
+        icon: 18,
+        label: "Swordsmen",
+        rect: Rect::new(498, 158, 128, 56),
+    },
+    StandaloneBarracksStation {
+        troop: 2,
+        weapon: 1,
+        icon: 16,
+        label: "Macemen",
+        rect: Rect::new(498, 224, 128, 56),
+    },
+    StandaloneBarracksStation {
+        troop: 6,
+        weapon: 5,
+        icon: 19,
+        label: "Knights",
+        rect: Rect::new(498, 290, 128, 56),
+    },
+];
+
 /// The six rack hotspots of `g_armouryHotspots` (`0x004DC938`), in table order,
 /// as `(x0, y0, x1, y1, troopType)`. `Hotspot_Test` is **half-open**:
 pub const RACK_HOTSPOTS: [(i32, i32, i32, i32, u8); WEAPON_TYPE_COUNT] = [

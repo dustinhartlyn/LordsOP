@@ -146,7 +146,8 @@ impl Screen for RackScreen {
         let slot = (self.troop as usize).saturating_sub(1).min(WEAPON_TYPE_COUNT - 1);
         let turn = ctx.game.levy.anim.weapon as usize;
         if a.original && canvas.has_detail() {
-            let icon_idx = [10, 7, 7, 7, 10, 8][slot % 6];
+            // Exact unique weapon/armour emblems: Crossbow(17), Mace(16), Sword(18), Pike(14), Bow(15), Armour(19)
+            let icon_idx = [17, 16, 18, 14, 15, 19][slot % 6];
             crate::original::ui_chrome::panel(
                 canvas,
                 WEAPON_WELL.x + 2,
@@ -183,15 +184,28 @@ impl Screen for RackScreen {
 
         for (i, button) in BUTTONS.iter().enumerate() {
             let r = button_box(i);
-            if pen.system_frame(canvas, BUTTON_FRAMES[i], r.x, r.y) {
-                continue;
-            }
             let label = match button {
                 Button::EquipOne => "+1",
                 Button::UnequipOne => "-1",
-                Button::UnequipAll => "NONE",
-                Button::EquipAll => "ALL",
+                Button::UnequipAll => "0",
+                Button::EquipAll => "Max",
             };
+            if a.original && canvas.has_detail() {
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    r.x + 1,
+                    r.y + 1,
+                    r.w - 2,
+                    r.h - 2,
+                    crate::original::ui_chrome::Surface::Bronze,
+                    crate::original::ui_chrome::Border::Gold,
+                );
+                pen.body_centred(canvas, r.x, r.y + 9, r.w, label, font::TEXT);
+                continue;
+            }
+            if pen.system_frame(canvas, BUTTON_FRAMES[i], r.x, r.y) {
+                continue;
+            }
             widget::button(canvas, ink, r, label, false);
         }
 

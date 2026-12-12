@@ -1567,58 +1567,14 @@ pub(crate) fn info_medallion(canvas: &mut Canvas, frame: usize, x: i32, y: i32) 
     icon_badge(canvas, x, y, size, size, idx);
 }
 
-/// Render a high-res 3x AoE2 castle portrait (clean sunlit sky + emerald hill backdrop!) for Castle Architect screen.
+/// Render the realistic architectural portrait matching the exact imported castle tier (0..=4:
+/// Wooden Palisade, Motte & Bailey, Stone Keep, Stone Castle, Royal Castle).
 pub(crate) fn castle_portrait(canvas: &mut Canvas, level: usize, x: i32, y: i32, w: i32, h: i32) {
     if !canvas.has_detail() || w <= 4 || h <= 4 {
         return;
     }
-    let pw = (w as usize) * SCALE;
-    let ph = (h as usize) * SCALE;
-    let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
-    let grass = art_pack::grass();
-    let data = pix.data_mut();
-    for py in 0..ph {
-        let vy = py as f32 / ph.max(1) as f32;
-        let row = py * pw;
-        for px in 0..pw {
-            let vx = px as f32 / pw.max(1) as f32;
-            let hill = 0.56 - 0.06 * ((vx - 0.5) * std::f32::consts::PI).cos();
-            let [r, g, b] = if vy < hill {
-                // Warm sunlit dawn sky gradient (deep cerulean -> soft golden horizon)
-                let t = (vy / hill).clamp(0.0, 1.0);
-                let s = t * t;
-                [
-                    (58.0 + 184.0 * s) as u8,
-                    (96.0 + 118.0 * s) as u8,
-                    (148.0 + 12.0 * t - 26.0 * s) as u8,
-                ]
-            } else {
-                // Lush sunlit AoE2 emerald meadow hill
-                let g_tex = grass.sample_u8(px as i32, py as i32);
-                let depth = ((vy - hill) / (1.0 - hill).max(0.01)).clamp(0.0, 1.0);
-                let shade = 1.08 - depth * 0.24;
-                [
-                    (f32::from(g_tex[0]) * shade * 1.05).clamp(0.0, 255.0) as u8,
-                    (f32::from(g_tex[1]) * shade * 1.08).clamp(0.0, 255.0) as u8,
-                    (f32::from(g_tex[2]) * shade * 0.92).clamp(0.0, 255.0) as u8,
-                ]
-            };
-            let di = (row + px) * 4;
-            data[di..di + 4].copy_from_slice(&[r, g, b, 255]);
-        }
-    }
-    canvas.blit_detail_opaque(pix.data(), pw, x, y, Clip::new(x, y, x + w, y + h));
-    let (src, sx) = match level {
-        0 => (art_pack::prop_castles(), 0),
-        1 => (art_pack::prop_castles(), 256),
-        2 => (art_pack::prop_castle_keep(), 0),
-        3 => (art_pack::prop_castles(), 512),
-        _ => (art_pack::prop_castles(), 768),
-    };
-    let side = (w.min(h) - 10).max(32);
-    let cx = x + (w - side) / 2;
-    let cy = y + (h - side) / 2 + 4;
-    art_pack::blit_region_to_canvas(canvas, src, sx, 0, 256, 256, cx, cy, side, side, false);
+    let src = art_pack::castle_tier(level);
+    art_pack::blit_region_to_canvas(canvas, src, 0, 0, src.width, src.height, x, y, w, h, true);
     frame(canvas, x, y, w, h, true);
 }
 
@@ -2278,9 +2234,9 @@ pub(crate) fn room_backdrop(canvas: &mut Canvas, name: &str) -> bool {
             true
         }
         "armoury.pl8" => {
-            let arm = art_pack::room_armoury();
-            art_pack::blit_region_to_canvas(canvas, arm, 0, 0, arm.width, arm.height, 0, 0, 640, 480, true);
-            rule(canvas, 0, 0, 640, 480, [14, 10, 7, 48]);
+            let bar = art_pack::room_barracks();
+            art_pack::blit_region_to_canvas(canvas, bar, 0, 0, bar.width, bar.height, 0, 0, 640, 480, true);
+            rule(canvas, 0, 0, 640, 480, [14, 10, 7, 34]);
             panel(canvas, 4, 391, 632, 88, Surface::DarkOak, Border::RivetedGold);
             for (x, y, w, h) in [(542, 396, 92, 28), (542, 425, 92, 25), (542, 450, 92, 29)] {
                 panel(canvas, x, y, w, h, Surface::Bronze, Border::Gold);
@@ -2294,35 +2250,40 @@ pub(crate) fn room_backdrop(canvas: &mut Canvas, name: &str) -> bool {
             rule(canvas, 0, 0, 640, 480, [16, 11, 7, 118]);
             // Right info card
             panel(canvas, 489, 8, 150, 244, Surface::DarkOak, Border::RivetedGold);
-            // Main castle preview frame (default motte & bailey drawn here; screen overwrites for other levels)
+            // Main castle preview frame (overwritten by CastleScreen for active selection)
             castle_portrait(canvas, 1, PICTURE.x, PICTURE.y, PICTURE.w, PICTURE.h);
-            // Five clickable castle type thumbnail cards along the bottom
-            let castles = art_pack::prop_castles();
-            let keep = art_pack::prop_castle_keep();
+            // Five realistic architectural castle chooser cards matching all 5 imported castles
             for (i, &(x, y, r, b)) in TYPE_BOUNDS.iter().enumerate() {
                 let (w, h) = (r - x + 1, b - y);
-                panel(canvas, x, y, w, h, Surface::Stone, Border::Gold);
-                let (src, sx) = match i {
-                    0 => (castles, 0),
-                    1 => (castles, 256),
-                    2 => (keep, 0),
-                    3 => (castles, 512),
-                    _ => (castles, 768),
+                panel(canvas, x, y, w, h, Surface::DarkOak, Border::Bevel);
+                let src = art_pack::castle_tier(i);
+                let pad = 4;
+                let iw = (w - pad * 2).max(16);
+                let ih = (h - pad * 2 - 20).max(24);
+                // Center-crop horizontally to match each strip's aspect ratio cleanly without distortion
+                let target_aspect = iw as f32 / ih as f32;
+                let src_aspect = src.width as f32 / src.height as f32;
+                let (sx, sy, sw, sh) = if src_aspect > target_aspect {
+                    let nw = (src.height as f32 * target_aspect).round().clamp(1.0, src.width as f32) as usize;
+                    ((src.width - nw) / 2, 0, nw, src.height)
+                } else {
+                    let nh = (src.width as f32 / target_aspect).round().clamp(1.0, src.height as f32) as usize;
+                    (0, (src.height - nh) / 2, src.width, nh)
                 };
-                let side = (w.min(h) - 20).max(28);
                 art_pack::blit_region_to_canvas(
                     canvas,
                     src,
                     sx,
-                    0,
-                    256,
-                    256,
-                    x + (w - side) / 2,
-                    y + (h - side) / 2,
-                    side,
-                    side,
-                    false,
+                    sy,
+                    sw,
+                    sh,
+                    x + pad,
+                    y + pad,
+                    iw,
+                    ih,
+                    true,
                 );
+                frame(canvas, x + pad, y + pad, iw, ih, false);
             }
             true
         }

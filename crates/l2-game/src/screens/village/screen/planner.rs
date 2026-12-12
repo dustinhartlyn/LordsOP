@@ -1,9 +1,15 @@
-//! Standalone village layout. A card's painted rectangle is also its click
-//! and drop target; the centres of the painted groups are the band hit points.
+//! Standalone productivity-first Village Workforce Planner.
+//!
+//! Active stations show their live net production / output prominently with direct `[-]` / `[+]`
+//! staffing controls and a one-click `Auto-Balance` button; inactive or unavailable stations are
+//! visually minimized so redundant "0 workers" clutter stays out of the player's way.
 
 use l2_kingdom::county::County;
-use l2_kingdom::tables::{Commodity, JOB_IDLE_TOWNSFOLK, JOB_IRON_MINING};
-use l2_view::{Canvas, village as vill};
+use l2_kingdom::tables::{
+    Commodity, JOB_CASTLE_BUILDING, JOB_CATTLE_FARMING, JOB_FIELD_RECLAMATION, JOB_GRAIN_FARMING,
+    JOB_IDLE_TOWNSFOLK, JOB_IRON_MINING, JOB_STONE_QUARRYING, JOB_WOOD_CUTTING,
+};
+use l2_view::{village as vill, Canvas};
 use super::{Phase, VillageScreen};
 use crate::input::Rect;
 use crate::screen::Ctx;
@@ -20,6 +26,7 @@ const MUTED: u8 = 15;
 const PAPER: u8 = 127;
 const TEAL: u8 = 38; // Warm burnished gold accent
 const GOLD: u8 = 39;
+const CORAL: u8 = 87;
 
 use crate::original::ui_chrome::{self, Border, Surface};
 
@@ -33,6 +40,7 @@ const FIRST_Y: i32 = 240;
 const WORK_AREA: Rect = Rect::new(FIRST_X, FIRST_Y, 3 * PITCH_X + CARD_W, PITCH_Y + CARD_H);
 const SCENE_TOP: i32 = 100;
 const SCENE_BOTTOM: i32 = 219;
+pub(super) const AUTO_BALANCE: Rect = Rect::new(266, 56, 102, 26);
 pub(super) const CLOSE: Rect = Rect::new(376, 56, 72, 26);
 
 const ORDER: [usize; vill::CLUSTER_COUNT] = [1, 2, 7, 6, 4, 0, 5, 3];
@@ -68,6 +76,53 @@ pub(super) fn group_point(cluster: usize, slot: usize) -> (i32, i32) {
     (r.x + 58 + 7 * (slot % 5) as i32, r.y + 27 + 5 * (slot / 5) as i32)
 }
 
+/// Direct `[-]` and `[+]` staffing buttons on the bottom row of each active station card.
+pub(super) fn minus_rect(cluster: usize) -> Rect {
+    let r = RECTS[cluster];
+    Rect::new(r.x + 5, r.y + 51, 21, 17)
+}
+
+pub(super) fn plus_rect(cluster: usize) -> Rect {
+    let r = RECTS[cluster];
+    Rect::new(r.x + r.w - 26, r.y + 51, 21, 17)
+}
+
+/// Compact `[+]` activate button on a minimized-but-available ("Off") industry card.
+pub(super) fn mini_plus_rect(cluster: usize) -> Rect {
+    let r = RECTS[cluster];
+    Rect::new(r.x + r.w - 24, r.y + 27, 19, 18)
+}
+
+/// Whether an inactive station can be switched ON right now by assigning workers to it.
+fn can_activate_station(c: &County, cluster: usize, slot: usize) -> bool {
+    industry(cluster, slot).is_some_and(|comm| {
+        let s = &c.industry[comm.index()];
+        s.has_resource && s.disabled_seasons == 0 && !s.enabled
+    })
+}
+
+/// Hit-test a direct `[-]` (`delta = -1`) or `[+]` (`delta = 1`) staffing button.
+pub(super) fn adjust_button_at(c: &County, x: i32, y: i32) -> Option<(usize, i32)> {
+    let slots = VillageScreen::slots(c);
+    for cluster in 0..vill::CLUSTER_COUNT {
+        let slot = slots[cluster];
+        if slot == JOB_IDLE_TOWNSFOLK {
+            continue;
+        }
+        if is_station_active(c, cluster, slot) {
+            if minus_rect(cluster).contains(x, y) {
+                return Some((cluster, -1));
+            }
+            if plus_rect(cluster).contains(x, y) {
+                return Some((cluster, 1));
+            }
+        } else if can_activate_station(c, cluster, slot) && mini_plus_rect(cluster).contains(x, y) {
+            return Some((cluster, 1));
+        }
+    }
+    None
+}
+
 fn industry(cluster: usize, slot: usize) -> Option<Commodity> {
     match cluster {
         0 if slot == JOB_IRON_MINING => Some(Commodity::Iron),
@@ -78,18 +133,165 @@ fn industry(cluster: usize, slot: usize) -> Option<Commodity> {
     }
 }
 
-fn name(c: &County, cluster: usize, slot: usize) -> &'static str {
+/// Whether a station is active & actionable right now (inactive ones are minimized so "0 workers" never clutters the UI).
+pub(super) fn is_station_active(c: &County, cluster: usize, slot: usize) -> bool {
+    if let Some(comm) = industry(cluster, slot) {
+        let s = &c.industry[comm.index()];
+        return s.has_resource && s.enabled && s.disabled_seasons == 0;
+    }
+    match slot {
+        JOB_GRAIN_FARMING => c.fields_grain > 0 || c.grain > 0,
+        JOB_CATTLE_FARMING => c.fields_cattle > 0 || c.herd > 0,
+        JOB_FIELD_RECLAMATION => c.fields_reclaiming > 0,
+        JOB_CASTLE_BUILDING => c.castle_degraded != 0 && c.castle_switch,
+        JOB_IDLE_TOWNSFOLK => c.labour[JOB_IDLE_TOWNSFOLK] > 0,
+        _ => false,
+    }
+}
+
+fn station_icon(slot: usize) -> usize {
+    match slot {
+        JOB_GRAIN_FARMING => 0,
+        JOB_CATTLE_FARMING => 1,
+        JOB_FIELD_RECLAMATION => 12,
+        JOB_CASTLE_BUILDING => 8,
+        JOB_IRON_MINING => 4,
+        JOB_STONE_QUARRYING => 3,
+        JOB_WOOD_CUTTING => 2,
+        7 => 5, // Blacksmith
+        _ => 9, // Townspeople
+    }
+}
+
+fn weapon_plural(weapon_type: usize) -> &'static str {
+    match weapon_type {
+        0 => "xbows",
+        1 => "maces",
+        2 => "swords",
+        3 => "pikes",
+        4 => "bows",
+        _ => "armour",
+    }
+}
+
+/// Concise, decision-relevant production / net-change summary for any job slot.
+/// Shared by both the Village Workforce Planner and the Campaign Right-Hand Sidebar.
+pub(crate) fn station_production(c: &County, slot: usize) -> (String, bool) {
+    match slot {
+        JOB_GRAIN_FARMING => {
+            let net = c.grain_change_expected - c.grain_eaten;
+            if c.grain_change_expected != 0 {
+                (format!("{:+} grain", net), net < 0)
+            } else if c.grain_grown_expected > 0 {
+                (format!("{} crop", c.grain_grown_expected), false)
+            } else if c.grain_sown_expected > 0 {
+                (format!("{} to sow", c.grain_sown_expected), false)
+            } else if c.grain_eaten > 0 {
+                (format!("-{} eaten", c.grain_eaten), true)
+            } else {
+                (format!("{} stored", c.grain), false)
+            }
+        }
+        JOB_CATTLE_FARMING => {
+            let net = c.herd_change_expected - c.herd_eaten;
+            (format!("{:+} herd", net), net < 0)
+        }
+        JOB_FIELD_RECLAMATION => {
+            if c.fields_reclaiming == 0 {
+                ("Idle".into(), false)
+            } else if c.reclaim_fields_finishing > 0 {
+                (
+                    format!(
+                        "+{} field{}",
+                        c.reclaim_fields_finishing,
+                        if c.reclaim_fields_finishing == 1 { "" } else { "s" }
+                    ),
+                    false,
+                )
+            } else if c.reclaim_seasons_to_next > 0 {
+                (format!("{} szn left", c.reclaim_seasons_to_next), false)
+            } else {
+                ("Stalled".into(), true)
+            }
+        }
+        JOB_CASTLE_BUILDING => {
+            if c.castle_degraded == 0 {
+                ("None".into(), false)
+            } else if c.castle_stone_owed > 0 || c.castle_wood_owed > 0 {
+                ("Need mat.".into(), true)
+            } else {
+                (format!("{}% built", c.castle_percent), false)
+            }
+        }
+        JOB_WOOD_CUTTING => {
+            let s = &c.industry[Commodity::Wood.index()];
+            if !s.enabled || s.disabled_seasons > 0 {
+                ("Paused".into(), false)
+            } else {
+                (format!("+{} wood", s.next_season), s.next_season == 0)
+            }
+        }
+        JOB_IRON_MINING => {
+            let s = &c.industry[Commodity::Iron.index()];
+            if !s.enabled || s.disabled_seasons > 0 {
+                ("Paused".into(), false)
+            } else {
+                (format!("+{} iron", s.next_season), s.next_season == 0)
+            }
+        }
+        JOB_STONE_QUARRYING => {
+            let s = &c.industry[Commodity::Stone.index()];
+            if !s.enabled || s.disabled_seasons > 0 {
+                ("Paused".into(), false)
+            } else {
+                (format!("+{} stone", s.next_season), s.next_season == 0)
+            }
+        }
+        7 => {
+            let s = &c.industry[Commodity::Weapons.index()];
+            if !s.enabled || s.disabled_seasons > 0 {
+                ("Paused".into(), false)
+            } else {
+                (format!("+{} {}", s.next_season, weapon_plural(c.weapon_type)), s.next_season == 0)
+            }
+        }
+        _ => (format!("{} free", c.labour[JOB_IDLE_TOWNSFOLK]), false),
+    }
+}
+
+fn short_name(c: &County, cluster: usize, slot: usize) -> &'static str {
     match cluster {
         0 if slot == JOB_IRON_MINING => "Iron Mine",
-        0 if c.industry[Commodity::Stone.index()].has_resource => "Stone Quarry",
-        0 => "Mineral Site",
-        1 => "Grain Fields",
-        2 => "Cattle Farm",
-        3 => "Castle Works",
+        0 if c.industry[Commodity::Stone.index()].has_resource => "Quarry",
+        0 => "Minerals",
+        1 => "Grain",
+        2 => "Cattle",
+        3 => "Castle",
         4 => "Forest",
         5 => "Smithy",
-        6 => "Town Square",
-        _ => "Land Clearing",
+        6 => "Idle Pool",
+        _ => "Reclaim",
+    }
+}
+
+fn inactive_reason(c: &County, cluster: usize, slot: usize) -> &'static str {
+    if let Some(comm) = industry(cluster, slot) {
+        let s = &c.industry[comm.index()];
+        if !s.has_resource {
+            return "None";
+        }
+        if s.disabled_seasons > 0 {
+            return "Damaged";
+        }
+        if !s.enabled {
+            return "Off";
+        }
+    }
+    match slot {
+        JOB_FIELD_RECLAMATION => "No work",
+        JOB_CASTLE_BUILDING => "No build",
+        JOB_IDLE_TOWNSFOLK => "All busy",
+        _ => "Inactive",
     }
 }
 
@@ -127,61 +329,135 @@ impl VillageScreen {
                 weather,
                 Self::resource_flags(c),
             );
-            // Left and right dark-oak atlas rails framing the painted valley panorama
-            ui_chrome::panel(canvas, FIRST_X, SCENE_TOP, vill::SCENE_X - FIRST_X, SCENE_BOTTOM - SCENE_TOP, Surface::DarkOak, Border::None);
-            ui_chrome::panel(canvas, vill::SCENE_X + vill::SCENE_W, SCENE_TOP, 21, SCENE_BOTTOM - SCENE_TOP, Surface::DarkOak, Border::None);
-            // Ornate compass rose on the dark-oak rail
+            // Left and right dark-oak rails framing the painted valley panorama
+            ui_chrome::panel(
+                canvas,
+                FIRST_X,
+                SCENE_TOP,
+                vill::SCENE_X - FIRST_X,
+                SCENE_BOTTOM - SCENE_TOP,
+                Surface::DarkOak,
+                Border::None,
+            );
+            ui_chrome::panel(
+                canvas,
+                vill::SCENE_X + vill::SCENE_W,
+                SCENE_TOP,
+                21,
+                SCENE_BOTTOM - SCENE_TOP,
+                Surface::DarkOak,
+                Border::None,
+            );
             pen.body(canvas, 44, 121, "N", GOLD);
             ui_chrome::rule(canvas, 46, 140, 1, 24, [168, 134, 78, 220]);
             ui_chrome::rule(canvas, 37, 152, 19, 1, [168, 134, 78, 220]);
             ui_chrome::rule(canvas, 45, 148, 3, 9, [228, 186, 98, 255]);
             ui_chrome::rule(canvas, 42, 151, 9, 3, [228, 186, 98, 255]);
             ui_chrome::rule(canvas, 46, 152, 1, 1, [255, 245, 216, 255]);
-            ui_chrome::frame(canvas, FIRST_X - 1, SCENE_TOP - 1, WORK_AREA.w + 2, SCENE_BOTTOM - SCENE_TOP + 2, true);
-        } else {
-            if let (Some(c), Some(art)) = (county, ctx.assets.village.as_ref()) {
-                art.draw_scene(canvas, SCENE_TOP);
-                if ctx.game.kingdom.options.advanced_farming {
-                    art.draw_tops(canvas, c.weather.index() as usize);
-                }
-                let resources = Self::resource_flags(c);
-                art.draw_resources(canvas, resources, SCENE_TOP);
-                art.draw_animations(canvas, resources, SCENE_TOP, &self.clock);
-            }
-            fill(canvas, Rect::new(r.x, r.y, r.w, SCENE_TOP - r.y), PANEL);
-            fill(canvas, Rect::new(r.x, SCENE_BOTTOM, r.w, r.y + r.h - SCENE_BOTTOM), PANEL);
-            canvas.fill_rect(FIRST_X, SCENE_TOP, vill::SCENE_X - FIRST_X, SCENE_BOTTOM - SCENE_TOP, INK);
-            canvas.fill_rect(vill::SCENE_X + vill::SCENE_W, SCENE_TOP, 21, SCENE_BOTTOM - SCENE_TOP, INK);
-            pen.body(canvas, 44, 121, "N", MUTED);
-            canvas.fill_rect(46, 140, 1, 24, MUTED);
-            canvas.fill_rect(37, 152, 19, 1, MUTED);
-            canvas.fill_rect(45, 148, 3, 9, TEAL);
-            canvas.fill_rect(42, 151, 9, 3, TEAL);
-            canvas.fill_rect(46, 152, 1, 1, PAPER);
-            pen.outline(canvas, FIRST_X, SCENE_TOP - 1, WORK_AREA.w + 2, SCENE_BOTTOM - SCENE_TOP + 2, EDGE);
-            pen.outline(canvas, r.x, r.y, r.w, r.h, EDGE);
-            canvas.fill_rect(r.x + 1, r.y + 1, r.w - 2, 2, TEAL);
+            ui_chrome::frame(
+                canvas,
+                FIRST_X - 1,
+                SCENE_TOP - 1,
+                WORK_AREA.w + 2,
+                SCENE_BOTTOM - SCENE_TOP + 2,
+                true,
+            );
         }
 
-        pen.body(canvas, FIRST_X, 47, if owned { "VILLAGE / WORKFORCE" } else { "VILLAGE / VIEW ONLY" }, TEAL);
+        pen.body(
+            canvas,
+            FIRST_X,
+            47,
+            if owned { "TOWN PRODUCTION" } else { "TOWN / VIEW ONLY" },
+            TEAL,
+        );
         let title = crate::screens::county::county_name(ctx, self.county);
         pen.heading(canvas, FIRST_X, 65, &title, PAPER);
+
+        // One-click Auto-Balance button beside Close (only for player-owned counties)
+        if owned {
+            let bal_hot = AUTO_BALANCE.contains(self.pointer.0, self.pointer.1);
+            if canvas.has_detail() {
+                ui_chrome::card(
+                    canvas,
+                    AUTO_BALANCE.x,
+                    AUTO_BALANCE.y,
+                    AUTO_BALANCE.w,
+                    AUTO_BALANCE.h,
+                    if bal_hot { Surface::Gold } else { Surface::Oak },
+                    bal_hot,
+                    None,
+                );
+            } else {
+                fill(canvas, AUTO_BALANCE, if bal_hot { GOLD } else { CARD });
+            }
+            pen.body_centred(
+                canvas,
+                AUTO_BALANCE.x,
+                AUTO_BALANCE.y + 7,
+                AUTO_BALANCE.w,
+                "Auto-Balance",
+                if bal_hot { INK } else { PAPER },
+            );
+        }
+
         let hovered = CLOSE.contains(self.pointer.0, self.pointer.1);
         if canvas.has_detail() {
-            ui_chrome::card(canvas, CLOSE.x, CLOSE.y, CLOSE.w, CLOSE.h, if hovered { Surface::Gold } else { Surface::Bronze }, hovered, None);
+            ui_chrome::card(
+                canvas,
+                CLOSE.x,
+                CLOSE.y,
+                CLOSE.w,
+                CLOSE.h,
+                if hovered { Surface::Gold } else { Surface::Bronze },
+                hovered,
+                None,
+            );
         } else {
             fill(canvas, CLOSE, if hovered { GOLD } else { EDGE });
         }
-        pen.body_centred(canvas, CLOSE.x, CLOSE.y + 7, CLOSE.w, "Close", if hovered { INK } else { PAPER });
-        pen.body(canvas, FIRST_X, 224, "Work sites", PAPER);
+        pen.body_centred(
+            canvas,
+            CLOSE.x,
+            CLOSE.y + 7,
+            CLOSE.w,
+            "Close",
+            if hovered { INK } else { PAPER },
+        );
+
         if let Some(c) = county {
-            pen.number_in(Face::Body, canvas, 311, 224, c.pop_band, ' ', " workers per group", MUTED);
+            pen.body(canvas, FIRST_X, 224, "Production & Staffing", PAPER);
+            let idle = c.labour[JOB_IDLE_TOWNSFOLK];
+            pen.body(
+                canvas,
+                298,
+                224,
+                &format!("Unassigned: {idle}"),
+                if idle > 0 { GOLD } else { MUTED },
+            );
             if canvas.has_detail() {
-                ui_chrome::panel(canvas, vill::SCENE_X + 7, 186, 128, 24, Surface::DarkOak, Border::Gold);
+                ui_chrome::panel(
+                    canvas,
+                    vill::SCENE_X + 7,
+                    186,
+                    128,
+                    24,
+                    Surface::DarkOak,
+                    Border::Gold,
+                );
             } else {
                 fill(canvas, Rect::new(vill::SCENE_X + 7, 186, 128, 24), INK);
             }
-            pen.number_in(Face::Body, canvas, vill::SCENE_X + 11, 193, c.population, ' ', " residents", PAPER);
+            pen.number_in(
+                Face::Body,
+                canvas,
+                vill::SCENE_X + 11,
+                193,
+                c.population,
+                ' ',
+                " residents",
+                PAPER,
+            );
             if ctx.game.kingdom.options.advanced_farming {
                 if canvas.has_detail() {
                     ui_chrome::panel(canvas, 323, 186, 97, 24, Surface::DarkOak, Border::Gold);
@@ -205,136 +481,176 @@ impl VillageScreen {
     }
 
     fn draw_sites(&self, canvas: &mut Canvas, pen: &Pen<'_>, c: &County, owned: bool, has_grid: bool) {
-        let icons = Self::icons(c);
         let slots = Self::slots(c);
         let (quarry, mine) = Self::resources(c);
         for (cluster, &r) in RECTS.iter().enumerate() {
             let slot = slots[cluster];
+            let active = is_station_active(c, cluster, slot);
             let available = vill::cluster_is_clickable(cluster, quarry, mine);
-            let hot = r.contains(self.pointer.0, self.pointer.1) && has_grid
+            let hot = r.contains(self.pointer.0, self.pointer.1)
+                && has_grid
                 && (self.phase == Phase::Carry || self.phase == Phase::Idle && available);
             let selected = self.drag_cluster == cluster + 1;
-            let site = industry(cluster, slot).map(|i| &c.industry[i.index()]);
-            let missing = site.is_some_and(|s| !s.has_resource);
+            let title = short_name(c, cluster, slot);
+
+            if !active {
+                // Visually minimize inactive/unavailable stations — compact muted card with NO "0 workers" clutter!
+                let mini = Rect::new(r.x, r.y + 18, r.w, 36);
+                let activatable = owned && can_activate_station(c, cluster, slot);
+                if canvas.has_detail() {
+                    ui_chrome::panel(
+                        canvas,
+                        mini.x,
+                        mini.y,
+                        mini.w,
+                        mini.h,
+                        Surface::DarkOak,
+                        if hot { Border::Gold } else { Border::Bevel },
+                    );
+                } else {
+                    fill(canvas, mini, INK);
+                    pen.outline(canvas, mini.x, mini.y, mini.w, mini.h, EDGE);
+                }
+                pen.body(canvas, mini.x + 8, mini.y + 5, title, MUTED);
+                pen.body(canvas, mini.x + 8, mini.y + 20, inactive_reason(c, cluster, slot), MUTED);
+                if activatable {
+                    let p_r = mini_plus_rect(cluster);
+                    let p_hot = p_r.contains(self.pointer.0, self.pointer.1);
+                    if canvas.has_detail() {
+                        ui_chrome::card(
+                            canvas,
+                            p_r.x,
+                            p_r.y,
+                            p_r.w,
+                            p_r.h,
+                            if p_hot { Surface::Gold } else { Surface::Oak },
+                            p_hot,
+                            None,
+                        );
+                    }
+                    pen.body_centred(
+                        canvas,
+                        p_r.x,
+                        p_r.y + 3,
+                        p_r.w,
+                        "+",
+                        if p_hot { INK } else { PAPER },
+                    );
+                }
+                continue;
+            }
+
+            // Active station card: prominent productivity headline + direct [-] / [+] staffing controls!
+            let (prod_text, warn) = station_production(c, slot);
             let workers = c.labour[slot];
-            let (status, color) = if missing {
-                ("No resource", MUTED)
-            } else if site.is_some_and(|s| s.disabled_seasons > 0) {
-                ("Paused", GOLD)
-            } else if site.is_some_and(|s| !s.enabled) || cluster == 3 && !c.castle_switch {
-                ("Inactive", GOLD)
-            } else if slot == JOB_IDLE_TOWNSFOLK {
-                ("Unassigned", TEAL)
-            } else if workers < c.labour_wanted[slot] {
-                ("Needs workers", GOLD)
-            } else if workers > c.labour_useful[slot] {
-                ("Spare workers", GOLD)
-            } else if workers == 0 {
-                ("No workers", MUTED)
+            let short_staffed = workers < c.labour_wanted[slot];
+            let accent = if warn || short_staffed {
+                Some([238, 118, 92])
             } else {
-                ("Staffed", TEAL)
+                Some([218, 178, 96])
             };
             if canvas.has_detail() {
-                let surf = if missing { Surface::DarkOak } else { Surface::Oak };
-                ui_chrome::card(canvas, r.x, r.y, r.w, r.h, surf, selected || hot, None);
+                ui_chrome::card(canvas, r.x, r.y, r.w, r.h, Surface::Oak, selected || hot, accent);
+                ui_chrome::icon_badge(canvas, r.x + 6, r.y + 5, 16, 16, station_icon(slot));
             } else {
-                fill(canvas, r, if missing { INK } else { CARD });
-                pen.outline(canvas, r.x, r.y, r.w, r.h, if selected || hot && self.phase == Phase::Carry { GOLD } else if hot { TEAL } else { EDGE });
+                fill(canvas, r, CARD);
+                pen.outline(canvas, r.x, r.y, r.w, r.h, if selected || hot { GOLD } else { EDGE });
             }
-            pen.body(canvas, r.x + 7, r.y + 6, name(c, cluster, slot), if missing { MUTED } else { PAPER });
-            let count_face = if workers < 10_000 { Face::Heading } else { Face::Body };
-            pen.number_in(count_face, canvas, r.x + 3, r.y + 26, workers, ' ', "", PAPER);
+            pen.body(canvas, r.x + 25, r.y + 6, title, PAPER);
+
+            // Prominent decision-making metric: live production / net change
+            let prod_ink = if warn { CORAL } else { GOLD };
+            pen.body_centred(canvas, r.x + 4, r.y + 27, r.w - 8, &prod_text, prod_ink);
+
             if canvas.has_detail() {
-                ui_chrome::rule(canvas, r.x + 7, r.y + 54, r.w - 14, 1, [146, 114, 68, 175]);
-            } else {
-                canvas.fill_rect(r.x + 7, r.y + 54, r.w - 14, 1, EDGE);
+                ui_chrome::rule(canvas, r.x + 6, r.y + 46, r.w - 12, 1, [146, 114, 68, 165]);
             }
-            pen.body(canvas, r.x + 7, r.y + 58, status, color);
-            for (group, &value) in icons[cluster].iter().enumerate() {
-                let (x, y) = group_point(cluster, group);
+
+            // Direct [-] / [+] controls for owned active stations (excluding Idle Pool)
+            if owned && slot != JOB_IDLE_TOWNSFOLK {
+                let m_r = minus_rect(cluster);
+                let p_r = plus_rect(cluster);
+                let m_hot = m_r.contains(self.pointer.0, self.pointer.1);
+                let p_hot = p_r.contains(self.pointer.0, self.pointer.1);
                 if canvas.has_detail() {
-                    match value {
-                        0 => continue,
-                        vill::ICON_SHORTFALL => {
-                            ui_chrome::frame(canvas, x - 2, y - 1, 5, 3, false);
-                            continue;
-                        }
-                        _ => {
-                            let rgba = if selected && self.selected[group] {
-                                [250, 212, 108, 255]
-                            } else if !owned || missing {
-                                [140, 120, 92, 220]
-                            } else {
-                                [214, 172, 86, 255]
-                            };
-                            ui_chrome::rule(canvas, x - 2, y - 1, 5, 3, rgba);
-                        }
-                    }
-                    continue;
+                    ui_chrome::card(
+                        canvas,
+                        m_r.x,
+                        m_r.y,
+                        m_r.w,
+                        m_r.h,
+                        if m_hot { Surface::Gold } else { Surface::DarkOak },
+                        m_hot,
+                        None,
+                    );
+                    ui_chrome::card(
+                        canvas,
+                        p_r.x,
+                        p_r.y,
+                        p_r.w,
+                        p_r.h,
+                        if p_hot { Surface::Gold } else { Surface::DarkOak },
+                        p_hot,
+                        None,
+                    );
                 }
-                let color = match value {
-                    0 => continue,
-                    vill::ICON_SHORTFALL => {
-                        pen.outline(canvas, x - 2, y - 1, 5, 3, EDGE);
-                        continue;
-                    }
-                    _ if selected && self.selected[group] => GOLD,
-                    _ if !owned || missing => MUTED,
-                    _ => TEAL,
-                };
-                canvas.fill_rect(x - 2, y - 1, 5, 3, color);
+                pen.body_centred(canvas, m_r.x, m_r.y + 2, m_r.w, "-", if m_hot { INK } else { PAPER });
+                pen.body_centred(canvas, p_r.x, p_r.y + 2, p_r.w, "+", if p_hot { INK } else { PAPER });
+                pen.body_centred(
+                    canvas,
+                    r.x + 27,
+                    r.y + 53,
+                    r.w - 54,
+                    &format!("{workers}"),
+                    if short_staffed { CORAL } else { MUTED },
+                );
+            } else {
+                pen.body_centred(
+                    canvas,
+                    r.x + 6,
+                    r.y + 53,
+                    r.w - 12,
+                    if slot == JOB_IDLE_TOWNSFOLK { "Unassigned" } else { "View only" },
+                    MUTED,
+                );
             }
         }
     }
 
-    fn draw_planner_help(&self, canvas: &mut Canvas, pen: &Pen<'_>, county: Option<&County>, owned: bool, has_grid: bool) {
+    fn draw_planner_help(
+        &self,
+        canvas: &mut Canvas,
+        pen: &Pen<'_>,
+        _county: Option<&County>,
+        owned: bool,
+        has_grid: bool,
+    ) {
         let r = Rect::new(FIRST_X, 403, WORK_AREA.w, 48);
         if canvas.has_detail() {
             ui_chrome::panel(canvas, r.x, r.y, r.w, r.h, Surface::DarkOak, Border::Bevel);
-            ui_chrome::rule(
-                canvas,
-                r.x + 2,
-                r.y + 2,
-                2,
-                r.h - 4,
-                if self.phase == Phase::Idle { [214, 174, 92, 255] } else { [248, 208, 108, 255] },
-            );
+            ui_chrome::rule(canvas, r.x + 2, r.y + 2, 2, r.h - 4, [214, 174, 92, 255]);
         } else {
             fill(canvas, r, INK);
-            canvas.fill_rect(r.x, r.y, 2, r.h, if self.phase == Phase::Idle { TEAL } else { GOLD });
         }
-        let x = r.x + 9;
+        let x = r.x + 10;
         if !has_grid {
             pen.body(canvas, x, 410, "Work site controls unavailable", GOLD);
-            pen.body(canvas, x, 429, "The village work site data could not be loaded.", MUTED);
         } else if !owned {
-            pen.body(canvas, x, 410, "This county is not yours to manage", GOLD);
-            pen.body(canvas, x, 429, "Click an available site to inspect it.", PAPER);
-        } else if self.phase == Phase::Carry {
-            let count = county.map_or(0, |c| {
-                let job = Self::slots(c)[self.drag_cluster - 1];
-                c.labour[job].min(self.drag_count.saturating_mul(c.pop_band))
-            });
-            pen.number_in(Face::Body, canvas, x - 4, 409, count, ' ', " workers selected", GOLD);
-            let detail = match site_at(self.pointer.0, self.pointer.1) {
-                Some(cluster) if cluster + 1 == self.drag_cluster => "Click here to put them back.",
-                Some(cluster) if county.is_some_and(|c| {
-                    industry(cluster, Self::slots(c)[cluster]).is_some_and(|i| !c.industry[i.index()].has_resource)
-                }) => "No resource here. Choose another site or right-click to cancel.",
-                _ => "Click a destination to assign them. Right-click to cancel.",
-            };
-            pen.body(canvas, x, 428, detail, PAPER);
-        } else if self.phase == Phase::Band {
-            pen.body(canvas, x, 410, "Select groups from one work site", GOLD);
-            pen.body(canvas, x, 429, "Release to pick them up, then click their destination.", PAPER);
+            pen.body(canvas, x, 410, "Viewing foreign county — click any station to inspect.", PAPER);
         } else {
-            let first = if self.status.is_empty() {
-                "Click a site for details. Double-click to balance staffing."
+            let line1 = if self.status.is_empty() {
+                "Click - / + on any station to shift workers, or click Auto-Balance."
             } else {
                 &self.status
             };
-            pen.body(canvas, x, 410, first, if self.status.is_empty() { PAPER } else { TEAL });
-            pen.body(canvas, x, 429, "Drag around one site's groups, release, then click a destination.", MUTED);
+            pen.body(canvas, x, 410, line1, if self.status.is_empty() { PAPER } else { TEAL });
+            pen.body(
+                canvas,
+                x,
+                429,
+                "Click a station title to inspect full details, weapons, or forecasts.",
+                MUTED,
+            );
         }
     }
 }

@@ -94,64 +94,64 @@ pub struct StandaloneSmithyStation {
     pub hit: Rect,
 }
 
-pub const SMITHY_BADGE_SZ: i32 = 38;
+pub const SMITHY_BADGE_SZ: i32 = 56;
 
-/// Six cleanly organized stations in weapon-index order (`0=Crossbow, 1=Mace, 2=Sword, 3=Pike, 4=Bow, 5=Armour`),
+/// Six large, unmistakable stations in weapon-index order (`0=Crossbow, 1=Mace, 2=Sword, 3=Pike, 4=Bow, 5=Armour`),
 /// each pairing its exact unique `ui-icons.qoi` emblem beside the matching weapon/armour painted in `room-armoury.qoi`.
 pub const STANDALONE_SMITHY_STATIONS: [StandaloneSmithyStation; l2_kingdom::tables::WEAPON_TYPE_COUNT] = [
-    // 0: Crossbow — beside the two crossbows mounted on the rear stone wall under the shields
+    // 0: Crossbow — above the two crossbows mounted on the rear stone wall
     StandaloneSmithyStation {
         weapon: 0,
         icon: 17,
         label: "Crossbow",
-        badge: (265, 118),
-        pill: Rect::new(250, 158, 68, 16),
-        hit: Rect::new(244, 114, 82, 84),
+        badge: (246, 92),
+        pill: Rect::new(236, 150, 76, 18),
+        hit: Rect::new(230, 88, 92, 92),
     },
     // 1: Mace — beside the heavy maces/axes in the rear center weapon rack
     StandaloneSmithyStation {
         weapon: 1,
         icon: 16,
         label: "Mace",
-        badge: (265, 240),
-        pill: Rect::new(258, 280, 52, 16),
-        hit: Rect::new(244, 202, 82, 98),
+        badge: (246, 224),
+        pill: Rect::new(242, 282, 64, 18),
+        hit: Rect::new(234, 212, 84, 96),
     },
     // 2: Sword — beside the upright steel longswords in the right floor rack
     StandaloneSmithyStation {
         weapon: 2,
         icon: 18,
         label: "Sword",
-        badge: (382, 244),
-        pill: Rect::new(374, 284, 54, 16),
-        hit: Rect::new(364, 224, 88, 80),
+        badge: (374, 226),
+        pill: Rect::new(368, 284, 68, 18),
+        hit: Rect::new(358, 216, 98, 94),
     },
     // 3: Pike — beside the tall gleaming halberds & pikes lining the left stone wall
     StandaloneSmithyStation {
         weapon: 3,
         icon: 14,
         label: "Pike",
-        badge: (66, 146),
-        pill: Rect::new(60, 186, 50, 16),
-        hit: Rect::new(52, 128, 72, 88),
+        badge: (52, 114),
+        pill: Rect::new(48, 172, 64, 18),
+        hit: Rect::new(42, 108, 84, 92),
     },
     // 4: Bow — beside the tall staves & bows mounted on the upper right stone wall
     StandaloneSmithyStation {
         weapon: 4,
         icon: 15,
         label: "Bow",
-        badge: (416, 148),
-        pill: Rect::new(411, 188, 48, 16),
-        hit: Rect::new(398, 138, 74, 72),
+        badge: (398, 114),
+        pill: Rect::new(396, 172, 60, 18),
+        hit: Rect::new(388, 108, 84, 92),
     },
     // 5: Armour — beside the gleaming full-plate steel armour stands on the left-center floor
     StandaloneSmithyStation {
         weapon: 5,
         icon: 19,
         label: "Armour",
-        badge: (146, 240),
-        pill: Rect::new(136, 280, 58, 16),
-        hit: Rect::new(124, 178, 86, 122),
+        badge: (130, 224),
+        pill: Rect::new(122, 282, 72, 18),
+        hit: Rect::new(114, 186, 94, 122),
     },
 ];
 

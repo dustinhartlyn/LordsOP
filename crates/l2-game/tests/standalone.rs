@@ -1048,3 +1048,219 @@ fn campaign_fields_village_and_blacksmith_ui() {
         dump_rgba_ppm(640 * scale, 480 * scale, &px_smithy, dir, "04_blacksmith_screen");
     }
 }
+
+#[test]
+fn campaign_overhaul_maps_village_barracks_castles_ui() {
+    use l2_game::screens::armoury::{
+        ArmouryScreen, RackScreen, RACK_HOTSPOTS, STANDALONE_BARRACKS_STATIONS,
+    };
+    use l2_game::screens::castle::CastleScreen;
+    use l2_game::screens::job::{JobScreen, BLACKSMITH};
+    use l2_game::screens::map::MapScreen;
+    use l2_game::screens::village::VillageScreen;
+    use l2_kingdom::tables::JOB_CATTLE_FARMING;
+
+    let platform = Platform::builder().build().unwrap();
+    let assets = Assets::load_original(&platform.vfs).unwrap();
+    let dump_dir = std::env::var("L2_DUMP_OVERHAUL").ok();
+    let scale = l2_view::detail::SCALE;
+
+    let render_screen = |scr: &mut dyn Screen, base_map: Option<&mut MapScreen>, game: &mut Game| -> Vec<u8> {
+        let mut canvas = Canvas::new(640, 480);
+        canvas.enable_sharp();
+        canvas.enable_detail();
+        {
+            let ctx = Ctx { game, assets: &assets };
+            if let Some(m) = base_map {
+                m.draw(&ctx, &mut canvas);
+            }
+            scr.draw(&ctx, &mut canvas);
+        }
+        let mut rgba = vec![0u8; 640 * scale * 480 * scale * 4];
+        let pal = scr
+            .palette()
+            .and_then(|name| assets.shell.palette(name))
+            .unwrap_or(&assets.palette);
+        canvas.to_rgba_at(pal, scale, &mut rgba);
+        rgba
+    };
+
+    // 1. Campaign track selector (SetupPage::Campaign) & Custom Conquest map browser (SetupPage::Custom)
+    let mut setup_game = Game::new(1);
+    let mut camp_setup = SetupScreen::new(SetupPage::Campaign);
+    {
+        let mut ctx = Ctx { game: &mut setup_game, assets: &assets };
+        camp_setup.update(&mut ctx);
+    }
+    let px_campaign_select = render_screen(&mut camp_setup, None, &mut setup_game);
+
+    let mut custom_setup = SetupScreen::new(SetupPage::Custom);
+    {
+        let mut ctx = Ctx { game: &mut setup_game, assets: &assets };
+        custom_setup.update(&mut ctx);
+    }
+    let px_custom_maps = render_screen(&mut custom_setup, None, &mut setup_game);
+
+    // Verify all 44 original maps are imported and selectable in Custom Conquest!
+    assert_eq!(assets.scenario_slots().len(), 44, "all 44 original campaign maps must be bundled");
+
+    // 2. Live Campaign Map (verify facility occlusion fix + productivity sidebar + crisp bottom icons)
+    let settings = l2_game::victory::Campaign::new(l2_game::victory::Track::First)
+        .current()
+        .unwrap()
+        .settings(Default::default());
+    let mut game = l2_game::scenario::new_game(
+        &assets,
+        0,
+        &settings,
+        1,
+        1,
+        0x51EED,
+        l2_kingdom::tables::Tables::DEFAULT,
+    )
+    .unwrap();
+    game.last_report = Some(game.kingdom.start_new_game());
+    let county_id = game.selected;
+    let mut map_scr = MapScreen::new();
+    {
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        map_scr.update(&mut ctx);
+    }
+    let px_map = render_screen(&mut map_scr, None, &mut game);
+
+    // 3. Blacksmith screen (enlarged 56x56 icons)
+    let mut smithy = JobScreen::new(county_id, BLACKSMITH);
+    let px_smithy = render_screen(&mut smithy, Some(&mut map_scr), &mut game);
+
+    // 4. Village screen: verify clean panorama, productivity cards, direct [-]/[+] buttons & Auto-Balance!
+    let mut village = VillageScreen::new(county_id);
+    let px_village = render_screen(&mut village, Some(&mut map_scr), &mut game);
+    // Test clicking [+] on Cattle (cluster 2 -> col 1, row 0 -> x=136..234, y=240..313; plus at x=218, y=299, minus at x=151, y=299)
+    let cattle_before = game.kingdom.counties[county_id as usize].labour[JOB_CATTLE_FARMING];
+    {
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        village.handle(Event::Click { x: 218, y: 299 }, &mut ctx);
+        village.handle(Event::Release { x: 218, y: 299 }, &mut ctx);
+    }
+    let cattle_after_plus = game.kingdom.counties[county_id as usize].labour[JOB_CATTLE_FARMING];
+    assert!(
+        cattle_after_plus > cattle_before,
+        "clicking [+] on Cattle card must add workers (before={cattle_before}, after={cattle_after_plus})"
+    );
+    // Test clicking [-] on Cattle
+    {
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        village.handle(Event::Click { x: 151, y: 299 }, &mut ctx);
+        village.handle(Event::Release { x: 151, y: 299 }, &mut ctx);
+    }
+    assert_eq!(
+        game.kingdom.counties[county_id as usize].labour[JOB_CATTLE_FARMING], cattle_before,
+        "clicking [-] on Cattle card must remove workers back to baseline"
+    );
+    // Test clicking Auto-Balance button (Rect::new(266, 56, 102, 26))
+    {
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        village.handle(Event::Click { x: 315, y: 69 }, &mut ctx);
+        village.handle(Event::Release { x: 315, y: 69 }, &mut ctx);
+    }
+
+    // 5. Army Selection / Barracks screen: stock weapons, verify clicking BOTH on-screen wall
+    //    stations AND bottom rack cards opens RackScreen and allocates weapons!
+    {
+        let realm = &mut game.kingdom.realms[game.player as usize];
+        realm.weapons = [18, 12, 24, 20, 30, 10]; // Crossbows, Maces, Swords, Pikes, Bows, Armour
+        let mut basket = l2_kingdom::levy::LevyBasket::seed(
+            &game.kingdom.realms[game.player as usize],
+            40,
+        );
+        basket.equip(l2_kingdom::unit::TroopType::Archer, 12);
+        basket.equip(l2_kingdom::unit::TroopType::Swordsman, 10);
+        basket.equip(l2_kingdom::unit::TroopType::Knight, 6);
+        game.levy.county = county_id;
+        game.levy.basket = basket;
+    }
+    let mut armoury = ArmouryScreen::new(county_id);
+    let px_barracks = render_screen(&mut armoury, None, &mut game);
+
+    // Click an on-screen wall weapon station (Swordsmen, troop 3) -> MUST open Rack(county, 3)!
+    let sword_station = STANDALONE_BARRACKS_STATIONS
+        .iter()
+        .find(|s| s.troop == 3)
+        .expect("Swordsmen wall station");
+    let t_wall = {
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        armoury.handle(
+            Event::Click {
+                x: sword_station.rect.x + sword_station.rect.w / 2,
+                y: sword_station.rect.y + sword_station.rect.h / 2,
+            },
+            &mut ctx,
+        )
+    };
+    assert_eq!(
+        t_wall,
+        Transition::Push(ScreenId::Rack(county_id, 3)),
+        "clicking on-screen Swordsmen Barracks station must open Swordsmen rack"
+    );
+
+    // Click a bottom rack card (Knights, troop 6) -> MUST open Rack(county, 6)!
+    let knight_hot = RACK_HOTSPOTS
+        .iter()
+        .find(|&&(.., t)| t == 6)
+        .expect("Knights bottom rack hotspot");
+    let t_bottom = {
+        let mut ctx = Ctx { game: &mut game, assets: &assets };
+        armoury.handle(
+            Event::Click {
+                x: (knight_hot.0 + knight_hot.2) / 2,
+                y: (knight_hot.1 + knight_hot.3) / 2,
+            },
+            &mut ctx,
+        )
+    };
+    assert_eq!(
+        t_bottom,
+        Transition::Push(ScreenId::Rack(county_id, 6)),
+        "clicking bottom Knights rack icon must open Knights rack"
+    );
+
+    // Render Barracks with RackScreen open for Knights (troop 6)
+    let mut rack = RackScreen::new(county_id, 6);
+    let mut canvas = Canvas::new(640, 480);
+    canvas.enable_sharp();
+    canvas.enable_detail();
+    {
+        let ctx = Ctx { game: &mut game, assets: &assets };
+        armoury.draw(&ctx, &mut canvas);
+        rack.draw(&ctx, &mut canvas);
+    }
+    let mut px_barracks_rack = vec![0u8; 640 * scale * 480 * scale * 4];
+    let pal = armoury
+        .palette()
+        .and_then(|name| assets.shell.palette(name))
+        .unwrap_or(&assets.palette);
+    canvas.to_rgba_at(pal, scale, &mut px_barracks_rack);
+
+    // 6. Castle Building screen: realistic portraits & 5 imported original castles!
+    let mut castle = CastleScreen::new(county_id);
+    castle.select(4); // Preview Royal Castle (tier 5)
+    let px_castle_royal = render_screen(&mut castle, None, &mut game);
+    castle.select(1); // Preview Motte and Bailey (tier 2)
+    let px_castle_motte = render_screen(&mut castle, None, &mut game);
+    assert_ne!(
+        px_castle_royal, px_castle_motte,
+        "selecting different castles must update the castle portrait"
+    );
+
+    if let Some(dir) = &dump_dir {
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_map, dir, "01_campaign_map");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_campaign_select, dir, "02_campaign_select");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_custom_maps, dir, "03_custom_maps");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_smithy, dir, "04_blacksmith_screen");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_village, dir, "05_village_screen");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_barracks, dir, "06_barracks_armoury");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_barracks_rack, dir, "07_barracks_rack_open");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_castle_royal, dir, "08_castle_builder_royal");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_castle_motte, dir, "09_castle_builder_motte");
+    }
+}

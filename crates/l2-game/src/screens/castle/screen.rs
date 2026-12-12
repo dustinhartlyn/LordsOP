@@ -237,8 +237,29 @@ impl Screen for CastleScreen {
         // — and for the motte and bailey it is zero, so nothing is blitted.
         if a.original && canvas.has_detail() {
             crate::original::ui_chrome::castle_portrait(canvas, level, PICTURE.x, PICTURE.y, PICTURE.w, PICTURE.h);
-            if let Some(&(tx, ty, tr, tb)) = TYPE_BOUNDS.get(level) {
-                crate::original::ui_chrome::frame(canvas, tx - 1, ty - 1, tr - tx + 3, tb - ty + 2, true);
+            const SHORT_NAMES: [&str; 5] = [
+                "Palisade",
+                "Motte & Bailey",
+                "Stone Keep",
+                "Stone Castle",
+                "Royal Castle",
+            ];
+            for (i, &(tx, ty, tr, tb)) in TYPE_BOUNDS.iter().enumerate() {
+                let tw = tr - tx + 1;
+                let selected_i = i == level;
+                if selected_i {
+                    crate::original::ui_chrome::rule(canvas, tx + 2, tb - 22, tw - 4, 20, [218, 174, 84, 95]);
+                    crate::original::ui_chrome::frame(canvas, tx - 1, ty - 1, tw + 2, tb - ty + 2, true);
+                    crate::original::ui_chrome::frame(canvas, tx + 1, ty + 1, tw - 2, tb - ty - 2, true);
+                }
+                pen.body_centred(
+                    canvas,
+                    tx + 2,
+                    tb - 19,
+                    tw - 4,
+                    SHORT_NAMES[i],
+                    if selected_i { font::HIGHLIGHT } else { font::TEXT },
+                );
             }
         } else if let Some(frame) = PICTURE_FRAME[level].checked_sub(1) {
             if let Some(f) = a.sheet(PICS).and_then(|s| s.frame(frame)) {
@@ -271,8 +292,13 @@ impl Screen for CastleScreen {
         // which steps 0x18 a line and not 0x10.
         let name = a.text(GROUP, NAME_BASE + level).to_string();
         let mut line = NAME_AT.1;
-        for part in heading_wrap(a, &name, NAME_WIDTH) {
-            pen.heading(canvas, NAME_AT.0, line, &part, font::TEXT);
+        let wrap_w = if a.original { 132 } else { NAME_WIDTH };
+        for part in heading_wrap(a, &name, wrap_w) {
+            if a.original && canvas.has_detail() {
+                pen.heading_centred(canvas, 492, line, 144, &part, font::TEXT);
+            } else {
+                pen.heading(canvas, NAME_AT.0, line, &part, font::TEXT);
+            }
             line += NAME_LINE;
         }
 

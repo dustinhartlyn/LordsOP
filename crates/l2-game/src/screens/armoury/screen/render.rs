@@ -33,14 +33,67 @@ pub fn page(ctx: &Ctx, canvas: &mut Canvas, buttons: bool) {
     let realm = ctx.game.kingdom.realms.get(ctx.game.player as usize);
     let sheet = realm.map(|r| items_sheet(r.shield_index)).unwrap_or(ITEM_SHEETS[1]);
 
-    // `FUN_00418426`: the walls. A weapon the realm does not own is not there.
+    // `FUN_00418426`: the walls. In standalone Barracks mode, draw clean, clickable on-screen
+    // weapon stations along the left & right walls showing exact unique icons and available stock.
+    let basket = &ctx.game.levy.basket;
     if a.original && canvas.has_detail() {
-        // Exact unique weapon/armour emblems: Crossbow(17), Mace(16), Sword(18), Pike(14), Bow(15), Armour(19)
-        let icons = [17, 16, 18, 14, 15, 19];
-        for (slot, &(_, x, y)) in WALL.iter().enumerate() {
-            if realm.is_some_and(|r| r.weapons[slot] > 0) {
-                crate::original::ui_chrome::icon_badge(canvas, x, y, 42, 42, icons[slot]);
+        for st in &STANDALONE_BARRACKS_STATIONS {
+            let slot_state = basket.slots[st.troop as usize];
+            let avail = slot_state.available;
+            let chosen = slot_state.chosen;
+            let has_stock = avail > 0;
+            let r = st.rect;
+            crate::original::ui_chrome::shadow(canvas, r.x, r.y, r.w, r.h);
+            crate::original::ui_chrome::panel(
+                canvas,
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                if chosen > 0 {
+                    crate::original::ui_chrome::Surface::Bronze
+                } else if has_stock {
+                    crate::original::ui_chrome::Surface::Oak
+                } else {
+                    crate::original::ui_chrome::Surface::DarkOak
+                },
+                if chosen > 0 {
+                    crate::original::ui_chrome::Border::Gold
+                } else {
+                    crate::original::ui_chrome::Border::Bevel
+                },
+            );
+            crate::original::ui_chrome::icon_badge(canvas, r.x + 6, r.y + 6, 44, 44, st.icon);
+            if !has_stock {
+                crate::original::ui_chrome::rule(canvas, r.x + 6, r.y + 6, 44, 44, [18, 14, 10, 145]);
             }
+            pen.body(
+                canvas,
+                r.x + 56,
+                r.y + 8,
+                st.label,
+                if has_stock { font::TEXT } else { font::DISABLED },
+            );
+            let sub = if !has_stock {
+                "No arms".to_string()
+            } else if chosen > 0 {
+                format!("{chosen} / {avail}")
+            } else {
+                format!("{avail} ready")
+            };
+            pen.body(
+                canvas,
+                r.x + 56,
+                r.y + 29,
+                &sub,
+                if chosen > 0 {
+                    font::HIGHLIGHT
+                } else if has_stock {
+                    font::TEXT
+                } else {
+                    font::DISABLED
+                },
+            );
         }
     } else if let Some(sheet) = a.sheet(sheet) {
         for (slot, &(frame, x, y)) in WALL.iter().enumerate() {
@@ -54,7 +107,6 @@ pub fn page(ctx: &Ctx, canvas: &mut Canvas, buttons: bool) {
 
     // `FUN_004181EB`: the racks. Slot 0 is unconditional, 1..=6 need stock in
     // the armoury or a band of that type on offer, and slot 7 is never reached.
-    let basket = &ctx.game.levy.basket;
     let band = ctx.game.kingdom.counties.get(ctx.game.levy.county as usize).map_or(0, |c| {
         if ctx.game.levy.hire {
             c.mercenary_offer
@@ -69,24 +121,60 @@ pub fn page(ctx: &Ctx, canvas: &mut Canvas, buttons: bool) {
         (rules.troop.index(), rules.men)
     };
 
+    const SHORT_TROOP: [&str; 7] = [
+        "Peasants", "Xbows", "Maces", "Swords", "Pikes", "Bows", "Knights",
+    ];
     for (slot, &(frame, sx, sy, nx, ny)) in RACKS.iter().enumerate().take(RACKS_DRAWN) {
         let extra = if slot == band_troop { band_men } else { 0 };
-        if slot > 0 && basket.slots[slot].available <= 0 && extra == 0 {
+        let avail = basket.slots[slot].available;
+        if !(a.original && canvas.has_detail()) && slot > 0 && avail <= 0 && extra == 0 {
             continue;
         }
         if a.original && canvas.has_detail() {
             // Exact troop rack emblems: Peasants(9), Crossbow(17), Mace(16), Sword(18), Pike(14), Bow(15), Knights/Armour(19)
             let rack_icons = [9, 17, 16, 18, 14, 15, 19];
+            let active = slot == 0 || avail > 0 || extra > 0;
+            let chosen_n = basket.slots[slot].chosen + extra;
             crate::original::ui_chrome::panel(
                 canvas,
                 sx,
                 sy,
-                68,
-                76,
-                crate::original::ui_chrome::Surface::Stone,
-                crate::original::ui_chrome::Border::Gold,
+                70,
+                78,
+                if chosen_n > 0 && slot > 0 {
+                    crate::original::ui_chrome::Surface::Bronze
+                } else if active {
+                    crate::original::ui_chrome::Surface::Oak
+                } else {
+                    crate::original::ui_chrome::Surface::DarkOak
+                },
+                if chosen_n > 0 && slot > 0 {
+                    crate::original::ui_chrome::Border::Gold
+                } else {
+                    crate::original::ui_chrome::Border::Bevel
+                },
             );
-            crate::original::ui_chrome::icon_badge(canvas, sx + 12, sy + 6, 44, 44, rack_icons[slot % 7]);
+            crate::original::ui_chrome::icon_badge(canvas, sx + 17, sy + 4, 36, 36, rack_icons[slot % 7]);
+            if !active {
+                crate::original::ui_chrome::rule(canvas, sx + 17, sy + 4, 36, 36, [18, 14, 10, 155]);
+            }
+            pen.body_centred(
+                canvas,
+                sx + 2,
+                sy + 42,
+                66,
+                SHORT_TROOP[slot],
+                if active { font::TEXT } else { font::DISABLED },
+            );
+            pen.body_centred(
+                canvas,
+                sx + 2,
+                sy + 58,
+                66,
+                &format!("{chosen_n}"),
+                if chosen_n > 0 { font::HIGHLIGHT } else { font::DISABLED },
+            );
+            continue;
         } else if let Some(f) = a.sheet(sheet).and_then(|s| s.frame(frame)) {
             canvas.blit(&f, sx, sy);
         } else {

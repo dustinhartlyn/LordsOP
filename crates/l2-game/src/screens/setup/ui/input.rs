@@ -202,6 +202,81 @@ impl SetupScreen {
                         ink,
                     );
                 }
+                if native && page == SetupPage::Campaign && canvas.has_detail() {
+                    let is_second = self.selected == 1;
+                    let track = if is_second {
+                        crate::victory::Track::Second
+                    } else {
+                        crate::victory::Track::First
+                    };
+                    let start = track.first_map();
+                    let maps = &track.table()[start..];
+                    let first_slot = maps[0].scenario;
+
+                    crate::original::ui_chrome::shadow(canvas, 64, 198, 512, 232);
+                    crate::original::ui_chrome::panel(
+                        canvas,
+                        64,
+                        198,
+                        512,
+                        232,
+                        crate::original::ui_chrome::Surface::DarkOak,
+                        crate::original::ui_chrome::Border::RivetedGold,
+                    );
+
+                    // Live cartographic minimap preview of the track's opening map
+                    if let Some(m) = ctx.assets.minimap(first_slot) {
+                        crate::original::ui_chrome::campaign_minimap(
+                            canvas,
+                            &m,
+                            (84, 224),
+                            0,
+                            |c| {
+                                if c == 0 {
+                                    crate::original::ui_chrome::realm_minimap_rgb(0)
+                                } else {
+                                    const REGION_COLS: [[u8; 3]; 5] = [
+                                        [146, 168, 108],
+                                        [172, 152, 98],
+                                        [134, 156, 128],
+                                        [166, 138, 106],
+                                        [128, 148, 112],
+                                    ];
+                                    REGION_COLS[c as usize % REGION_COLS.len()]
+                                }
+                            },
+                        );
+                    }
+                    let first_name = pen.assets.text(GROUP_MAPS, first_slot).to_string();
+                    pen.body_centred(canvas, 84, 360, 128, &format!("Starts: {first_name}"), font::HIGHLIGHT);
+
+                    let track_title = if is_second {
+                        "World Conquest Campaign (6 Maps)"
+                    } else {
+                        "Classic Conquest Campaign (8 Maps)"
+                    };
+                    pen.heading(canvas, 232, 212, track_title, font::HIGHLIGHT);
+                    crate::original::ui_chrome::rule(canvas, 232, 238, 326, 1, [196, 158, 92, 180]);
+
+                    for (idx, cm) in maps.iter().enumerate() {
+                        let col = idx / 4;
+                        let row = idx % 4;
+                        let mx = 236 + col as i32 * 160;
+                        let my = 248 + row as i32 * 24;
+                        let mname = pen.assets.text(GROUP_MAPS, cm.scenario).to_string();
+                        pen.body(canvas, mx, my, &format!("{}. {}", idx + 1, mname), font::TEXT);
+                    }
+
+                    crate::original::ui_chrome::rule(canvas, 232, 356, 326, 1, [168, 134, 78, 150]);
+                    pen.body_wrapped(
+                        canvas,
+                        232,
+                        366,
+                        328,
+                        "Want to play any single map directly? Choose Custom Conquest from the previous menu to browse all 44 imported maps with live minimap previews.",
+                        font::DISABLED,
+                    );
+                }
             }
             SetupPage::NoCd => {
                 pen.window_from(canvas, BOX_SHEET, 0x50, 10, 0x1E, 0x13);
@@ -352,8 +427,19 @@ impl SetupScreen {
                     (MAP_THUMB.0 - 2, MAP_THUMB.1 + 3),
                     0,
                     |c| {
-                        let owner = ctx.game.kingdom.counties.get(c as usize).map_or(0, |c| c.owner);
-                        crate::original::ui_chrome::realm_minimap_rgb(owner.min(5))
+                        if c == 0 {
+                            crate::original::ui_chrome::realm_minimap_rgb(0)
+                        } else {
+                            // Subtle distinct parchment/meadow tints per county so map borders read clearly
+                            const REGION_COLS: [[u8; 3]; 5] = [
+                                [148, 170, 108],
+                                [176, 154, 98],
+                                [132, 158, 130],
+                                [168, 138, 106],
+                                [128, 148, 114],
+                            ];
+                            REGION_COLS[c as usize % REGION_COLS.len()]
+                        }
                     },
                 );
             } else {

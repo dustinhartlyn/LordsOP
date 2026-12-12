@@ -207,9 +207,15 @@ impl Dashboard<'_> {
             }
         }
 
-        for (i, (label, symbol)) in [
-            ("Work", WORK), ("Food", FOOD), ("Mood", MOOD),
-            if screen.minimap_mode == MinimapMode::Owner { ("Zoom", ZOOM) } else { ("Land", LAND) },
+        for (i, (label, symbol, badge_idx)) in [
+            ("Work", WORK, Some(5usize)),
+            ("Food", FOOD, Some(0)),
+            ("Mood", MOOD, Some(9)),
+            if screen.minimap_mode == MinimapMode::Owner {
+                ("Zoom", ZOOM, None)
+            } else {
+                ("Land", LAND, None)
+            },
         ].into_iter().enumerate() {
             let r = MINIMAP_MODE_BUTTONS[i];
             let active = MinimapMode::from_button(i) == Some(screen.minimap_mode);
@@ -218,8 +224,16 @@ impl Dashboard<'_> {
             let bg = if active || available && self.hovered(r) { HOVER } else { CARD };
             let pen = if active || available { CREAM } else { MUTED };
             tile(canvas, card, bg, if active { TEAL } else { EDGE });
-            icon(canvas, card.centre_x(), card.y + 6, symbol, if available || active { TEAL } else { MUTED });
-            centre(canvas, self.small, card.centre_x(), card.y + 14, label, pen);
+            if canvas.has_detail() {
+                if let Some(idx) = badge_idx {
+                    ui_chrome::icon_badge(canvas, card.centre_x() - 7, card.y + 1, 14, 14, idx);
+                } else {
+                    icon(canvas, card.centre_x(), card.y + 7, symbol, if available || active { TEAL } else { MUTED });
+                }
+            } else {
+                icon(canvas, card.centre_x(), card.y + 6, symbol, if available || active { TEAL } else { MUTED });
+            }
+            centre(canvas, self.small, card.centre_x(), card.y + 15, label, pen);
         }
     }
 
@@ -344,28 +358,26 @@ impl Dashboard<'_> {
         let farm = county::farm_rows(c);
         let industry = county::industry_rows(c);
         self.jobs(canvas, c, &farm, county::farm_pitch(farm.len()),
-            Rect::new(PANEL.x, chrome::PANEL_OWN_C_Y, 560 - PANEL.x, chrome::PANEL_STATUS_Y - chrome::PANEL_OWN_C_Y),
-            "Farm jobs");
+            Rect::new(PANEL.x, chrome::PANEL_OWN_C_Y, 560 - PANEL.x, chrome::PANEL_STATUS_Y - chrome::PANEL_OWN_C_Y));
         self.jobs(canvas, c, &industry, county::industry_pitch(industry.len()),
-            Rect::new(560, chrome::PANEL_OWN_C_Y, PANEL.x + PANEL.w - 560, chrome::PANEL_STATUS_Y - chrome::PANEL_OWN_C_Y),
-            "Industry jobs");
+            Rect::new(560, chrome::PANEL_OWN_C_Y, PANEL.x + PANEL.w - 560, chrome::PANEL_STATUS_Y - chrome::PANEL_OWN_C_Y));
     }
 
-    fn jobs(&self, canvas: &mut Canvas, c: &County, slots: &[usize], pitch: i32, col: Rect, heading: &str) {
+    fn jobs(&self, canvas: &mut Canvas, c: &County, slots: &[usize], pitch: i32, col: Rect) {
         let x = col.x + 6;
-        label(canvas, self.small, x, col.y - 5, heading, TEAL);
-        if slots.is_empty() {
-            label(canvas, self.small, x, col.y + 11, "No jobs", MUTED);
-        }
-        let mut buf = [0; 24];
         for (i, &slot) in slots.iter().enumerate() {
             let y = col.y + i as i32 * pitch;
             let hit = Rect::new(col.x, y, col.w, pitch.min(col.y + col.h - y));
             let over = self.hovered(hit);
+            let (prod_text, warn) = crate::screens::village::station_production(c, slot);
             let workers = c.labour[slot];
-            let accent = if workers > c.labour_useful[slot] { LILAC }
-                else if workers < c.labour_wanted[slot] { CORAL }
-                else { TEAL };
+            let accent = if warn || workers < c.labour_wanted[slot] {
+                CORAL
+            } else if workers > c.labour_useful[slot] {
+                LILAC
+            } else {
+                TEAL
+            };
             let bg = if over { HOVER } else { CARD };
             if hit.h < 12 {
                 // Only the fifth industry job can land in the original's 8px final row.
@@ -377,18 +389,23 @@ impl Dashboard<'_> {
                 label(canvas, self.small, x + 5, y - 1, JOB_NAMES[slot], CREAM);
                 icon(canvas, x + col.w - 19, y + 4, CHEVRON, accent);
             } else {
-                let r = Rect::new(x, y + 5, col.w - 12, (hit.h - 7).min(34));
+                let r = Rect::new(x, y + 1, col.w - 12, (hit.h - 4).min(46));
                 tile(canvas, r, bg, if over { TEAL } else { EDGE });
                 let mid = r.y + r.h / 2;
                 if canvas.has_detail() {
                     let [cr, cg, cb] = ink_rgb(accent);
-                    ui_chrome::rule(canvas, r.x + 2, mid - 5, 2, 11, [cr, cg, cb, 240]);
+                    ui_chrome::rule(canvas, r.x + 2, mid - 6, 2, 13, [cr, cg, cb, 240]);
                 } else {
-                    canvas.fill_rect(r.x + 2, mid - 5, 2, 11, accent);
+                    canvas.fill_rect(r.x + 2, mid - 6, 2, 13, accent);
                 }
-                label(canvas, self.body, r.x + 7, mid - 11, JOB_NAMES[slot], CREAM);
-                fit(canvas, self.small, Rect::new(r.x + 7, mid + 1, r.w - 13, 10),
-                    formatted(&mut buf, format_args!("{workers} staff")), MUTED);
+                label(canvas, self.body, r.x + 7, mid - 12, JOB_NAMES[slot], CREAM);
+                fit(
+                    canvas,
+                    self.small,
+                    Rect::new(r.x + 7, mid + 1, r.w - 14, 10),
+                    &prod_text,
+                    if warn { CORAL } else { GOLD },
+                );
                 icon(canvas, r.x + r.w - 6, mid, CHEVRON, if over { CREAM } else { accent });
             }
         }
@@ -396,17 +413,34 @@ impl Dashboard<'_> {
 
     fn actions(&self, canvas: &mut Canvas, ctx: &Ctx) {
         let own = ctx.game.is_players(ctx.game.selected);
-        for (button, (caption, symbol)) in SIDEBAR_BUTTONS.into_iter().zip([
+        // Bottom action buttons with crisp gilded emblems matching each role:
+        // Army=crossed swords(7), Court=crowns(6), Send=provisions/crate(11), Keep=castle(8), Lords=shield
+        for (idx, (button, (caption, symbol))) in SIDEBAR_BUTTONS.into_iter().zip([
             ("Army", ARMY), ("Court", COURT), ("Send", SUPPLY), ("Keep", CASTLE), ("Lords", LORDS),
-        ]) {
+        ]).enumerate() {
             let SidebarAction::Screen(id) = button.action;
             let enabled = own || !matches!(id, 0x17 | 0x18 | 0x1B);
             let hit = button.rect();
             let r = Rect::new(hit.x + 1, hit.y + 1, hit.w - 2, hit.h - 2);
             let over = enabled && self.hovered(hit);
             tile(canvas, r, if over { HOVER } else { CARD }, if over { TEAL } else { EDGE });
-            icon(canvas, r.centre_x(), r.y + 8, symbol, if enabled { TEAL } else { MUTED });
-            centre(canvas, self.small, r.centre_x(), r.y + 16, caption, if enabled { CREAM } else { MUTED });
+            if canvas.has_detail() {
+                let ix = r.centre_x() - 7;
+                let iy = r.y + 1;
+                match idx {
+                    0 => ui_chrome::icon_badge(canvas, ix, iy, 15, 15, 7),  // Army: crossed swords & shield
+                    1 => ui_chrome::icon_badge(canvas, ix, iy, 15, 15, 6),  // Court: royal crowns & gold
+                    2 => ui_chrome::icon_badge(canvas, ix, iy, 15, 15, 11), // Send: provisions & supplies
+                    3 => ui_chrome::icon_badge(canvas, ix, iy, 15, 15, 8),  // Keep: stone castle tower
+                    _ => ui_chrome::mini_shield(canvas, r.centre_x() - 7, iy, 14, 15, 0), // Lords: noble crest
+                }
+                if !enabled {
+                    ui_chrome::rule(canvas, ix, iy, 15, 15, [22, 16, 12, 145]);
+                }
+            } else {
+                icon(canvas, r.centre_x(), r.y + 8, symbol, if enabled { TEAL } else { MUTED });
+            }
+            centre(canvas, self.small, r.centre_x(), r.y + 17, caption, if enabled { CREAM } else { MUTED });
         }
         let hit = END_TURN_BUTTON;
         let r = Rect::new(hit.x + 3, hit.y + 1, hit.w - 5, hit.h - 2);

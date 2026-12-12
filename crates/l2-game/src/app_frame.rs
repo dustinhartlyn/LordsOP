@@ -88,6 +88,7 @@ impl App {
         }
         w.set_cursor(match want {
             Pointer::Arrow | Pointer::ArrowAlt => CursorIcon::Default,
+            Pointer::Question if self.assets.is_original() => CursorIcon::Default,
             Pointer::Question => CursorIcon::Help,
             Pointer::Cross | Pointer::CrossTarget => CursorIcon::Crosshair,
             Pointer::Ring => CursorIcon::Pointer,
