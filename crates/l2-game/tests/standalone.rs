@@ -1265,16 +1265,26 @@ fn campaign_overhaul_maps_village_barracks_castles_ui() {
         .unwrap_or(&assets.palette);
     canvas.to_rgba_at(pal, scale, &mut px_barracks_rack);
 
-    // 6. Castle Building screen: realistic portraits & 5 imported original castles!
+    // 6. Castle Building screen: realistic battle-accurate portraits for all 5 imported castles!
     let mut castle = CastleScreen::new(county_id);
-    castle.select(4); // Preview Royal Castle (tier 5)
-    let px_castle_royal = render_screen(&mut castle, None, &mut game);
-    castle.select(1); // Preview Motte and Bailey (tier 2)
+    castle.select(0);
+    let px_castle_palisade = render_screen(&mut castle, None, &mut game);
+    castle.select(1);
     let px_castle_motte = render_screen(&mut castle, None, &mut game);
+    castle.select(2);
+    let px_castle_keep = render_screen(&mut castle, None, &mut game);
+    castle.select(3);
+    let px_castle_stone = render_screen(&mut castle, None, &mut game);
+    castle.select(4);
+    let px_castle_royal = render_screen(&mut castle, None, &mut game);
     assert_ne!(
         px_castle_royal, px_castle_motte,
         "selecting different castles must update the castle portrait"
     );
+
+    // 6b. Merchant screen: photorealistic merchant camp with all 12 clickable wares aligned!
+    let mut merchant = l2_game::screens::merchant::MerchantScreen::new(0);
+    let px_merchant = render_screen(&mut merchant, None, &mut game);
 
     // 7. Quaintville (Campaign Map 1, slot 17): render a mine/mountain view to visually verify zero occlusion!
     let mut q_game = l2_game::scenario::new_game(
@@ -1308,5 +1318,9 @@ fn campaign_overhaul_maps_village_barracks_castles_ui() {
         dump_rgba_ppm(640 * scale, 480 * scale, &px_raise_army, dir, "10_raise_army_screen");
         dump_rgba_ppm(640 * scale, 480 * scale, &px_quaintville, dir, "11_quaintville_map");
         dump_rgba_ppm(640 * scale, 480 * scale, &after_scroll, dir, "12_custom_maps_scrolled");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_merchant, dir, "13_merchant_screen");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_castle_palisade, dir, "14_castle_builder_palisade");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_castle_keep, dir, "15_castle_builder_keep");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_castle_stone, dir, "16_castle_builder_stone");
     }
 }
