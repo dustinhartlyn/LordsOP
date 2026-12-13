@@ -185,6 +185,21 @@ fn skirmish_menu_previews_five_castle_tiers_role_swap_and_armies_editor_without_
     let before_swap = preview_hash(w, &before_buf);
     press_and_release(&mut screen, &mut game, &assets, 360, 260);
     assert!(!screen.skirmish().local_defends, "swapped to Attacker via inline role button");
+    // 3b. Click Skirmish AI Skill toggle button (464..618, 138..162) to verify cycling
+    //     Standard -> Hard -> Expert -> Easy -> Standard -> Expert and propagation into BattleRunner!
+    assert_eq!(screen.skirmish().ai_difficulty, l2_sim::AiDifficulty::Standard);
+    press_and_release(&mut screen, &mut game, &assets, 540, 149);
+    assert_eq!(screen.skirmish().ai_difficulty, l2_sim::AiDifficulty::Hard);
+    press_and_release(&mut screen, &mut game, &assets, 540, 149);
+    assert_eq!(screen.skirmish().ai_difficulty, l2_sim::AiDifficulty::Expert);
+    press_and_release(&mut screen, &mut game, &assets, 540, 149);
+    assert_eq!(screen.skirmish().ai_difficulty, l2_sim::AiDifficulty::Easy);
+    press_and_release(&mut screen, &mut game, &assets, 540, 149);
+    assert_eq!(screen.skirmish().ai_difficulty, l2_sim::AiDifficulty::Standard);
+    press_and_release(&mut screen, &mut game, &assets, 540, 149);
+    press_and_release(&mut screen, &mut game, &assets, 540, 149);
+    assert_eq!(screen.skirmish().ai_difficulty, l2_sim::AiDifficulty::Expert);
+
     let (w, h, after_swap_canvas) = render_rgba(&mut screen, &mut game, &assets);
     assert_ne!(
         before_swap,
@@ -196,10 +211,16 @@ fn skirmish_menu_previews_five_castle_tiers_role_swap_and_armies_editor_without_
     }
 
     // Verify Fight button (x=500, y=442) launches a siege battle with the player attacking (SIDE_B)
+    // AND carries the chosen AI Skill (`Expert`) into `BattleRunner`!
     let t = press_and_release(&mut screen, &mut game, &assets, 500, 442);
     assert_eq!(t, Transition::Push(ScreenId::Battlefield));
     let b = game.battle.as_ref().expect("siege battle launched");
     assert_eq!(b.castle_level, Some(3));
+    assert_eq!(
+        b.runner.ai_difficulty(),
+        l2_sim::AiDifficulty::Expert,
+        "launched Skirmish battle must use the chosen AI difficulty tier"
+    );
     let attackers: Vec<_> = b
         .runner
         .sim

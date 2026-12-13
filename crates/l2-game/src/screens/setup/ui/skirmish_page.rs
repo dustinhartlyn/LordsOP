@@ -190,8 +190,8 @@ impl SetupScreen {
         crate::original::ui_chrome::rule(canvas, 466, 98, 150, 1, [196, 158, 92, 175]);
 
         let rating = s.difficulty_rating(&self.troops);
-        let diff_line = format!("Difficulty: {}", rating.label);
-        pen.body_centred(canvas, 462, 104, 158, &diff_line, font::HIGHLIGHT);
+        let diff_line = format!("Odds: {} ({}%)", rating.label, rating.odds_pct);
+        pen.body_centred(canvas, 462, 102, 158, &diff_line, font::HIGHLIGHT);
         let mult_line = if rating.castle_mult_pct > 100 {
             format!(
                 "Castle Bonus: {:.2}x",
@@ -200,9 +200,20 @@ impl SetupScreen {
         } else {
             "Open Field: 1.00x".to_string()
         };
-        pen.body_centred(canvas, 462, 123, 158, &mult_line, font::TEXT);
-        let odds_line = format!("Effective Odds: {}%", rating.odds_pct);
-        pen.body_centred(canvas, 462, 142, 158, &odds_line, font::TEXT);
+        pen.body_centred(canvas, 462, 119, 158, &mult_line, font::TEXT);
+
+        // Clickable AI Skill tier selector (`Easy / Standard / Hard / Expert`)
+        crate::original::ui_chrome::panel(
+            canvas,
+            464,
+            138,
+            154,
+            22,
+            crate::original::ui_chrome::Surface::Bronze,
+            crate::original::ui_chrome::Border::Gold,
+        );
+        let ai_line = format!("AI: {} >", s.ai_difficulty.label());
+        pen.body_centred(canvas, 464, 142, 154, &ai_line, font::HIGHLIGHT);
     }
 
     /// Render the live 3x map preview for the currently selected Skirmish scenario.

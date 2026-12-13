@@ -56,6 +56,7 @@ pub use stop_short::*;
 mod combat;
 mod movement;
 mod tactical_ai;
+pub use tactical_ai::AiDifficulty;
 mod tests;
 
 use crate::ai::{self, Ai, AiField};
@@ -318,6 +319,10 @@ pub struct BattleRunner {
     pub modern: Modern,
     /// When true, non-human sides are commanded by the Adaptive Tactical Commander (`tactical_ai.rs`).
     pub tactical_ai: bool,
+    /// Difficulty tier governing tactical AI reaction cadence, micro, and combined-arms doctrine.
+    pub ai_difficulty: AiDifficulty,
+    /// Optional per-side difficulty override (not-encoded; used for head-to-head AI-vs-AI testing).
+    pub(crate) side_ai_difficulty: [Option<AiDifficulty>; 2],
 }
 
 const MEN_PER_FIGURE: u16 = 4;

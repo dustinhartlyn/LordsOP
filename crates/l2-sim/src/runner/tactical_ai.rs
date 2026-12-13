@@ -29,8 +29,68 @@ use crate::siege::{
     SURFACE_KEEP, SURFACE_RAMPART_WALK, SURFACE_WALL, SURFACE_WATER,
 };
 
-/// Army-wide tactical evaluation cadence in simulation ticks (~0.64 s at 62.5 FPS).
-const TACTICAL_CADENCE: u32 = 40;
+/// Four-tier tactical & strategic AI difficulty setting, matching the game's
+/// `SetupOptions` difficulty dropdown (`0 = Easy`, `1 = Standard`, `2 = Hard`, `3 = Expert`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[repr(u8)]
+pub enum AiDifficulty {
+    Easy = 0,
+    #[default]
+    Standard = 1,
+    Hard = 2,
+    Expert = 3,
+}
+
+impl AiDifficulty {
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            0 => AiDifficulty::Easy,
+            1 => AiDifficulty::Standard,
+            2 => AiDifficulty::Hard,
+            _ => AiDifficulty::Expert,
+        }
+    }
+
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            AiDifficulty::Easy => "Easy",
+            AiDifficulty::Standard => "Standard",
+            AiDifficulty::Hard => "Hard",
+            AiDifficulty::Expert => "Expert",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            AiDifficulty::Easy => AiDifficulty::Standard,
+            AiDifficulty::Standard => AiDifficulty::Hard,
+            AiDifficulty::Hard => AiDifficulty::Expert,
+            AiDifficulty::Expert => AiDifficulty::Easy,
+        }
+    }
+
+    /// Army-wide tactical evaluation cadence in simulation ticks (62.5 FPS).
+    pub const fn cadence(self) -> u32 {
+        match self {
+            AiDifficulty::Easy => 110,
+            AiDifficulty::Standard => 40,
+            AiDifficulty::Hard => 28,
+            AiDifficulty::Expert => 16,
+        }
+    }
+
+    /// Opening order tick near battle start.
+    const fn opening_tick(self) -> u32 {
+        match self {
+            AiDifficulty::Easy => 30,
+            AiDifficulty::Standard | AiDifficulty::Hard | AiDifficulty::Expert => 10,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Role {
@@ -65,6 +125,29 @@ impl BattleRunner {
         self.tactical_ai = enabled;
     }
 
+    /// Set the tactical AI difficulty tier (`Easy`, `Standard`, `Hard`, `Expert`).
+    pub fn set_ai_difficulty(&mut self, difficulty: AiDifficulty) {
+        self.ai_difficulty = difficulty;
+    }
+
+    /// Return the active tactical AI difficulty tier.
+    pub fn ai_difficulty(&self) -> AiDifficulty {
+        self.ai_difficulty
+    }
+
+    /// Override tactical AI difficulty for one specific side (`SIDE_A` or `SIDE_B`),
+    /// useful for head-to-head AI-vs-AI difficulty benchmarks.
+    pub fn set_side_ai_difficulty(&mut self, side: Side, difficulty: AiDifficulty) {
+        let idx = if side == SIDE_A { 0 } else { 1 };
+        self.side_ai_difficulty[idx] = Some(difficulty);
+    }
+
+    /// Effective difficulty tier for a given side.
+    pub fn ai_difficulty_for(&self, side: Side) -> AiDifficulty {
+        let idx = if side == SIDE_A { 0 } else { 1 };
+        self.side_ai_difficulty[idx].unwrap_or(self.ai_difficulty)
+    }
+
     /// Returns whether the given side is AI-controlled (has live non-human units).
     pub(crate) fn side_is_ai(&self, side: Side) -> bool {
         (1..=MAX_UNITS).any(|u| {
@@ -78,22 +161,24 @@ impl BattleRunner {
         if !self.tactical_ai {
             return;
         }
-        // Act immediately near battle start (tick 10) and every TACTICAL_CADENCE ticks thereafter.
-        if self.tick != 10 && (self.tick == 0 || self.tick % TACTICAL_CADENCE != 0) {
-            return;
-        }
         for side in [SIDE_A, SIDE_B] {
             if !self.side_is_ai(side) {
                 continue;
             }
+            let diff = self.ai_difficulty_for(side);
+            let cadence = diff.cadence();
+            let opening = diff.opening_tick();
+            if self.tick != opening && (self.tick == 0 || self.tick % cadence != 0) {
+                continue;
+            }
             if self.siege.is_siege {
                 if side == SIDE_B {
-                    self.tactical_siege_attack(side);
+                    self.tactical_siege_attack(side, diff);
                 } else {
-                    self.tactical_siege_defend(side);
+                    self.tactical_siege_defend(side, diff);
                 }
             } else {
-                self.tactical_field_battle(side);
+                self.tactical_field_battle(side, diff);
             }
         }
     }
@@ -405,7 +490,7 @@ impl BattleRunner {
     // =========================================================================
     // 1. ADAPTIVE SIEGE ASSAULT COMMANDER (SIDE_B ATTACKING A CASTLE)
     // =========================================================================
-    fn tactical_siege_attack(&mut self, my_side: Side) {
+    fn tactical_siege_attack(&mut self, my_side: Side, diff: AiDifficulty) {
         let (friends, enemies) = self.collect_units(my_side);
         if friends.is_empty() {
             return;
@@ -462,6 +547,7 @@ impl BattleRunner {
             &intact_gates,
             &breach_cells,
             &enemies,
+            diff,
         );
 
         // 4) Compute true dry-ground reachability from our outside attackers' positions!
@@ -574,7 +660,23 @@ impl BattleRunner {
             })
             .copied();
 
-        let mut sally_interceptors_needed = if sallies.is_empty() { 0 } else { sallies.len().min(2) };
+        let max_sally_interceptors = match diff {
+            AiDifficulty::Easy => 1,
+            AiDifficulty::Standard => 2,
+            AiDifficulty::Hard => 3,
+            AiDifficulty::Expert => 4,
+        };
+        let max_parallel_diggers = match diff {
+            AiDifficulty::Easy => 2,
+            AiDifficulty::Standard => 4,
+            AiDifficulty::Hard => 6,
+            AiDifficulty::Expert => usize::MAX,
+        };
+        let mut sally_interceptors_needed = if sallies.is_empty() {
+            0
+        } else {
+            sallies.len().min(max_sally_interceptors)
+        };
         let mut digger_slot = 0usize;
         let mut assault_slot = 0usize;
         let has_peasants_or_pikes = friends
@@ -729,13 +831,23 @@ impl BattleRunner {
                         .surface;
                     let inside = self.is_inside_castle(f.x, f.y);
 
-                    // Kite back if enemy melee rushed right onto our archers
-                    let close_melee = enemies.iter().find(|e| {
-                        !matches!(e.role, Role::Ranged | Role::Oil)
-                            && (e.x - f.x).abs().max((e.y - f.y).abs()) <= 4
-                            && (self.field.at(e.x.clamp(0, 79) as usize, e.y.clamp(0, 79) as usize).elevation == 0
-                                || inside)
-                    });
+                    // Kite back if enemy melee rushed right onto our archers (Standard+)
+                    let kite_radius = match diff {
+                        AiDifficulty::Easy => 0,
+                        AiDifficulty::Standard => 4,
+                        AiDifficulty::Hard => 5,
+                        AiDifficulty::Expert => 6,
+                    };
+                    let close_melee = if kite_radius > 0 {
+                        enemies.iter().find(|e| {
+                            !matches!(e.role, Role::Ranged | Role::Oil)
+                                && (e.x - f.x).abs().max((e.y - f.y).abs()) <= kite_radius
+                                && (self.field.at(e.x.clamp(0, 79) as usize, e.y.clamp(0, 79) as usize).elevation == 0
+                                    || inside)
+                        })
+                    } else {
+                        None
+                    };
                     if let Some(threat) = close_melee {
                         let kx = (f.x + (f.x - threat.x).signum() * 5).clamp(4, DIM as i32 - 5);
                         let ky = (f.y + (f.y - threat.y).signum() * 5).clamp(4, DIM as i32 - 5);
@@ -776,10 +888,14 @@ impl BattleRunner {
                                 let d = (e.x - f.x).abs().max((e.y - f.y).abs());
                                 let mut score = 140 - d * 3;
                                 match e.role {
-                                    Role::Oil => score += 95,
-                                    Role::Ranged => score += 70,
+                                    Role::Oil => score += if diff >= AiDifficulty::Hard { 125 } else { 95 },
+                                    Role::Ranged => score += if diff >= AiDifficulty::Hard { 85 } else { 70 },
                                     Role::Cavalry => score += 50,
                                     _ => {}
+                                }
+                                // Hard/Expert finish off weakened high-value defenders rapidly!
+                                if diff >= AiDifficulty::Hard {
+                                    score += (16 - i32::from(e.figures).min(16)) * 3;
                                 }
                                 if sallies.iter().any(|s| s.id == e.id) {
                                     score += 80;
@@ -877,9 +993,10 @@ impl BattleRunner {
                     // 3. If NO dry entry exists yet AND a moat blocks the corridor, dig in parallel!
                     let should_dig = !has_dry_entry
                         && moat_blocking
+                        && digger_slot < max_parallel_diggers
                         && (matches!(f.role, Role::Peasant | Role::AntiCav)
                             || !has_peasants_or_pikes
-                            || digger_slot < 4);
+                            || digger_slot < max_parallel_diggers);
                     if should_dig {
                         self.issue_dig_spread(f.id, &moat_cells, digger_slot * 2);
                         digger_slot += 1;
@@ -957,7 +1074,7 @@ impl BattleRunner {
     // =========================================================================
     // 2. ADAPTIVE CASTLE DEFENSE COMMANDER (SIDE_A DEFENDING A CASTLE)
     // =========================================================================
-    fn tactical_siege_defend(&mut self, my_side: Side) {
+    fn tactical_siege_defend(&mut self, my_side: Side, diff: AiDifficulty) {
         let (friends, enemies) = self.collect_units(my_side);
         if friends.is_empty() || enemies.is_empty() {
             return;
@@ -966,6 +1083,13 @@ impl BattleRunner {
         let keep = self.keep_cell();
         let (threat_x, threat_y) = self.attacker_threat_centroid(&enemies);
         let breach_cells = self.find_all_breach_cells();
+        // Hard & Expert defenders monitor cracking outer walls and pre-position heavy melee
+        // right behind them BEFORE the wall collapses!
+        let weakening_walls = if diff >= AiDifficulty::Hard {
+            self.find_weakening_wall_cells()
+        } else {
+            Vec::new()
+        };
 
         // Detect attackers who have already penetrated inside the castle or onto the ramparts!
         let intruders: Vec<&UnitInfo> = enemies
@@ -980,15 +1104,30 @@ impl BattleRunner {
             .min_by_key(|e| (e.x - keep.0).abs() + (e.y - keep.1).abs())
             .filter(|e| (e.x - keep.0).abs().max((e.y - keep.1).abs()) <= 12);
 
-        // Precompute best passable rampart cells overlooking the player's active attack vector
-        let wall_vantages = self.best_rampart_vantages((threat_x, threat_y), 8);
+        // Precompute best passable rampart cells overlooking the player's active attack vector.
+        // Expert spreads archers cleanly across flanking bastions for crossfire!
+        let vantage_spacing = if diff >= AiDifficulty::Expert { 4 } else { 3 };
+        let wall_vantages = self.best_rampart_vantages((threat_x, threat_y), 8, vantage_spacing);
         let mut vantage_cursor = 0usize;
 
-        // Check opportunistic counter-sally: open gate/drawbridge + strong defender surplus + exposed engine/archer outside
+        let oil_radius = match diff {
+            AiDifficulty::Easy => 3,
+            AiDifficulty::Standard => 5,
+            AiDifficulty::Hard => 6,
+            AiDifficulty::Expert => 8,
+        };
+
+        // Check opportunistic counter-sally: open gate/drawbridge + defender strength surplus + exposed engine/archer outside
         let gate_open = self.siege.gate_breached || self.ai.drawbridge_down;
+        let sally_adv_min = match diff {
+            AiDifficulty::Easy => i32::MAX, // Easy never launches risky counter-sallies
+            AiDifficulty::Standard => 35,
+            AiDifficulty::Hard => 15,
+            AiDifficulty::Expert => 5,
+        };
         let can_sally = gate_open
             && intruders.is_empty()
-            && self.ai.strength_advantage > 35
+            && self.ai.strength_advantage > sally_adv_min
             && enemies.iter().any(|e| matches!(e.role, Role::Catapult | Role::Ranged));
         let mut sally_sent = false;
 
@@ -996,10 +1135,12 @@ impl BattleRunner {
             match f.role {
                 // --- BOILING OIL: Rapidly intercept densest attacker clusters right at walls/gate! ---
                 Role::Oil => {
-                    if let Some((ox, oy)) = self.find_best_oil_pour_cell(&enemies) {
+                    if let Some((ox, oy)) = self.find_best_oil_pour_cell(&enemies, oil_radius) {
                         self.issue_move(f.id, ox, oy, 1);
-                    } else if let Some(&(vx, vy)) = wall_vantages.first() {
-                        self.issue_move(f.id, vx, vy, 2);
+                    } else if diff >= AiDifficulty::Standard {
+                        if let Some(&(vx, vy)) = wall_vantages.first() {
+                            self.issue_move(f.id, vx, vy, 2);
+                        }
                     }
                 }
 
@@ -1010,7 +1151,7 @@ impl BattleRunner {
                     //   1) Intruders near keep
                     //   2) Active moat diggers (`digging == true`)
                     //   3) Battering Rams / Siege Towers / Trebuchets
-                    //   4) Closest attackers in range
+                    //   4) Weakened priority targets (Hard/Expert execution bonus)
                     let best_e = enemies.iter().max_by_key(|e| {
                         let d = (e.x - f.x).abs().max((e.y - f.y).abs());
                         let mut score = 120 - d * 3;
@@ -1018,23 +1159,28 @@ impl BattleRunner {
                             score += 130;
                         }
                         if e.digging {
-                            score += 110;
+                            score += if diff >= AiDifficulty::Hard { 145 } else { 110 };
                         }
                         if self.is_inside_castle(e.x, e.y) {
                             score += 95;
                         }
                         match e.role {
-                            Role::Ram | Role::Tower => score += 85,
+                            Role::Ram | Role::Tower => score += if diff >= AiDifficulty::Hard { 105 } else { 85 },
                             Role::Catapult => score += 70,
                             Role::Ranged => score += 45,
                             _ => {}
                         }
+                        if diff >= AiDifficulty::Hard {
+                            score += (16 - i32::from(e.figures).min(16)) * 4;
+                        }
                         score
                     });
 
-                    // Reposition onto a rampart cell overlooking the live attack if currently out of range
+                    // Reposition onto a rampart cell overlooking the live attack if out of range
+                    // (Easy only shifts if enemies are far away; Standard+ shifts immediately!)
+                    let shift_range = if diff == AiDifficulty::Easy { range + 6 } else { range };
                     let in_range_now = best_e
-                        .is_some_and(|e| (e.x - f.x).abs().max((e.y - f.y).abs()) <= range);
+                        .is_some_and(|e| (e.x - f.x).abs().max((e.y - f.y).abs()) <= shift_range);
                     if !in_range_now && !wall_vantages.is_empty() {
                         let (vx, vy) = wall_vantages[vantage_cursor % wall_vantages.len()];
                         vantage_cursor += 1;
@@ -1044,7 +1190,7 @@ impl BattleRunner {
                     }
                 }
 
-                // --- GARRISON MELEE & KNIGHTS: Plug breaches, crush intruders, guard Keep! ---
+                // --- GARRISON MELEE & KNIGHTS: Plug breaches, pre-stage at cracking walls, crush intruders! ---
                 Role::HeavyMelee | Role::AntiCav | Role::Peasant | Role::Cavalry => {
                     if f.in_melee {
                         continue;
@@ -1075,8 +1221,8 @@ impl BattleRunner {
                             continue;
                         }
                     }
-                    // 4. Plug any newly collapsed wall or smashed gate choke point from the inside!
-                    if !breach_cells.is_empty() {
+                    // 4. Plug any newly collapsed wall or smashed gate choke point from the inside! (Standard+)
+                    if diff >= AiDifficulty::Standard && !breach_cells.is_empty() {
                         let &(bx, by) = breach_cells
                             .iter()
                             .min_by_key(|&&(bx, by)| (bx - threat_x).abs() + (by - threat_y).abs())
@@ -1086,11 +1232,24 @@ impl BattleRunner {
                             continue;
                         }
                     }
+                    // 4b. Hard/Expert: pre-stage melee right behind cracking walls BEFORE they collapse!
+                    if !weakening_walls.is_empty() {
+                        let &(wx, wy) = weakening_walls
+                            .iter()
+                            .min_by_key(|&&(wx, wy)| (wx - threat_x).abs() + (wy - threat_y).abs())
+                            .unwrap();
+                        if let Some((px, py)) = self.nearest_interior_cell(wx, wy) {
+                            self.issue_move(f.id, px, py, 2);
+                            continue;
+                        }
+                    }
                     // 5. Hold ready inside the bailey directly behind the player's active attack sector!
-                    let ideal_x = (keep.0 + threat_x) / 2;
-                    let ideal_y = (keep.1 + threat_y) / 2;
-                    if let Some((px, py)) = self.nearest_interior_cell(ideal_x, ideal_y) {
-                        self.issue_move(f.id, px, py, 3);
+                    if diff >= AiDifficulty::Standard {
+                        let ideal_x = (keep.0 + threat_x) / 2;
+                        let ideal_y = (keep.1 + threat_y) / 2;
+                        if let Some((px, py)) = self.nearest_interior_cell(ideal_x, ideal_y) {
+                            self.issue_move(f.id, px, py, 3);
+                        }
                     }
                 }
 
@@ -1102,7 +1261,7 @@ impl BattleRunner {
     // =========================================================================
     // 3. ADAPTIVE COMBINED-ARMS FIELD BATTLE COMMANDER
     // =========================================================================
-    fn tactical_field_battle(&mut self, my_side: Side) {
+    fn tactical_field_battle(&mut self, my_side: Side, diff: AiDifficulty) {
         let (friends, enemies) = self.collect_units(my_side);
         if friends.is_empty() || enemies.is_empty() {
             return;
@@ -1257,11 +1416,15 @@ impl BattleRunner {
         // 3. SYNCHRONIZED ADVANCE: Entire battle line marches forward in lockstep at infantry
         //    speed (or holds a tight ranged shield-wall if we decisively out-range the foe).
         let engaged = any_melee
-            || min_enemy_to_anchor <= 12
-            || direct_dist <= 13.0
-            || overwhelming_blitz;
+            || min_enemy_to_anchor <= if diff == AiDifficulty::Expert { 10 } else { 12 }
+            || direct_dist <= if diff == AiDifficulty::Expert { 11.0 } else { 13.0 }
+            || overwhelming_blitz
+            || (diff == AiDifficulty::Easy && direct_dist <= 26.0);
         let army_formed = grouped_count * 4 >= total_core * 3 && line_spread <= 10.5;
-        let forming_up = !engaged && !army_formed && min_enemy_to_any_friend > 15;
+        let forming_up = diff >= AiDifficulty::Standard
+            && !engaged
+            && !army_formed
+            && min_enemy_to_any_friend > 15;
 
         let my_ranged: Vec<&UnitInfo> = friends.iter().filter(|u| u.role == Role::Ranged).collect();
         let en_cavalry: Vec<&UnitInfo> = enemies.iter().filter(|u| u.role == Role::Cavalry).collect();
@@ -1269,20 +1432,40 @@ impl BattleRunner {
         let en_pikes: Vec<&UnitInfo> = enemies.iter().filter(|u| u.role == Role::AntiCav).collect();
 
         // Shared focus target for archers so ranged volleys delete one enemy unit at a time!
-        let shared_ranged_focus = enemies.iter().max_by_key(|e| {
-            let d = (e.x - anchor_cx).abs().max((e.y - anchor_cy).abs());
-            let mut score = 150 - d * 3;
-            match e.role {
-                Role::Ranged => score += 80,
-                Role::Cavalry => score += 65,
-                Role::HeavyMelee => score += 40,
-                _ => {}
-            }
-            score
-        });
+        // Hard & Expert aggressively finish off wounded high-DPS squads to collapse enemy firepower!
+        let shared_ranged_focus = if diff == AiDifficulty::Easy {
+            None
+        } else {
+            enemies.iter().max_by_key(|e| {
+                let d = (e.x - anchor_cx).abs().max((e.y - anchor_cy).abs());
+                let mut score = 150 - d * 3;
+                match e.role {
+                    Role::Ranged => score += 80,
+                    Role::Cavalry => score += 65,
+                    Role::HeavyMelee => score += 40,
+                    _ => {}
+                }
+                if diff >= AiDifficulty::Hard {
+                    // Bonus for deleting low-figure squads rapidly
+                    score += (16 - i32::from(e.figures).min(16)) * 5;
+                }
+                score
+            })
+        };
 
-        // Only hold a ranged standoff when ALL our ranged units are actually shooting in range
-        // and we have a clear ranged advantage (`>= 1.35x`) with nobody in close threat!
+        // Hold a ranged standoff when ALL our ranged units are shooting in range and we out-range the foe
+        // (Easy skips standoff; Expert holds down to 1.15x ranged advantage to maximize free volleys!)
+        let standoff_ratio = match diff {
+            AiDifficulty::Easy => 999,
+            AiDifficulty::Standard => 135,
+            AiDifficulty::Hard => 125,
+            AiDifficulty::Expert => 115,
+        };
+        let standoff_min_dist = match diff {
+            AiDifficulty::Expert => 9,
+            AiDifficulty::Hard => 10,
+            _ => 12,
+        };
         let all_ranged_in_range = !my_ranged.is_empty()
             && my_ranged.iter().all(|r| {
                 let rng = if r.troop == Troop::Archers { 16 } else { 14 };
@@ -1290,11 +1473,31 @@ impl BattleRunner {
                     .iter()
                     .any(|e| (e.x - r.x).abs().max((e.y - r.y).abs()) <= rng)
             });
-        let ranged_standoff = !engaged
+        let ranged_standoff = diff >= AiDifficulty::Standard
+            && !engaged
             && !forming_up
             && all_ranged_in_range
-            && my_ranged_power * 100 >= en_ranged_power * 135
-            && min_enemy_to_any_friend >= 12;
+            && my_ranged_power * 100 >= en_ranged_power * standoff_ratio
+            && min_enemy_to_any_friend >= standoff_min_dist;
+
+        let archer_kite_radius = match diff {
+            AiDifficulty::Easy => 0,
+            AiDifficulty::Standard => 4,
+            AiDifficulty::Hard => 5,
+            AiDifficulty::Expert => 6,
+        };
+        let peel_radius = match diff {
+            AiDifficulty::Easy => 6,
+            AiDifficulty::Standard => 9,
+            AiDifficulty::Hard => 11,
+            AiDifficulty::Expert => 13,
+        };
+        let cav_intercept_radius = match diff {
+            AiDifficulty::Easy => 10,
+            AiDifficulty::Standard => 16,
+            AiDifficulty::Hard => 20,
+            AiDifficulty::Expert => 24,
+        };
 
         // Compute the unified battle-line forward reference point!
         // - Forming up: rally slightly ahead of the rear/center so rear units catch up cleanly
@@ -1335,15 +1538,32 @@ impl BattleRunner {
                     let lat = ((ranged_idx % 2) * 2 - 1) * ((ranged_idx / 2 + 1) * 3 - 1);
                     ranged_idx += 1;
 
-                    // Kite back behind friendly shields ONLY when enemy melee/cav gets right on top of us!
-                    let urgent_threat = enemies
-                        .iter()
-                        .filter(|e| !matches!(e.role, Role::Ranged | Role::Catapult))
-                        .min_by_key(|e| (e.x - f.x).abs().max((e.y - f.y).abs()))
-                        .filter(|e| (e.x - f.x).abs().max((e.y - f.y).abs()) <= 4);
+                    // Kite back behind friendly shields when enemy melee/cav closes in (Standard+)
+                    let urgent_threat = if archer_kite_radius > 0 {
+                        enemies
+                            .iter()
+                            .filter(|e| !matches!(e.role, Role::Ranged | Role::Catapult))
+                            .min_by_key(|e| (e.x - f.x).abs().max((e.y - f.y).abs()))
+                            .filter(|e| (e.x - f.x).abs().max((e.y - f.y).abs()) <= archer_kite_radius)
+                    } else {
+                        None
+                    };
                     if let Some(threat) = urgent_threat {
+                        // Hard & Expert kite straight behind the nearest friendly melee/pike screen!
+                        let shelter = if diff >= AiDifficulty::Hard {
+                            melee_infantry
+                                .iter()
+                                .min_by_key(|m| (m.x - f.x).abs() + (m.y - f.y).abs())
+                                .map(|m| {
+                                    let sx = (m.x + (m.x - threat.x).signum() * 3).clamp(4, DIM as i32 - 5);
+                                    let sy = (m.y + (m.y - threat.y).signum() * 3).clamp(4, DIM as i32 - 5);
+                                    self.nearest_passable_field_cell(sx, sy)
+                                })
+                        } else {
+                            None
+                        };
                         let b = formation_raw(advance_fwd - 6.0, lat as f32);
-                        let back = self.nearest_passable_field_cell(b.0, b.1);
+                        let back = shelter.unwrap_or_else(|| self.nearest_passable_field_cell(b.0, b.1));
                         let rx = (f.x + (f.x - threat.x).signum() * 5).clamp(4, DIM as i32 - 5);
                         let ry = (f.y + (f.y - threat.y).signum() * 5).clamp(4, DIM as i32 - 5);
                         let rx_cell = self.nearest_passable_field_cell(rx, ry);
@@ -1411,26 +1631,28 @@ impl BattleRunner {
                     if f.in_melee {
                         continue;
                     }
-                    // 1. Peel enemy melee/cavalry actively diving our archers (`<= 9`)
-                    if let Some(threat) = enemy_threatening_archers(&my_ranged, &enemies) {
-                        if (threat.x - f.x).abs().max((threat.y - f.y).abs()) <= 14 {
+                    // 1. Peel enemy melee/cavalry actively diving our archers
+                    if let Some(threat) = enemy_threatening_archers(&my_ranged, &enemies, peel_radius) {
+                        if (threat.x - f.x).abs().max((threat.y - f.y).abs()) <= 16 {
                             self.issue_attack_unit(f.id, threat);
                             continue;
                         }
                     }
-                    // 2. When ENGAGED (synchronized strike): intercept enemy Knights or join the charge!
-                    if engaged {
+                    // 2. When ENGAGED (or proactive anti-cav screen on Hard/Expert): intercept enemy Knights!
+                    if engaged || diff >= AiDifficulty::Hard {
                         if let Some(cav) = en_cavalry
                             .iter()
                             .copied()
                             .min_by_key(|c| (c.x - f.x).abs() + (c.y - f.y).abs())
                         {
                             let d = (cav.x - f.x).abs().max((cav.y - f.y).abs());
-                            if d <= 16 {
+                            if d <= cav_intercept_radius && (engaged || d <= 14) {
                                 self.issue_attack_unit(f.id, cav);
                                 continue;
                             }
                         }
+                    }
+                    if engaged {
                         if let Some(e) = nearest_enemy(f, &enemies) {
                             let d = (e.x - f.x).abs().max((e.y - f.y).abs());
                             if d <= 10 {
@@ -1457,10 +1679,12 @@ impl BattleRunner {
                         continue;
                     }
                     // 1. Peel enemy non-pike troops diving our archers!
-                    if let Some(threat) = enemy_threatening_archers(&my_ranged, &enemies) {
-                        if threat.role != Role::AntiCav {
-                            self.issue_attack_unit(f.id, threat);
-                            continue;
+                    if diff >= AiDifficulty::Standard {
+                        if let Some(threat) = enemy_threatening_archers(&my_ranged, &enemies, peel_radius) {
+                            if threat.role != Role::AntiCav {
+                                self.issue_attack_unit(f.id, threat);
+                                continue;
+                            }
                         }
                     }
                     // 2. NEVER charge solo ahead of the infantry line! Hold wing formation until engaged!
@@ -1471,28 +1695,52 @@ impl BattleRunner {
                         continue;
                     }
                     // 3. Synchronized hammer-and-anvil flank strike onto enemy Archers or exposed flank!
-                    let best_target = en_ranged
-                        .iter()
-                        .copied()
-                        .min_by_key(|e| (e.x - f.x).abs() + (e.y - f.y).abs())
-                        .or_else(|| {
-                            enemies
-                                .iter()
-                                .filter(|e| e.role != Role::AntiCav)
-                                .min_by_key(|e| (e.x - f.x).abs() + (e.y - f.y).abs())
-                        })
-                        .or_else(|| nearest_enemy(f, &enemies));
+                    let best_target = if diff == AiDifficulty::Easy {
+                        nearest_enemy(f, &enemies)
+                    } else {
+                        en_ranged
+                            .iter()
+                            .copied()
+                            .min_by_key(|e| (e.x - f.x).abs() + (e.y - f.y).abs())
+                            .or_else(|| {
+                                enemies
+                                    .iter()
+                                    .filter(|e| e.role != Role::AntiCav)
+                                    .min_by_key(|e| (e.x - f.x).abs() + (e.y - f.y).abs())
+                            })
+                            .or_else(|| nearest_enemy(f, &enemies))
+                    };
                     if let Some(target) = best_target {
                         let d = (target.x - f.x).abs().max((target.y - f.y).abs());
-                        let pikes_in_way = en_pikes.iter().any(|p| {
-                            let mid_x = (f.x + target.x) / 2;
-                            let mid_y = (f.y + target.y) / 2;
-                            (p.x - mid_x).abs().max((p.y - mid_y).abs()) <= 5
-                        });
+                        let pikes_in_way = diff >= AiDifficulty::Standard
+                            && en_pikes.iter().any(|p| {
+                                let mid_x = (f.x + target.x) / 2;
+                                let mid_y = (f.y + target.y) / 2;
+                                (p.x - mid_x).abs().max((p.y - mid_y).abs())
+                                    <= if diff >= AiDifficulty::Hard { 7 } else { 5 }
+                            });
                         if pikes_in_way && d > 8 {
-                            let fx = ((f.x + target.x) as f32 * 0.5 + px * (7.5 * side_sign as f32))
+                            // Hard & Expert dynamically pick the flank with FEWER enemy Pikemen!
+                            let flank_dir = if diff >= AiDifficulty::Hard {
+                                let mut left_pikes = 0i32;
+                                let mut right_pikes = 0i32;
+                                for p in &en_pikes {
+                                    let rx = (p.x - anchor_cx) as f32;
+                                    let ry = (p.y - anchor_cy) as f32;
+                                    if rx * px + ry * py >= 0.0 {
+                                        right_pikes += 1;
+                                    } else {
+                                        left_pikes += 1;
+                                    }
+                                }
+                                if left_pikes < right_pikes { -1.0 } else if right_pikes < left_pikes { 1.0 } else { side_sign as f32 }
+                            } else {
+                                side_sign as f32
+                            };
+                            let swing = if diff >= AiDifficulty::Expert { 10.0 } else { 7.5 };
+                            let fx = ((f.x + target.x) as f32 * 0.5 + px * (swing * flank_dir))
                                 .round() as i32;
-                            let fy = ((f.y + target.y) as f32 * 0.5 + py * (7.5 * side_sign as f32))
+                            let fy = ((f.y + target.y) as f32 * 0.5 + py * (swing * flank_dir))
                                 .round() as i32;
                             let dest = self.nearest_passable_field_cell(
                                 fx.clamp(4, DIM as i32 - 5),
@@ -1521,10 +1769,12 @@ impl BattleRunner {
                         continue;
                     }
                     // Peel enemies diving our archers
-                    if let Some(threat) = enemy_threatening_archers(&my_ranged, &enemies) {
-                        if (threat.x - f.x).abs().max((threat.y - f.y).abs()) <= 12 {
-                            self.issue_attack_unit(f.id, threat);
-                            continue;
+                    if diff >= AiDifficulty::Standard {
+                        if let Some(threat) = enemy_threatening_archers(&my_ranged, &enemies, peel_radius) {
+                            if (threat.x - f.x).abs().max((threat.y - f.y).abs()) <= 12 {
+                                self.issue_attack_unit(f.id, threat);
+                                continue;
+                            }
                         }
                     }
                     if engaged {
@@ -1747,6 +1997,7 @@ impl BattleRunner {
         intact_gates: &[(i32, i32)],
         breach_cells: &[(i32, i32)],
         enemies: &[UnitInfo],
+        diff: AiDifficulty,
     ) -> (i32, i32) {
         if !breach_cells.is_empty() {
             return *breach_cells
@@ -1781,9 +2032,21 @@ impl BattleRunner {
             return (keep.0, (keep.1 + 10).min(DIM as i32 - 5));
         }
 
-        // Adaptive flank pivot: if battle is past tick 1000 with zero breach AND we haven't already
+        // Adaptive flank pivot: if battle stalls with zero breach AND we haven't already
         // invested in digging a moat causeway, bias toward an alternate flank!
-        let pivot_phase = if self.siege.moat_filled > 0 { 0 } else { (self.tick / 1000) % 3 };
+        let pivot_interval = match diff {
+            AiDifficulty::Easy => 2400,
+            AiDifficulty::Standard => 1000,
+            AiDifficulty::Hard => 750,
+            AiDifficulty::Expert => 550,
+        };
+        let pivot_phase = if self.siege.moat_filled > 0 { 0 } else { (self.tick / pivot_interval) % 3 };
+        let (oil_weight, archer_weight) = match diff {
+            AiDifficulty::Easy => (0, 0),
+            AiDifficulty::Standard => (45, 18),
+            AiDifficulty::Hard => (70, 28),
+            AiDifficulty::Expert => (95, 38),
+        };
 
         *candidates
             .iter()
@@ -1794,9 +2057,9 @@ impl BattleRunner {
                 for e in enemies {
                     let ed = (e.x - cx).abs().max((e.y - cy).abs());
                     if e.role == Role::Oil && ed <= 6 {
-                        def_threat += 45;
+                        def_threat += oil_weight;
                     } else if e.role == Role::Ranged && ed <= 14 {
-                        def_threat += 18;
+                        def_threat += archer_weight;
                     }
                 }
                 // Count water depth directly south of candidate
@@ -2293,7 +2556,12 @@ impl BattleRunner {
 
     /// Find passable elevated rampart cells (`elevation >= 2 && !impassable`) closest to `threat`,
     /// spaced out slightly so multiple defender archer units spread nicely along the threatened wall!
-    fn best_rampart_vantages(&self, threat: (i32, i32), max_count: usize) -> Vec<(i32, i32)> {
+    fn best_rampart_vantages(
+        &self,
+        threat: (i32, i32),
+        max_count: usize,
+        min_spacing: i32,
+    ) -> Vec<(i32, i32)> {
         let mut cand: Vec<(i32, (i32, i32))> = Vec::new();
         for y in 2..DIM - 2 {
             for x in 2..DIM - 2 {
@@ -2307,7 +2575,7 @@ impl BattleRunner {
         cand.sort_by_key(|&(d, p)| (d, p.0, p.1));
         let mut chosen: Vec<(i32, i32)> = Vec::new();
         for (_, p) in cand {
-            if chosen.iter().all(|&(cx, cy)| (cx - p.0).abs().max((cy - p.1).abs()) >= 3) {
+            if chosen.iter().all(|&(cx, cy)| (cx - p.0).abs().max((cy - p.1).abs()) >= min_spacing) {
                 chosen.push(p);
                 if chosen.len() >= max_count {
                     break;
@@ -2317,9 +2585,29 @@ impl BattleRunner {
         chosen
     }
 
+    /// Find damaged outer wall cells nearing collapse (`damage >= WALL_DAMAGE_MAX / 2`)
+    /// so Hard & Expert garrison defenders pre-position melee behind them before the breach opens!
+    fn find_weakening_wall_cells(&self) -> Vec<(i32, i32)> {
+        let threshold = (crate::missile::WALL_DAMAGE_MAX / 2).max(1);
+        let mut out = Vec::new();
+        for y in 2..DIM - 2 {
+            for x in 2..DIM - 2 {
+                let c = self.field.at(x, y);
+                if c.elevation > 0
+                    && c.elevation < 4
+                    && (c.surface == SURFACE_RAMPART_WALK || c.surface == SURFACE_WALL)
+                    && c.terrain >= threshold
+                {
+                    out.push((x as i32, y as i32));
+                }
+            }
+        }
+        out
+    }
+
     /// Find the high-wall cell (`elevation >= 2 && !impassable`) with the densest enemy cluster
-    /// directly below it (within 5 cells) for immediate Boiling Oil pouring!
-    fn find_best_oil_pour_cell(&self, enemies: &[UnitInfo]) -> Option<(i32, i32)> {
+    /// directly below it (within `radius` cells) for immediate Boiling Oil pouring!
+    fn find_best_oil_pour_cell(&self, enemies: &[UnitInfo], radius: i32) -> Option<(i32, i32)> {
         let mut best: Option<(i32, (i32, i32))> = None;
         for y in 2..DIM - 2 {
             for x in 2..DIM - 2 {
@@ -2330,8 +2618,10 @@ impl BattleRunner {
                 let mut near_enemies = 0i32;
                 for e in enemies {
                     let d = (e.x - x as i32).abs().max((e.y - y as i32).abs());
-                    if d <= 5 {
-                        near_enemies += e.figures as i32 + if matches!(e.role, Role::Ram | Role::Tower) { 10 } else { 0 };
+                    if d <= radius {
+                        near_enemies += e.figures as i32
+                            + if matches!(e.role, Role::Ram | Role::Tower) { 10 } else { 0 }
+                            + if e.digging { 6 } else { 0 };
                     }
                 }
                 if near_enemies >= 2 && best.is_none_or(|(bn, _)| near_enemies > bn) {
@@ -2382,6 +2672,7 @@ fn nearest_enemy<'a>(me: &UnitInfo, enemies: &'a [UnitInfo]) -> Option<&'a UnitI
 fn enemy_threatening_archers<'a>(
     my_ranged: &[&UnitInfo],
     enemies: &'a [UnitInfo],
+    radius: i32,
 ) -> Option<&'a UnitInfo> {
     let mut best: Option<(i32, &'a UnitInfo)> = None;
     for &r in my_ranged {
@@ -2390,7 +2681,7 @@ fn enemy_threatening_archers<'a>(
                 continue;
             }
             let d = (e.x - r.x).abs().max((e.y - r.y).abs());
-            if d <= 9 && best.is_none_or(|(bd, _)| d < bd) {
+            if d <= radius && best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, e));
             }
         }

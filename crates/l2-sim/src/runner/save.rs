@@ -4,7 +4,7 @@
 
 use l2_net::{Canonical, CodecError, Decode, Encode, Reader};
 
-use super::{BattleRunner, Conclusion, End, Fighter, Modern, Stance};
+use super::{AiDifficulty, BattleRunner, Conclusion, End, Fighter, Modern, Stance};
 use crate::ai::{Ai, AiField};
 use crate::battle::Battle;
 use crate::missile::Missiles;
@@ -20,9 +20,12 @@ use crate::unit::Units;
 /// the length check below are this format's and not the game's.
 const NO_OCCUPANT: u16 = u16::MAX;
 
-/// `size_class` is 0 … 9; bit 7 is [`Modern`]'s presence flag, bit 6 is Adaptive Tactical AI.
+/// `size_class` is 0 … 9 (bits 0..=3); bits 4..=5 store `AiDifficulty` when `TACTICAL_AI_BIT` is set;
+/// bit 6 is Adaptive Tactical AI; bit 7 is [`Modern`]'s presence flag.
 const MODERN_BIT: u8 = 0x80;
 const TACTICAL_AI_BIT: u8 = 0x40;
+const AI_DIFFICULTY_SHIFT: u8 = 4;
+const AI_DIFFICULTY_MASK: u8 = 0x30;
 
 #[cfg(test)]
 mod tests {
@@ -192,8 +195,14 @@ impl Encode for BattleRunner {
         // [D] ours, C272: bit 7 says a Modern block follows `tick`. No Classic battle sets it, so
         // Classic's bytes, digest and older saves are unchanged.
         let modern = !self.modern.is_default();
+        let diff_bits = if self.tactical_ai {
+            (self.ai_difficulty.as_u8() & 0x03) << AI_DIFFICULTY_SHIFT
+        } else {
+            0
+        };
         out.u8(
-            self.size_class
+            (self.size_class & 0x0F)
+                | diff_bits
                 | if modern { MODERN_BIT } else { 0 }
                 | if self.tactical_ai { TACTICAL_AI_BIT } else { 0 },
         );
@@ -266,12 +275,18 @@ impl Decode for BattleRunner {
             wall_missile_latch,
             withdrawn,
             men_per_figure,
-            size_class: size_byte & !(MODERN_BIT | TACTICAL_AI_BIT),
+            size_class: size_byte & 0x0F,
             wood_fire,
             humans_in_woods: 0,
             tick,
             modern,
             tactical_ai: size_byte & TACTICAL_AI_BIT != 0,
+            ai_difficulty: if size_byte & TACTICAL_AI_BIT != 0 {
+                AiDifficulty::from_u8((size_byte & AI_DIFFICULTY_MASK) >> AI_DIFFICULTY_SHIFT)
+            } else {
+                AiDifficulty::Standard
+            },
+            side_ai_difficulty: [None, None],
         })
     }
 }

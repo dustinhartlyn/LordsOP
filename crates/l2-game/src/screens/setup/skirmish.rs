@@ -305,6 +305,8 @@ pub struct Skirmish {
     /// Optional explicit point budgets for `[local player, opponent]` set via the
     /// Skirmish screen's points controls. `None` uses the scenario table's default points.
     pub points_budget: [Option<i32>; 2],
+    /// Battlefield tactical AI difficulty level (`Easy`, `Standard`, `Hard`, `Expert`).
+    pub ai_difficulty: l2_sim::AiDifficulty,
 }
 
 impl Default for Skirmish {
@@ -326,11 +328,16 @@ impl Default for Skirmish {
             file: None,
             edited: None,
             points_budget: [None, None],
+            ai_difficulty: l2_sim::AiDifficulty::Standard,
         }
     }
 }
 
 impl Skirmish {
+    /// Cycle the Skirmish battlefield AI skill level (`Easy -> Standard -> Hard -> Expert`).
+    pub fn cycle_ai_difficulty(&mut self) {
+        self.ai_difficulty = self.ai_difficulty.next();
+    }
     /// **One of the six rows** — `FUN_0043D929`, whose whole body is guarded by
     /// `g_uiHotspotId != DAT_0053E9A8`: clicking the lit row is not a click.
     ///

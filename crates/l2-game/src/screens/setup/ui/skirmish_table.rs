@@ -64,6 +64,8 @@ impl SetupScreen {
         v.push((Rect::new(463, 384, 30, 30), Action::Skirmish(SkirmishArm::Kind(3))));
         v.push((Rect::new(495, 384, 141, 30), Action::Skirmish(SkirmishArm::OpenFiles)));
         if self.native_skirmish {
+            // Clickable AI Skill tier selector button in the right-hand Battle Ledger header
+            v.push((Rect::new(464, 138, 154, 24), Action::Skirmish(SkirmishArm::AiDifficulty)));
             // Native per-player army point budget controls: [-500] [-100]  pts  [+100] [+500]
             for (i, y) in [303i32, 428].iter().enumerate() {
                 let realm = i + 1;

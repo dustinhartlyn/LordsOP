@@ -196,9 +196,13 @@ fn run_handler(
         // at the head of the season — `l2_kingdom::Pass::AiManageFarms`.
         AiStep::ManageFields => {
             kingdom.run_ai_farms_at_the_stall(realm);
+            let diff = kingdom.ai_difficulty();
+            kingdom.run_strategic_economy(realm, diff);
         }
         AiStep::BuildCastles => {
             kingdom.run_ai_castles(realm);
+            let diff = kingdom.ai_difficulty();
+            let _ = kingdom.run_strategic_fortify(realm, diff);
         }
         AiStep::ManageArmies => {
             kingdom.run_ai_armies(realm);
@@ -211,8 +215,14 @@ fn run_handler(
         }
         AiStep::MoveArmies => {
             kingdom.run_ai_move_armies(realm);
+            let diff = kingdom.ai_difficulty();
+            kingdom.run_strategic_armies(realm, diff);
         }
-        AiStep::ChooseIndustry => kingdom.run_ai_industry(realm),
+        AiStep::ChooseIndustry => {
+            kingdom.run_ai_industry(realm);
+            let diff = kingdom.ai_difficulty();
+            kingdom.run_strategic_industry(realm, diff);
+        }
         // `AI_Taunt` (`0x004A13A6`): `Msg_Enqueue(realm, to, 0xC1|0xC0, variant,
         // '', 0, 0, 0)`, decomp 004a0000.c:502, :521.
         AiStep::Taunt => {

@@ -1401,3 +1401,145 @@ fn unit_crosses_two_lane_bridge_double_file_instead_of_single_file() {
         "soldiers must actively cross side-by-side double-file on the bridge (double_file_ticks={double_file_ticks})"
     );
 }
+
+#[test]
+fn ai_difficulty_tiers_save_roundtrip_and_expert_beats_easy_in_identical_field_battle() {
+    use l2_net::{Canonical, Decode, Encode, Reader};
+    use l2_sim::AiDifficulty;
+
+    // 1. Verify all 4 AiDifficulty tiers roundtrip bit-identically through BattleRunner save/load
+    for diff in [
+        AiDifficulty::Easy,
+        AiDifficulty::Standard,
+        AiDifficulty::Hard,
+        AiDifficulty::Expert,
+    ] {
+        let mut r = BattleRunner::deploy_muster(
+            blank_field(),
+            42,
+            Muster { troops: &[(Troop::Swordsmen, 16), (Troop::Archers, 12)], owner: 2, human: false, mercenaries: None },
+            Muster { troops: &[(Troop::Swordsmen, 16), (Troop::Archers, 12)], owner: 1, human: false, mercenaries: None },
+        );
+        r.set_tactical_ai(true);
+        r.set_ai_difficulty(diff);
+        r.run(80);
+
+        let mut out = Canonical::recording();
+        r.encode(&mut out);
+        let bytes = out.finish().bytes.unwrap();
+        let mut reader = Reader::new(&bytes);
+        let mut loaded = BattleRunner::decode(&mut reader).expect("decode tactical AI difficulty");
+        assert!(loaded.tactical_ai);
+        assert_eq!(loaded.ai_difficulty(), diff, "difficulty {diff:?} must survive save/load");
+        r.run(120);
+        loaded.run(120);
+        assert_eq!(r.fighters, loaded.fighters, "post-load determinism for {diff:?}");
+    }
+
+    // 2. Head-to-head combined-arms tournament: Expert vs Easy on IDENTICAL armies across 4 balanced seeds
+    //    (swapping SIDE_A / SIDE_B each match so spawn geometry cancels out!)
+    let army = [
+        (Troop::Archers, 24u32),
+        (Troop::Pikemen, 20u32),
+        (Troop::Swordsmen, 20u32),
+        (Troop::Knights, 16u32),
+    ];
+    let mut expert_wins = 0usize;
+    let mut expert_survivors_total = 0i32;
+    let mut easy_survivors_total = 0i32;
+    for (idx, &seed) in [101u64, 202, 303, 404].iter().enumerate() {
+        let expert_is_a = idx % 2 == 0;
+        let mut r = BattleRunner::deploy_muster(
+            blank_field(),
+            seed,
+            Muster { troops: &army, owner: 2, human: false, mercenaries: None },
+            Muster { troops: &army, owner: 1, human: false, mercenaries: None },
+        );
+        r.set_tactical_ai(true);
+        let (expert_side, easy_side) = if expert_is_a {
+            (SIDE_A, SIDE_B)
+        } else {
+            (SIDE_B, SIDE_A)
+        };
+        r.set_side_ai_difficulty(expert_side, AiDifficulty::Expert);
+        r.set_side_ai_difficulty(easy_side, AiDifficulty::Easy);
+
+        for _ in 0..40 {
+            r.run(200);
+            if r.conclusion().is_some() {
+                break;
+            }
+        }
+        let alive_men = |side: u8| -> i32 {
+            r.sim
+                .figures
+                .iter()
+                .filter(|f| f.is_alive() && f.side == side)
+                .map(|f| f.men as i32)
+                .sum()
+        };
+        let exp_m = alive_men(expert_side);
+        let eas_m = alive_men(easy_side);
+        expert_survivors_total += exp_m;
+        easy_survivors_total += eas_m;
+        if exp_m > eas_m {
+            expert_wins += 1;
+        }
+    }
+    assert!(
+        expert_wins >= 3 && expert_survivors_total > easy_survivors_total,
+        "Expert tactical AI must decisively outperform Easy on identical combined-arms armies \
+         (expert_wins={expert_wins}/4, expert_survivors={expert_survivors_total}, easy_survivors={easy_survivors_total})"
+    );
+}
+
+#[test]
+fn expert_castle_defender_preemptively_plugs_weakening_wall_before_collapse() {
+    use l2_sim::AiDifficulty;
+
+    let mut field = l2_sim::siege::our_castle(3);
+    // Find a destructible outer south wall cell and damage it past WALL_DAMAGE_MAX / 2 (not yet collapsed!)
+    let mut cracked = None;
+    for y in 25..65usize {
+        for x in 15..65usize {
+            let c = field.at(x, y);
+            if (1..4).contains(&c.elevation) && c.surface == l2_sim::siege::SURFACE_RAMPART_WALK {
+                field.cells[y * 80 + x].terrain = l2_sim::missile::WALL_DAMAGE_MAX - 1;
+                cracked = Some((x as i32, y as i32));
+                break;
+            }
+        }
+        if cracked.is_some() {
+            break;
+        }
+    }
+    let (wx, wy) = cracked.expect("castle must have destructible wall cell");
+
+    let run_def = |diff: AiDifficulty| -> i32 {
+        let mut r = BattleRunner::deploy_siege(
+            field.clone(),
+            777,
+            Muster { troops: &[(Troop::Catapults, 4), (Troop::Swordsmen, 16)], owner: 2, human: false, mercenaries: None },
+            Muster { troops: &[(Troop::Swordsmen, 20), (Troop::Archers, 16)], owner: 1, human: false, mercenaries: None },
+            3,
+        );
+        r.set_tactical_ai(true);
+        r.set_ai_difficulty(diff);
+        r.run(120);
+        // Minimum distance from any defending Swordsman to the cracking wall
+        r.fighters
+            .iter()
+            .filter(|f| f.side == SIDE_A && f.troop == Troop::Swordsmen && r.sim.figures[f.sim].is_alive())
+            .map(|f| (f.x as i32 - wx).abs() + (f.y as i32 - wy).abs())
+            .min()
+            .unwrap_or(99)
+    };
+
+    let dist_expert = run_def(AiDifficulty::Expert);
+    let dist_easy = run_def(AiDifficulty::Easy);
+    assert!(
+        dist_expert < dist_easy,
+        "Expert defender must pre-emptively stage melee closer to cracking wall before collapse \
+         (expert_dist={dist_expert}, easy_dist={dist_easy})"
+    );
+}

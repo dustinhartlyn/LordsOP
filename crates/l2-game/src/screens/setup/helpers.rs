@@ -65,6 +65,8 @@ pub(crate) enum SkirmishArm {
     Cycle(usize),
     /// Native skirmish per-player army point budget adjuster: `(realm 1|2, delta_pts)`.
     Points(usize, i32),
+    /// Native skirmish battlefield AI skill tier toggle (`Easy / Standard / Hard / Expert`).
+    AiDifficulty,
 }
 
 /// The kind byte at `+0x0F` of each record of the widget table at
@@ -87,7 +89,7 @@ pub(super) fn held_kind(arm: SkirmishArm) -> Option<crate::press::Kind> {
         SkirmishArm::Count(..) => crate::arm!("0x0043D6A7/skirmish-custom-count", Repeat),
         SkirmishArm::Cycle(_) => crate::arm!("0x0043DBAC/skirmish-custom-difficulty", Held),
         SkirmishArm::Points(..) => crate::arm!("0x0043D6A7/skirmish-custom-count", Repeat),
-        SkirmishArm::Row(_) | SkirmishArm::File(_) => return None,
+        SkirmishArm::Row(_) | SkirmishArm::File(_) | SkirmishArm::AiDifficulty => return None,
     })
 }
 

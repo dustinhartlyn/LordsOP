@@ -307,6 +307,8 @@ impl BattleRunner {
             modern: Modern::default(),
             tick: 0,
             tactical_ai: false,
+            ai_difficulty: crate::runner::AiDifficulty::Standard,
+            side_ai_difficulty: [None, None],
         }
     }
 

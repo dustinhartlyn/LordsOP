@@ -164,6 +164,7 @@ impl SetupScreen {
         ctx.game.kingdom.campaign.battle_markers = s.markers;
         // `DAT_0057A0F0`: Battle_CheckOutcome's failed-assault arm reads `0x004D4A58`.
         runner.mark_skirmish();
+        runner.set_ai_difficulty(self.skirmish.ai_difficulty);
         if level.is_some() {
             // Battlefield_BuildCastle 0x0047C4BA:5344, after the skirmish seeds; the county is
             // the last campaign battle's.

@@ -230,6 +230,9 @@ impl SetupScreen {
                 self.skirmish.adjust_points(&table, realm, delta);
                 self.troops = table;
             }
+            SkirmishArm::AiDifficulty => {
+                self.skirmish.cycle_ai_difficulty();
+            }
             SkirmishArm::Kind(k) => self.skirmish.choose_kind(k),
             // `00430000.c:8120-8126` — the move of `DAT_0053EF5C` and then
             // `Troops_Load`, which is the whole point of the arm: the table
