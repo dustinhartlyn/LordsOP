@@ -268,13 +268,28 @@ impl SetupScreen {
                     }
 
                     crate::original::ui_chrome::rule(canvas, 232, 356, 326, 1, [168, 134, 78, 150]);
-                    pen.body_wrapped(
+                    let browse_sel = self.selected == 2;
+                    crate::original::ui_chrome::card(
                         canvas,
                         232,
-                        366,
-                        328,
-                        "Want to play any single map directly? Choose Custom Conquest from the previous menu to browse all 44 imported maps with live minimap previews.",
-                        font::DISABLED,
+                        376,
+                        326,
+                        34,
+                        if browse_sel {
+                            crate::original::ui_chrome::Surface::Gold
+                        } else {
+                            crate::original::ui_chrome::Surface::Bronze
+                        },
+                        browse_sel,
+                        None,
+                    );
+                    pen.body_centred(
+                        canvas,
+                        232,
+                        386,
+                        326,
+                        "Browse All 44 Imported Maps (Custom)",
+                        if browse_sel { 128 } else { font::HIGHLIGHT },
                     );
                 }
             }
@@ -501,7 +516,27 @@ impl SetupScreen {
                 },
             );
         }
-        self.paint_scrollbar(canvas, a.original, slots.len() as i32);
+        self.paint_scrollbar(canvas, pen, a.original, slots.len() as i32);
+        if a.original && canvas.has_detail() {
+            let cur = (self.map_top + self.map_row + 1).min(slots.len());
+            crate::original::ui_chrome::panel(
+                canvas,
+                554,
+                122,
+                68,
+                17,
+                crate::original::ui_chrome::Surface::DarkOak,
+                crate::original::ui_chrome::Border::Gold,
+            );
+            pen.body_centred(
+                canvas,
+                554,
+                124,
+                68,
+                &format!("{cur} / {}", slots.len()),
+                font::HIGHLIGHT,
+            );
+        }
         let chrome = pen.chrome;
         for (i, &(x, boxy, labely)) in OPTION_CELLS.iter().enumerate() {
             // `FUN_0040328E(102, i, x, labelY, 100, …)`: wrapped at 100 pixels,
@@ -642,7 +677,7 @@ impl SetupScreen {
     /// **[V] with an empty list it is one full-length thumb**: `PctOf` returns
     /// 0 when the total is 0, so all three heights come out 0 and the
     /// correction hands the whole 44 to the middle segment.
-    fn paint_scrollbar(&self, canvas: &mut Canvas, original: bool, total: i32) {
+    fn paint_scrollbar(&self, canvas: &mut Canvas, pen: &Pen, original: bool, total: i32) {
         // ScenarioList_Draw divides by DAT_00554018, FUN_0046A101's count. [V]
         let pct_of = |a: i32, b: i32| if b == 0 { 0 } else { a * 100 / b };
         let pct = |x: i32, p: i32| p * x / 100;
@@ -652,6 +687,36 @@ impl SetupScreen {
         let below = pct(SCROLLBAR_H, pct_of(total - top - rows, total));
         let thumb = SCROLLBAR_H - above - below;
         if original && canvas.has_detail() {
+            // Crisp visible Up/Down scroll arrow buttons aligned over hits.rs (603, 140) & (603, 209)
+            let can_up = top > 0;
+            let can_dn = top < (total - rows).max(0);
+            for (y, enabled, glyph) in [(140, can_up, "^"), (209, can_dn, "v")] {
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    603,
+                    y,
+                    21,
+                    20,
+                    if enabled {
+                        crate::original::ui_chrome::Surface::Bronze
+                    } else {
+                        crate::original::ui_chrome::Surface::DarkOak
+                    },
+                    if enabled {
+                        crate::original::ui_chrome::Border::Gold
+                    } else {
+                        crate::original::ui_chrome::Border::Bevel
+                    },
+                );
+                pen.body_centred(
+                    canvas,
+                    603,
+                    y + 3,
+                    21,
+                    glyph,
+                    if enabled { font::HIGHLIGHT } else { font::DISABLED },
+                );
+            }
             crate::original::ui_chrome::panel(
                 canvas,
                 SCROLLBAR_X,
@@ -662,12 +727,14 @@ impl SetupScreen {
                 crate::original::ui_chrome::Border::Bevel,
             );
             if thumb > 0 {
+                let thumb_h = thumb.max(6).min(SCROLLBAR_H);
+                let thumb_y = (SCROLLBAR_Y + above).min(SCROLLBAR_Y + SCROLLBAR_H - thumb_h);
                 crate::original::ui_chrome::panel(
                     canvas,
                     SCROLLBAR_X + 1,
-                    SCROLLBAR_Y + above,
+                    thumb_y,
                     SCROLLBAR_W - 2,
-                    thumb,
+                    thumb_h,
                     crate::original::ui_chrome::Surface::Gold,
                     crate::original::ui_chrome::Border::Bevel,
                 );

@@ -1104,6 +1104,30 @@ fn campaign_overhaul_maps_village_barracks_castles_ui() {
     // Verify all 44 original maps are imported and selectable in Custom Conquest!
     assert_eq!(assets.scenario_slots().len(), 44, "all 44 original campaign maps must be bundled");
 
+    // Verify clicking "Browse All 44 Imported Maps (Custom)" on SetupPage::Campaign opens Custom Conquest!
+    {
+        let mut ctx = Ctx { game: &mut setup_game, assets: &assets };
+        camp_setup.handle(Event::Click { x: 390, y: 392 }, &mut ctx);
+    }
+    assert_eq!(camp_setup.page(), SetupPage::Custom, "Browse All 44 Maps button must open Custom Conquest");
+
+    // Verify scrolling down via the visible [v] button (613, 219) and track page-down advances through all 44 maps!
+    let mut custom_scroll = SetupScreen::new(SetupPage::Custom);
+    {
+        let mut ctx = Ctx { game: &mut setup_game, assets: &assets };
+        custom_scroll.update(&mut ctx);
+    }
+    let before_scroll = render_screen(&mut custom_scroll, None, &mut setup_game);
+    {
+        let mut ctx = Ctx { game: &mut setup_game, assets: &assets };
+        custom_scroll.handle(Event::Click { x: 613, y: 219 }, &mut ctx);
+        custom_scroll.handle(Event::Release { x: 613, y: 219 }, &mut ctx);
+        custom_scroll.handle(Event::Click { x: 613, y: 196 }, &mut ctx);
+        custom_scroll.handle(Event::Release { x: 613, y: 196 }, &mut ctx);
+    }
+    let after_scroll = render_screen(&mut custom_scroll, None, &mut setup_game);
+    assert_ne!(before_scroll, after_scroll, "scrolling Custom Conquest map list must reveal more maps & update minimap");
+
     // 2. Live Campaign Map (verify facility occlusion fix + productivity sidebar + crisp bottom icons)
     let settings = l2_game::victory::Campaign::new(l2_game::victory::Track::First)
         .current()
@@ -1179,50 +1203,50 @@ fn campaign_overhaul_maps_village_barracks_castles_ui() {
         game.levy.county = county_id;
         game.levy.basket = basket;
     }
+    // 5a. RaiseArmyScreen (slider + 6 unique weapon stock icons — NO castle icon!)
+    let mut raise_scr = l2_game::screens::army::RaiseArmyScreen::new(county_id);
+    let px_raise_army = render_screen(&mut raise_scr, None, &mut game);
+
     let mut armoury = ArmouryScreen::new(county_id);
     let px_barracks = render_screen(&mut armoury, None, &mut game);
 
-    // Click an on-screen wall weapon station (Swordsmen, troop 3) -> MUST open Rack(county, 3)!
-    let sword_station = STANDALONE_BARRACKS_STATIONS
-        .iter()
-        .find(|s| s.troop == 3)
-        .expect("Swordsmen wall station");
-    let t_wall = {
-        let mut ctx = Ctx { game: &mut game, assets: &assets };
-        armoury.handle(
-            Event::Click {
-                x: sword_station.rect.x + sword_station.rect.w / 2,
-                y: sword_station.rect.y + sword_station.rect.h / 2,
-            },
-            &mut ctx,
-        )
-    };
-    assert_eq!(
-        t_wall,
-        Transition::Push(ScreenId::Rack(county_id, 3)),
-        "clicking on-screen Swordsmen Barracks station must open Swordsmen rack"
-    );
-
-    // Click a bottom rack card (Knights, troop 6) -> MUST open Rack(county, 6)!
-    let knight_hot = RACK_HOTSPOTS
-        .iter()
-        .find(|&&(.., t)| t == 6)
-        .expect("Knights bottom rack hotspot");
-    let t_bottom = {
-        let mut ctx = Ctx { game: &mut game, assets: &assets };
-        armoury.handle(
-            Event::Click {
-                x: (knight_hot.0 + knight_hot.2) / 2,
-                y: (knight_hot.1 + knight_hot.3) / 2,
-            },
-            &mut ctx,
-        )
-    };
-    assert_eq!(
-        t_bottom,
-        Transition::Push(ScreenId::Rack(county_id, 6)),
-        "clicking bottom Knights rack icon must open Knights rack"
-    );
+    // Click EVERY ONE of the 6 on-screen wall weapon stations AND EVERY ONE of the 6 bottom rack cards!
+    for st in &STANDALONE_BARRACKS_STATIONS {
+        let t_wall = {
+            let mut ctx = Ctx { game: &mut game, assets: &assets };
+            armoury.handle(
+                Event::Click {
+                    x: st.rect.x + st.rect.w / 2,
+                    y: st.rect.y + st.rect.h / 2,
+                },
+                &mut ctx,
+            )
+        };
+        assert_eq!(
+            t_wall,
+            Transition::Push(ScreenId::Rack(county_id, st.troop)),
+            "clicking on-screen {} Barracks station must open troop {} rack",
+            st.label,
+            st.troop
+        );
+    }
+    for &(x0, y0, x1, y1, troop) in &RACK_HOTSPOTS {
+        let t_bottom = {
+            let mut ctx = Ctx { game: &mut game, assets: &assets };
+            armoury.handle(
+                Event::Click {
+                    x: (x0 + x1) / 2,
+                    y: (y0 + y1) / 2,
+                },
+                &mut ctx,
+            )
+        };
+        assert_eq!(
+            t_bottom,
+            Transition::Push(ScreenId::Rack(county_id, troop)),
+            "clicking bottom rack icon for troop {troop} must open its rack"
+        );
+    }
 
     // Render Barracks with RackScreen open for Knights (troop 6)
     let mut rack = RackScreen::new(county_id, 6);
@@ -1252,6 +1276,25 @@ fn campaign_overhaul_maps_village_barracks_castles_ui() {
         "selecting different castles must update the castle portrait"
     );
 
+    // 7. Quaintville (Campaign Map 1, slot 17): render a mine/mountain view to visually verify zero occlusion!
+    let mut q_game = l2_game::scenario::new_game(
+        &assets,
+        17,
+        &settings,
+        1,
+        1,
+        0x51EED,
+        l2_kingdom::tables::Tables::DEFAULT,
+    )
+    .unwrap();
+    q_game.last_report = Some(q_game.kingdom.start_new_game());
+    let mut q_map = MapScreen::new();
+    {
+        let mut ctx = Ctx { game: &mut q_game, assets: &assets };
+        q_map.update(&mut ctx);
+    }
+    let px_quaintville = render_screen(&mut q_map, None, &mut q_game);
+
     if let Some(dir) = &dump_dir {
         dump_rgba_ppm(640 * scale, 480 * scale, &px_map, dir, "01_campaign_map");
         dump_rgba_ppm(640 * scale, 480 * scale, &px_campaign_select, dir, "02_campaign_select");
@@ -1262,5 +1305,8 @@ fn campaign_overhaul_maps_village_barracks_castles_ui() {
         dump_rgba_ppm(640 * scale, 480 * scale, &px_barracks_rack, dir, "07_barracks_rack_open");
         dump_rgba_ppm(640 * scale, 480 * scale, &px_castle_royal, dir, "08_castle_builder_royal");
         dump_rgba_ppm(640 * scale, 480 * scale, &px_castle_motte, dir, "09_castle_builder_motte");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_raise_army, dir, "10_raise_army_screen");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_quaintville, dir, "11_quaintville_map");
+        dump_rgba_ppm(640 * scale, 480 * scale, &after_scroll, dir, "12_custom_maps_scrolled");
     }
 }

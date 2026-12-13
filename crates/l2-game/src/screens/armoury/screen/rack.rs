@@ -81,7 +81,7 @@ impl Screen for RackScreen {
             // FUN_004180F6()`.
             Event::RightClick { .. } => Transition::Pop,
             // App_WndProc 0x004B29BE routes no arrow/Enter/letter to this screen [V].
-            Event::Click { x, y } => {
+            Event::Click { x, y } | Event::DoubleClick { x, y } => {
                 if RACK_OK.contains(x, y) {
                     return Transition::Pop;
                 }

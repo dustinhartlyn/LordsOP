@@ -151,7 +151,7 @@ impl Screen for ArmouryScreen {
         match event {
             Event::RightClick { .. } => Transition::Pop,
             // App_WndProc 0x004B29BE routes no arrow/Enter/letter to this screen [V].
-            Event::Click { x, y } => {
+            Event::Click { x, y } | Event::DoubleClick { x, y } => {
                 if OK.contains(x, y) {
                     return Transition::Pop;
                 }

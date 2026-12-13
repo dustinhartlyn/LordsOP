@@ -47,6 +47,9 @@ impl SetupScreen {
                 for (i, x) in PAIR_X.iter().enumerate() {
                     v.push((Rect::new(*x, PAIR_Y, PAIR_W, ITEM_H), Action::Item(i)));
                 }
+                if self.page == SetupPage::Campaign {
+                    v.push((Rect::new(232, 376, 326, 34), Action::Item(2)));
+                }
             }
             SetupPage::Custom | SetupPage::CustomMulti => {
                 for (i, &(x, y, _)) in OPTION_CELLS.iter().enumerate() {
@@ -73,6 +76,20 @@ impl SetupScreen {
                         Action::Item(i),
                     ));
                 }
+                // Clicking upper/lower half of the scrollbar track pages by 5 maps
+                v.push((
+                    Rect::new(SCROLLBAR_X, SCROLLBAR_Y, SCROLLBAR_W, SCROLLBAR_H / 2),
+                    Action::MapScroll(-5),
+                ));
+                v.push((
+                    Rect::new(
+                        SCROLLBAR_X,
+                        SCROLLBAR_Y + SCROLLBAR_H / 2,
+                        SCROLLBAR_W,
+                        SCROLLBAR_H - SCROLLBAR_H / 2,
+                    ),
+                    Action::MapScroll(5),
+                ));
             }
             SetupPage::Dropdown => {
                 let n = self.rows(self.open);
@@ -174,11 +191,13 @@ impl SetupScreen {
                 Transition::Stay
             }
             Action::MapScroll(d) => {
-                // FUN_004337B4 0x004337B4: -1 while top > 0, 1 while top < count - 5. [V]
+                // FUN_004337B4 0x004337B4: -1 while top > 0, 1 while top < count - 5 (clamped for page jumps). [V]
                 let count = ctx.assets.scenario_slots().len() as i32;
+                let max_top = (count - MAP_LIST_ROWS as i32).max(0);
                 let top = self.map_top as i32;
-                if (d < 0 && top > 0) || (d > 0 && top < count - MAP_LIST_ROWS as i32) {
-                    self.map_top = (top + d) as usize;
+                let next = (top + d).clamp(0, max_top);
+                if next != top {
+                    self.map_top = next as usize;
                     self.pick_listed(ctx);
                 }
                 Transition::Stay

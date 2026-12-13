@@ -199,7 +199,8 @@ impl Screen for RaiseArmyScreen {
             let x = RACK_X + i as i32 * RACK_STEP;
             let stock = realm.weapons[i];
             if ctx.assets.is_original() && canvas.has_detail() {
-                let icon_idx = [10, 7, 7, 7, 10, 8][i % 6];
+                // Exact unique weapon/armour emblems: Crossbow(17), Mace(16), Sword(18), Pike(14), Bow(15), Knight Armour(19)
+                let icon_idx = [17, 16, 18, 14, 15, 19][i % 6];
                 crate::original::ui_chrome::icon_badge(canvas, x, y - 6, 22, 22, icon_idx);
             } else {
                 match sheet.and_then(|s| s.frame(ICON_FRAME_BASE + i)) {

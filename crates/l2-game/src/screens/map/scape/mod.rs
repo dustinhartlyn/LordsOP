@@ -1273,8 +1273,9 @@ fn render_rect(
             }
 
             // 2. Sculpted Limestone Mountain Ridges & Crags
-            // Never let a tall mountain peak occlude a Mine, Quarry, Smithy, Lumber Mill, Town, or Castle behind it!
-            if is_mountain(map, idx) {
+            // Never let a mountain peak or foreground tree occlude a Mine, Quarry, Smithy, Lumber Mill, Town, or Castle!
+            // Also never allow a tile carrying SETTLEMENT/CASTLE/PLOT to be swallowed as a mountain.
+            if (f & (flags::SETTLEMENT | flags::CASTLE | flags::PLOT)) == 0 && is_mountain(map, idx) {
                 let is_facility = |nx: i32, ny: i32| -> bool {
                     if (nx as u32) >= MAP_DIM as u32 || (ny as u32) >= MAP_DIM as u32 {
                         return false;
@@ -1282,25 +1283,36 @@ fn render_rect(
                     let nidx = ny as usize * MAP_DIM + nx as usize;
                     (map.flags[nidx] & (flags::SETTLEMENT | flags::CASTLE | flags::PLOT)) != 0
                 };
-                // Isometric screen-up is (-dx, -dy): tiles immediately NW/N/W of this mountain sit visually behind it.
-                let blocks_near = is_facility(tx as i32 - 1, ty as i32)
-                    || is_facility(tx as i32, ty as i32 - 1)
-                    || is_facility(tx as i32 - 1, ty as i32 - 1);
-                let blocks_mid = !blocks_near
-                    && (is_facility(tx as i32 - 2, ty as i32 - 1)
-                        || is_facility(tx as i32 - 1, ty as i32 - 2)
-                        || is_facility(tx as i32 - 2, ty as i32 - 2));
+                // Exact isometric clearance: in screen space, a facility at (tx - dx, ty - dy)
+                // sits (dx + dy) * 16 px above this mountain and (dx - dy) * 32 px horizontally.
+                // Cap mountain height strictly so its peak stays BELOW the facility's footprint!
                 let (cx, cy) = to_pix(tx as f32, ty as f32);
                 let base_sz = if far { 28.0 } else { 66.0 + (h % 14) as f32 };
-                let scale_h = if blocks_near {
-                    0.40
-                } else if blocks_mid {
-                    0.66
-                } else {
-                    1.0
-                };
-                let sz = base_sz * scale_h * zoom_s * s;
-                let (atlas, cell) = if blocks_near {
+                let mut max_h = base_sz;
+                let mut near_facility = false;
+                for dy in 0..=3i32 {
+                    for dx in 0..=3i32 {
+                        let sum = dx + dy;
+                        if sum == 0 || sum > 5 || (dx - dy).abs() > 1 {
+                            continue;
+                        }
+                        if is_facility(tx as i32 - dx, ty as i32 - dy) {
+                            near_facility = true;
+                            // Leave generous clear sky above the facility's foot_y (cy_fac + 10):
+                            let cap = match sum {
+                                1 => 16.0, // (1,0) or (0,1): tiny low scree rock beside/below facility
+                                2 => 22.0, // (1,1): directly in front -> flat low outcrop strictly below foot
+                                3 => 34.0, // (2,1) or (1,2): low foothill crag
+                                4 => 48.0, // (2,2): mid ridge capped below facility
+                                _ => 62.0, // (3,2) or (2,3): outer ridge capped safely
+                            };
+                            max_h = max_h.min(if far { cap * 0.45 } else { cap });
+                        }
+                    }
+                }
+                let use_low_crag = near_facility && max_h <= 36.0;
+                let sz = max_h * zoom_s * s;
+                let (atlas, cell) = if use_low_crag {
                     (PropAtlas::Mountains, 3) // Low rocky foothill crag — leaves facilities behind 100% visible
                 } else {
                     match h % 5 {
@@ -1316,7 +1328,7 @@ fn render_rect(
                     atlas,
                     cell,
                     cx,
-                    foot_y: cy + (if blocks_near { 8.0 } else { 12.0 }) * zoom_s * s,
+                    foot_y: cy + (if use_low_crag { 9.0 } else { 12.0 }) * zoom_s * s,
                     w: sz * w_mult,
                     h: sz,
                     tint: if season == 2 { [1.03, 0.98, 0.92] } else { [1.0, 1.0, 1.0] },
@@ -1324,7 +1336,7 @@ fn render_rect(
                     flip_x: (h & 8) != 0,
                     shadow: mtn_shadow,
                 });
-                if !far && !blocks_near && h % 2 == 0 {
+                if !far && !near_facility && h % 2 == 0 {
                     let (px, py) = to_pix(tx as f32 - 0.28, ty as f32 + 0.24);
                     let tsz = (28.0 + (h % 8) as f32) * s;
                     push_if_visible(Prop {
@@ -1344,7 +1356,7 @@ fn render_rect(
             }
 
             // 3. Dense Lush Conifer & Oak Forests
-            if is_woodland(map, idx) {
+            if (f & (flags::SETTLEMENT | flags::CASTLE | flags::PLOT)) == 0 && is_woodland(map, idx) {
                 let is_facility = |nx: i32, ny: i32| -> bool {
                     if (nx as u32) >= MAP_DIM as u32 || (ny as u32) >= MAP_DIM as u32 {
                         return false;
@@ -1354,7 +1366,10 @@ fn render_rect(
                 };
                 let blocks_facility = is_facility(tx as i32 - 1, ty as i32)
                     || is_facility(tx as i32, ty as i32 - 1)
-                    || is_facility(tx as i32 - 1, ty as i32 - 1);
+                    || is_facility(tx as i32 - 1, ty as i32 - 1)
+                    || is_facility(tx as i32 - 2, ty as i32 - 1)
+                    || is_facility(tx as i32 - 1, ty as i32 - 2)
+                    || is_facility(tx as i32 - 2, ty as i32 - 2);
                 let count = if far || blocks_facility { 1 } else { 3 + (h % 2) as usize };
                 for k in 0..count {
                     let hk = hash2(tx as i32 * 5 + k as i32, ty as i32 * 7 + k as i32, key.slot as u32 ^ 0x3b1);

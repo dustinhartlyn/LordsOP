@@ -33,67 +33,70 @@ pub fn page(ctx: &Ctx, canvas: &mut Canvas, buttons: bool) {
     let realm = ctx.game.kingdom.realms.get(ctx.game.player as usize);
     let sheet = realm.map(|r| items_sheet(r.shield_index)).unwrap_or(ITEM_SHEETS[1]);
 
-    // `FUN_00418426`: the walls. In standalone Barracks mode, draw clean, clickable on-screen
-    // weapon stations along the left & right walls showing exact unique icons and available stock.
+    // `FUN_00418426`: the walls. In standalone Barracks mode (`buttons == true`, i.e. not covered
+    // by the RaiseArmy levy slider modal), draw clean clickable on-screen weapon stations along
+    // the left & right walls showing exact unique icons and available stock.
     let basket = &ctx.game.levy.basket;
     if a.original && canvas.has_detail() {
-        for st in &STANDALONE_BARRACKS_STATIONS {
-            let slot_state = basket.slots[st.troop as usize];
-            let avail = slot_state.available;
-            let chosen = slot_state.chosen;
-            let has_stock = avail > 0;
-            let r = st.rect;
-            crate::original::ui_chrome::shadow(canvas, r.x, r.y, r.w, r.h);
-            crate::original::ui_chrome::panel(
-                canvas,
-                r.x,
-                r.y,
-                r.w,
-                r.h,
-                if chosen > 0 {
-                    crate::original::ui_chrome::Surface::Bronze
-                } else if has_stock {
-                    crate::original::ui_chrome::Surface::Oak
+        if buttons {
+            for st in &STANDALONE_BARRACKS_STATIONS {
+                let slot_state = basket.slots[st.troop as usize];
+                let avail = slot_state.available;
+                let chosen = slot_state.chosen;
+                let has_stock = avail > 0;
+                let r = st.rect;
+                crate::original::ui_chrome::shadow(canvas, r.x, r.y, r.w, r.h);
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    if chosen > 0 {
+                        crate::original::ui_chrome::Surface::Bronze
+                    } else if has_stock {
+                        crate::original::ui_chrome::Surface::Oak
+                    } else {
+                        crate::original::ui_chrome::Surface::DarkOak
+                    },
+                    if chosen > 0 {
+                        crate::original::ui_chrome::Border::Gold
+                    } else {
+                        crate::original::ui_chrome::Border::Bevel
+                    },
+                );
+                crate::original::ui_chrome::icon_badge(canvas, r.x + 6, r.y + 6, 44, 44, st.icon);
+                if !has_stock {
+                    crate::original::ui_chrome::rule(canvas, r.x + 6, r.y + 6, 44, 44, [18, 14, 10, 145]);
+                }
+                pen.body(
+                    canvas,
+                    r.x + 56,
+                    r.y + 8,
+                    st.label,
+                    if has_stock { font::TEXT } else { font::DISABLED },
+                );
+                let sub = if !has_stock {
+                    "No arms".to_string()
+                } else if chosen > 0 {
+                    format!("{chosen} / {avail}")
                 } else {
-                    crate::original::ui_chrome::Surface::DarkOak
-                },
-                if chosen > 0 {
-                    crate::original::ui_chrome::Border::Gold
-                } else {
-                    crate::original::ui_chrome::Border::Bevel
-                },
-            );
-            crate::original::ui_chrome::icon_badge(canvas, r.x + 6, r.y + 6, 44, 44, st.icon);
-            if !has_stock {
-                crate::original::ui_chrome::rule(canvas, r.x + 6, r.y + 6, 44, 44, [18, 14, 10, 145]);
+                    format!("{avail} ready")
+                };
+                pen.body(
+                    canvas,
+                    r.x + 56,
+                    r.y + 29,
+                    &sub,
+                    if chosen > 0 {
+                        font::HIGHLIGHT
+                    } else if has_stock {
+                        font::TEXT
+                    } else {
+                        font::DISABLED
+                    },
+                );
             }
-            pen.body(
-                canvas,
-                r.x + 56,
-                r.y + 8,
-                st.label,
-                if has_stock { font::TEXT } else { font::DISABLED },
-            );
-            let sub = if !has_stock {
-                "No arms".to_string()
-            } else if chosen > 0 {
-                format!("{chosen} / {avail}")
-            } else {
-                format!("{avail} ready")
-            };
-            pen.body(
-                canvas,
-                r.x + 56,
-                r.y + 29,
-                &sub,
-                if chosen > 0 {
-                    font::HIGHLIGHT
-                } else if has_stock {
-                    font::TEXT
-                } else {
-                    font::DISABLED
-                },
-            );
         }
     } else if let Some(sheet) = a.sheet(sheet) {
         for (slot, &(frame, x, y)) in WALL.iter().enumerate() {

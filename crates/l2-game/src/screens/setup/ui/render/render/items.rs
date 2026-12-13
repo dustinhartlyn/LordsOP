@@ -112,6 +112,10 @@ impl SetupScreen {
             // already read out of this function.
             //
             // arm: 0x00433461/choose-campaign left-press
+            (SetupPage::Campaign, 2) => {
+                self.campaign = false;
+                self.go(SetupPage::Custom)
+            }
             (SetupPage::Campaign, i) => {
                 self.track = if i == 1 {
                     crate::victory::Track::Second
