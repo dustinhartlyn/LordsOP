@@ -34,6 +34,10 @@ agent, so it stays short. Read the linked document before working in that area.
    and what you left alone. `docs/agents.md` *The comment shape*. Files too: a test
    file under 300 lines, a source under 500, a new file under 300; a post-edit hook says
    when you are over, and `docs/agents.md` *File size* names the split script.
+8. **Always copy the compiled Windows executable to the repository root:** Every Windows
+   release build (`l2-game.exe`) must be copied directly to `OpenLordsII.exe` in the
+   repository root (`/srv/projects/OpenLords2/OpenLordsII.exe`). Do not leave it only
+   inside `dist/`.
 
 ## Where to look
 
