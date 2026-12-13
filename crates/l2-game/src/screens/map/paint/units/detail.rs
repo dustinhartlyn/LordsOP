@@ -317,56 +317,67 @@ pub(super) fn cart_mini(canvas: &mut Canvas, (cx, cy): (i32, i32), facing: u8, c
     });
 }
 
-/// High-res AoE2 marching army / peasant mob miniature on the campaign map.
+/// High-res marching/standing army or peasant mob on the campaign map.
+///
+/// Mirrors the original game's 1-, 2-, or 3-soldier formation by `unit.size_class()`,
+/// chooses foot soldiers (or knights ONLY when knights are actually present in `unit.troops`),
+/// and stands completely still (`moving == false`) unless the unit is actively marching.
 pub(super) fn army(
     canvas: &mut Canvas,
     (cx, cy): (i32, i32),
-    shield: u8,
-    peasant_mob: bool,
-    facing: u8,
-    phase: u8,
+    unit: &l2_kingdom::Unit,
+    moving: bool,
+    walk_phase: u8,
     clip: Clip,
 ) {
     use l2_sim::Troop;
-    let left = facing >= 5;
-    if peasant_mob {
-        for (i, (dx, dy)) in [(-8, -3), (7, -2), (0, 3)].into_iter().enumerate() {
-            crate::original::draw_map_troop(
-                canvas,
-                Troop::Peasants,
-                shield,
-                facing,
-                phase.wrapping_add(i as u8 * 2),
-                (cx + dx, cy + dy),
-                clip,
-            );
-        }
+    let count = (unit.size_class() + 1).clamp(1, 3);
+    let offsets: &[(i32, i32)] = match count {
+        1 => &[(0, 4)],
+        2 => &[(-7, 1), (7, 5)],
+        _ => &[(-9, -1), (9, 0), (0, 6)],
+    };
+
+    let mut chosen = [Troop::Swordsmen; 3];
+    if unit.kind == l2_kingdom::UnitKind::PeasantMob {
+        chosen = [Troop::Peasants; 3];
     } else {
-        crate::original::draw_map_troop(
-            canvas,
-            Troop::Pikemen,
-            shield,
-            facing,
-            phase.wrapping_add(1),
-            (cx + if left { 8 } else { -10 }, cy - 4),
-            clip,
-        );
-        crate::original::draw_map_troop(
-            canvas,
+        const MAP_TROOPS: [Troop; 7] = [
+            Troop::Peasants,
+            Troop::Crossbowmen,
+            Troop::Macemen,
             Troop::Swordsmen,
-            shield,
-            facing,
-            phase.wrapping_add(3),
-            (cx + if left { -8 } else { 8 }, cy + 1),
-            clip,
-        );
-        crate::original::draw_map_troop(
-            canvas,
+            Troop::Pikemen,
+            Troop::Archers,
             Troop::Knights,
-            shield,
-            facing,
-            phase,
-            (cx, cy),
+        ];
+        // Collect all troop types actually present in this army (never show a horse unless Knights > 0!)
+        let mut present: Vec<(i32, Troop)> = unit
+            .troops
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &n)| (n > 0).then_some((n, MAP_TROOPS[i])))
+            .collect();
+        present.sort_by(|a, b| b.0.cmp(&a.0));
+        if present.is_empty() {
+            chosen = [Troop::Swordsmen; 3];
+        } else {
+            for (slot, dst) in chosen.iter_mut().enumerate().take(count) {
+                *dst = present[slot.min(present.len() - 1)].1;
+            }
+        }
+    }
+
+    for (i, &(dx, dy)) in offsets.iter().enumerate() {
+        let step = if moving { walk_phase.wrapping_add(i as u8 * 2) } else { 0 };
+        crate::original::draw_map_troop_posed(
+            canvas,
+            chosen[i],
+            unit.shield,
+            unit.facing,
+            moving,
+            step,
+            (cx + dx, cy + dy),
             clip,
         );
     }

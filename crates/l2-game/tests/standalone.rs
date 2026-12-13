@@ -1203,7 +1203,8 @@ fn campaign_overhaul_maps_village_barracks_castles_ui() {
         game.levy.county = county_id;
         game.levy.basket = basket;
     }
-    // 5a. RaiseArmyScreen (slider + 6 unique weapon stock icons — NO castle icon!)
+    // 5a. RaiseArmyScreen (aligned personnel slider at 50% + 6 unique weapon stock icons!)
+    game.set_levy_percent(50);
     let mut raise_scr = l2_game::screens::army::RaiseArmyScreen::new(county_id);
     let px_raise_army = render_screen(&mut raise_scr, None, &mut game);
 
@@ -1286,7 +1287,8 @@ fn campaign_overhaul_maps_village_barracks_castles_ui() {
     let mut merchant = l2_game::screens::merchant::MerchantScreen::new(0);
     let px_merchant = render_screen(&mut merchant, None, &mut game);
 
-    // 7. Quaintville (Campaign Map 1, slot 17): render a mine/mountain view to visually verify zero occlusion!
+    // 7. Quaintville (Campaign Map 1, slot 17) + Spawn 3 stationary foot-soldier armies (Small/Med/Large, NO horses!)
+    //    to verify 1/2/3 foot soldiers, zero idle animation when stationary, zero blacksmith/pasture overlap, and mine-in-mountain!
     let mut q_game = l2_game::scenario::new_game(
         &assets,
         17,
@@ -1305,6 +1307,74 @@ fn campaign_overhaul_maps_village_barracks_castles_ui() {
     }
     let px_quaintville = render_screen(&mut q_map, None, &mut q_game);
 
+    // Spawn 3 stationary infantry armies covering all 3 size classes (1, 2, and 3 foot soldiers, NO horses!)
+    // on clean open tiles near Raw Sienna (excluding town, facilities, mountains, and farmland).
+    let q_county = q_game.selected;
+    let q_anchor = (q_game.anchor_x[q_county as usize], q_game.anchor_y[q_county as usize]);
+    let mut open_spots = Vec::new();
+    for dy in -4..=4i32 {
+        for dx in -4..=4i32 {
+            let nx = q_anchor.0 as i32 + dx;
+            let ny = q_anchor.1 as i32 + dy;
+            if nx > 2 && ny > 2 && nx < 60 && ny < 60 {
+                let ni = ny as usize * 64 + nx as usize;
+                let fl = q_game.kingdom.campaign.map.flags[ni];
+                if q_game.kingdom.campaign.map.county[ni] == q_county
+                    && (fl & (l2_kingdom::map::flags::SETTLEMENT
+                        | l2_kingdom::map::flags::CASTLE
+                        | l2_kingdom::map::flags::PLOT
+                        | l2_kingdom::map::flags::FARMLAND
+                        | l2_kingdom::map::flags::ROUGH
+                        | l2_kingdom::map::flags::NO_COUNTY)) == 0
+                {
+                    let far_enough = open_spots
+                        .iter()
+                        .all(|&(ox, oy): &(u8, u8)| (ox as i32 - nx).abs() + (oy as i32 - ny).abs() >= 3);
+                    if far_enough {
+                        open_spots.push((nx as u8, ny as u8));
+                    }
+                }
+            }
+        }
+    }
+    assert!(open_spots.len() >= 3, "expected at least 3 well-spaced open tiles in Raw Sienna");
+    let shield = q_game.kingdom.realms[q_game.player as usize].shield_index;
+    let specs: [([i32; 7], i32); 3] = [
+        ([0, 0, 0, 0, 0, 80, 0], 80),           // Small (size_class 0 -> 1 Archer, NO horse!)
+        ([0, 0, 0, 240, 180, 0, 0], 420),       // Medium (size_class 1 -> 2 Swordsman+Pikeman, NO horse!)
+        ([0, 160, 240, 360, 0, 0, 0], 760),     // Large (size_class 2 -> 3 foot soldiers, NO horse!)
+    ];
+    let mut spawned_ids = Vec::new();
+    for (idx, (troops, men)) in specs.into_iter().enumerate() {
+        let (ux, uy) = open_spots[idx];
+        let mut u = l2_kingdom::Unit::new(l2_kingdom::UnitKind::Army, q_game.player, ux, uy);
+        u.owner_is_human = true;
+        u.shield = shield;
+        u.facing = 3;
+        u.county = q_county;
+        u.home_county = q_county;
+        u.men = men;
+        u.troops = troops;
+        u.moving = false;
+        u.sub_tile = 0;
+        assert_eq!(u.size_class(), idx, "expected size_class {idx} for {men} men");
+        spawned_ids.push(q_game.kingdom.campaign.units.spawn(u));
+    }
+    let px_quaintville_armies = render_screen(&mut q_map, None, &mut q_game);
+
+    // Verify stationary armies render identically when unit.moving == false across phases,
+    // while switching an army to moving (sub_tile = 6) animates its marching stride!
+    let px_stationary_again = render_screen(&mut q_map, None, &mut q_game);
+    assert_eq!(px_quaintville_armies, px_stationary_again, "stationary armies must remain completely still");
+    if let Some(id) = spawned_ids[0] {
+        if let Some(u) = q_game.kingdom.campaign.units.get_mut(id) {
+            u.moving = true;
+            u.sub_tile = 6;
+        }
+    }
+    let px_moving_army = render_screen(&mut q_map, None, &mut q_game);
+    assert_ne!(px_quaintville_armies, px_moving_army, "moving army must animate marching stride");
+
     if let Some(dir) = &dump_dir {
         dump_rgba_ppm(640 * scale, 480 * scale, &px_map, dir, "01_campaign_map");
         dump_rgba_ppm(640 * scale, 480 * scale, &px_campaign_select, dir, "02_campaign_select");
@@ -1322,5 +1392,6 @@ fn campaign_overhaul_maps_village_barracks_castles_ui() {
         dump_rgba_ppm(640 * scale, 480 * scale, &px_castle_palisade, dir, "14_castle_builder_palisade");
         dump_rgba_ppm(640 * scale, 480 * scale, &px_castle_keep, dir, "15_castle_builder_keep");
         dump_rgba_ppm(640 * scale, 480 * scale, &px_castle_stone, dir, "16_castle_builder_stone");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_quaintville_armies, dir, "17_map_armies_and_mine");
     }
 }

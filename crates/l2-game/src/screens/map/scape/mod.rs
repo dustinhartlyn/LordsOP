@@ -475,7 +475,7 @@ fn build_fields(key: FieldKey, map: &CampaignMap, fog: Fog<'_>) -> WorldFields {
             if f & (flags::CASTLE | flags::SETTLEMENT | flags::PLOT) != 0 {
                 fields4[idx][3] = 1.0; // gentle courtyard elevation/pad
             }
-            if f & flags::FARMLAND != 0 {
+            if (f & flags::FARMLAND != 0) && (f & (flags::CASTLE | flags::SETTLEMENT | flags::PLOT) == 0) {
                 let t = map.terrain[idx];
                 if matches!(t, 0x10..=0x12 | 0x14..=0x16) {
                     farm_kind[idx] = 4; // Active cattle pasture (wildflower meadow + fence)
@@ -1219,10 +1219,12 @@ fn render_rect(
             let f = map.flags[idx];
             let h = hash2(tx as i32, ty as i32, key.slot as u32 ^ 0x51a7);
 
-            // 0. 3D Wooden Cattle Pasture Fences (depth-sorted with ALL buildings so fences
-            //    behind a blacksmith, town, house, or castle are cleanly occluded by the building!)
+            // 0. 3D Wooden Cattle Pasture Fences (depth-sorted with ALL buildings; pulled slightly
+            //    inward along any edge bordering a Blacksmith, Lumber Mill, Town, Castle, or Cottage
+            //    so buildings and pasture fences never visually collide!)
             if !far && wf.farm_kind[idx] == 4 {
-                const EDGE: f32 = 0.455;
+                const EDGE: f32 = 0.44;
+                const EDGE_CLEAR: f32 = 0.34;
                 let my_c = map.county[idx];
                 let same_pasture = |dx: i32, dy: i32| -> bool {
                     let (nx, ny) = (tx as i32 + dx, ty as i32 + dy);
@@ -1233,30 +1235,41 @@ fn render_rect(
                         false
                     }
                 };
+                let edge_for = |dx: i32, dy: i32| -> f32 {
+                    if is_town_or_facility(map, tx as i32 + dx, ty as i32 + dy) {
+                        EDGE_CLEAR
+                    } else {
+                        EDGE
+                    }
+                };
                 let fx = tx as f32;
                 let fy = ty as f32;
-                let x_lo = if same_pasture(-1, 0) { fx - 0.50 } else { fx - EDGE };
-                let x_hi = if same_pasture(1, 0) { fx + 0.50 } else { fx + EDGE };
-                let y_lo = if same_pasture(0, -1) { fy - 0.50 } else { fy - EDGE };
-                let y_hi = if same_pasture(0, 1) { fy + 0.50 } else { fy + EDGE };
+                let e_w = edge_for(-1, 0);
+                let e_e = edge_for(1, 0);
+                let e_n = edge_for(0, -1);
+                let e_s = edge_for(0, 1);
+                let x_lo = if same_pasture(-1, 0) { fx - 0.50 } else { fx - e_w };
+                let x_hi = if same_pasture(1, 0) { fx + 0.50 } else { fx + e_e };
+                let y_lo = if same_pasture(0, -1) { fy - 0.50 } else { fy - e_n };
+                let y_hi = if same_pasture(0, 1) { fy + 0.50 } else { fy + e_s };
                 if !same_pasture(0, -1) {
-                    let (ax, ay) = to_pix(x_lo, fy - EDGE);
-                    let (bx, by) = to_pix(x_hi, fy - EDGE);
+                    let (ax, ay) = to_pix(x_lo, fy - e_n);
+                    let (bx, by) = to_pix(x_hi, fy - e_n);
                     push_fence_if_visible(ax, ay, bx, by);
                 }
                 if !same_pasture(0, 1) {
-                    let (ax, ay) = to_pix(x_lo, fy + EDGE);
-                    let (bx, by) = to_pix(x_hi, fy + EDGE);
+                    let (ax, ay) = to_pix(x_lo, fy + e_s);
+                    let (bx, by) = to_pix(x_hi, fy + e_s);
                     push_fence_if_visible(ax, ay, bx, by);
                 }
                 if !same_pasture(-1, 0) {
-                    let (ax, ay) = to_pix(fx - EDGE, y_lo);
-                    let (bx, by) = to_pix(fx - EDGE, y_hi);
+                    let (ax, ay) = to_pix(fx - e_w, y_lo);
+                    let (bx, by) = to_pix(fx - e_w, y_hi);
                     push_fence_if_visible(ax, ay, bx, by);
                 }
                 if !same_pasture(1, 0) {
-                    let (ax, ay) = to_pix(fx + EDGE, y_lo);
-                    let (bx, by) = to_pix(fx + EDGE, y_hi);
+                    let (ax, ay) = to_pix(fx + e_e, y_lo);
+                    let (bx, by) = to_pix(fx + e_e, y_hi);
                     push_fence_if_visible(ax, ay, bx, by);
                 }
             }
@@ -1439,14 +1452,15 @@ fn render_rect(
                             shadow: building_shadow(98, 3.0),
                         });
                     } else {
-                        let layout: [(f32, f32, PropAtlas, usize, f32, bool); 7] = [
-                            (0.08, 0.05, PropAtlas::Towns, 0, 56.0, false),
-                            (1.02, 0.14, PropAtlas::Towns, 1, 48.0, false),
-                            (-0.18, 0.76, PropAtlas::Towns, 5, 44.0, false),
-                            (0.56, 0.58, PropAtlas::Towns, 4, 24.0, false),
-                            (0.40, 1.12, PropAtlas::Towns, 2, 46.0, false),
-                            (1.12, 0.96, PropAtlas::Towns, 3, 44.0, true),
-                            (0.84, 0.72, PropAtlas::Livestock, 5, 22.0, false),
+                        // Compact 2x2 town buildings kept strictly inside the [0.0..1.0] tile block
+                        // so town roofs never collide with adjacent blacksmiths, pastures, or roads.
+                        let layout: [(f32, f32, PropAtlas, usize, f32, bool); 6] = [
+                            (0.18, 0.14, PropAtlas::Towns, 0, 44.0, false),
+                            (0.84, 0.22, PropAtlas::Towns, 1, 38.0, false),
+                            (0.12, 0.72, PropAtlas::Towns, 5, 36.0, false),
+                            (0.52, 0.52, PropAtlas::Towns, 4, 20.0, false),
+                            (0.46, 0.88, PropAtlas::Towns, 2, 36.0, false),
+                            (0.86, 0.78, PropAtlas::Towns, 3, 35.0, true),
                         ];
                         for &(dx, dy, atlas, cell, sz_log, flip) in &layout {
                             let (cx, cy) = to_pix(tx as f32 + dx, ty as f32 + dy);
@@ -1455,13 +1469,13 @@ fn render_rect(
                                 atlas,
                                 cell,
                                 cx,
-                                foot_y: cy + 8.0 * s,
+                                foot_y: cy + 6.0 * s,
                                 w: sz,
                                 h: sz,
                                 tint: [1.02, 1.0, 0.96],
                                 snow: snow_amt * 0.74,
                                 flip_x: flip,
-                                shadow: building_shadow(96, 3.2),
+                                shadow: building_shadow(96, 3.0),
                             });
                         }
                     }
@@ -1540,65 +1554,62 @@ fn render_rect(
                 if let Some(MapToggle::Industry(comm)) = industry::map_toggle_for_graphic(terr) {
                     let wrecked = matches!(map::industry_state(terr), Some((_, SiteState::Wrecked)));
                     let (cx, cy) = to_pix(tx as f32, ty as f32);
+                    // Keep every industry building compactly proportioned to its own isometric tile
+                    // so Blacksmiths, Lumber Mills, Mines, and Quarries never bleed onto adjacent
+                    // pastures, towns, or cottages.
                     let (atlas, cell, sz_log) = if wrecked {
-                        (PropAtlas::Livestock, 7, 46.0)
+                        (PropAtlas::Livestock, 7, 38.0)
                     } else {
                         match comm {
-                            Commodity::Stone => (PropAtlas::WorldProps, 0, 66.0),
-                            Commodity::Iron => (PropAtlas::WorldProps, 1, 56.0),
-                            Commodity::Wood => (PropAtlas::Towns, 7, 52.0),
-                            Commodity::Weapons => (PropAtlas::Towns, 6, 52.0),
+                            Commodity::Stone => (PropAtlas::WorldProps, 0, 50.0),
+                            Commodity::Iron => (PropAtlas::WorldProps, 1, 44.0),
+                            Commodity::Wood => (PropAtlas::Towns, 7, 39.0),
+                            Commodity::Weapons => (PropAtlas::Towns, 6, 39.0),
                         }
                     };
-                    let sz = (if far { 34.0 } else { sz_log }) * zoom_s * s;
+                    let sz = (if far { 30.0 } else { sz_log }) * zoom_s * s;
                     let is_quarry = matches!(comm, Commodity::Stone) && !wrecked;
+                    let is_mine = matches!(comm, Commodity::Iron) && !wrecked;
                     // Stone Quarry is a sunken open pit carved DOWN into the ground:
                     // ZERO exterior drop shadow, light rim frost only (deep interior stays dark)!
                     let shadow = if is_quarry {
                         no_shadow
                     } else {
-                        building_shadow(if wrecked { 78 } else { 96 }, 3.5)
+                        building_shadow(if wrecked { 78 } else { 92 }, 3.0)
                     };
-                    // If a wood camp on an imported map happens to have no adjacent woodland tile,
-                    // tuck a small natural copse of conifers/oaks directly behind its NW edge.
-                    if matches!(comm, Commodity::Wood) && !wrecked && !far {
-                        let has_adj_forest = [(0i32, -1i32), (0, 1), (-1, 0), (1, 0)].iter().any(|&(dx, dy)| {
+                    // Every Iron Mine shaft should visually emerge out of a mountainside!
+                    // If the map has no mountain tile immediately behind this mine, nestle a
+                    // sculpted limestone rock face tightly behind the tunnel portal (depth-sorted
+                    // strictly behind the shaft and strictly within the mine's own back footprint
+                    // so it never overlaps any adjacent pasture or town).
+                    if is_mine {
+                        let has_mtn_behind = [(-1i32, -1i32), (-1, 0), (0, -1)].iter().any(|&(dx, dy)| {
                             let (nx, ny) = (tx as i32 + dx, ty as i32 + dy);
                             (nx as u32) < MAP_DIM as u32
                                 && (ny as u32) < MAP_DIM as u32
-                                && is_woodland(map, ny as usize * MAP_DIM + nx as usize)
+                                && is_mountain(map, ny as usize * MAP_DIM + nx as usize)
                         });
-                        if !has_adj_forest {
-                            for (k, &(ox, oy, tcell, tsz)) in [
-                                (-0.65_f32, -0.52_f32, 0usize, 38.0_f32),
-                                (-0.18, -0.72, 1, 42.0),
-                                (0.34, -0.62, 2, 36.0),
-                            ]
-                            .iter()
-                            .enumerate()
-                            {
-                                let (tcx, tcy) = to_pix(tx as f32 + ox, ty as f32 + oy);
-                                let ts = tsz * s;
-                                push_if_visible(Prop {
-                                    atlas: PropAtlas::Forest,
-                                    cell: tcell,
-                                    cx: tcx,
-                                    foot_y: tcy + 6.0 * s,
-                                    w: ts,
-                                    h: ts,
-                                    tint: [0.98, 1.02, 0.96],
-                                    snow: snow_amt * 0.92,
-                                    flip_x: (k & 1) != 0,
-                                    shadow: tree_shadow,
-                                });
-                            }
+                        if !has_mtn_behind {
+                            let mh = (if far { 22.0 } else { 42.0 }) * zoom_s * s;
+                            push_if_visible(Prop {
+                                atlas: PropAtlas::Mountains,
+                                cell: 2,
+                                cx: cx + 2.0 * zoom_s * s,
+                                foot_y: cy + 3.0 * zoom_s * s,
+                                w: mh * 1.28,
+                                h: mh,
+                                tint: if season == 2 { [1.03, 0.98, 0.92] } else { [1.0, 1.0, 1.0] },
+                                snow: snow_amt * 0.82,
+                                flip_x: false,
+                                shadow: mtn_shadow,
+                            });
                         }
                     }
                     push_if_visible(Prop {
                         atlas,
                         cell,
                         cx,
-                        foot_y: cy + (if is_quarry { 17.0 } else { 10.0 }) * zoom_s * s,
+                        foot_y: cy + (if is_quarry { 13.0 } else if is_mine { 9.0 } else { 6.0 }) * zoom_s * s,
                         w: sz,
                         h: sz,
                         tint: if wrecked {

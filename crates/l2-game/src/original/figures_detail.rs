@@ -31,8 +31,11 @@ use super::art_pack;
 
 const W: usize = 64;
 const H: usize = 64;
+const MAP_W: usize = 36;
+const MAP_H: usize = 36;
 const CELL: usize = 128;
 const CACHE: usize = 2048;
+const MAP_CACHE: usize = 512;
 type Rgb = [u8; 3];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,6 +56,7 @@ struct Entry {
 
 thread_local! {
     static ATLAS: RefCell<[Option<Entry>; CACHE]> = const { RefCell::new([const { None }; CACHE]) };
+    static MAP_ATLAS: RefCell<[Option<Entry>; MAP_CACHE]> = const { RefCell::new([const { None }; MAP_CACHE]) };
 }
 
 /// Quantize a `(dx, dy)` vector to 16 crisp compass directions (0=E, 4=S, 8=W, 12=N).
@@ -153,7 +157,7 @@ pub(crate) fn draw_troop(
     draw_cached_clipped(canvas, key, x - 16, y - 24, FIELD_CLIP);
 }
 
-/// Draw a high-res troop sprite clipped to a custom viewport (used for campaign map armies).
+/// Draw a full-scale high-res troop sprite clipped to a custom viewport (used by skirmish/UI panels).
 pub(crate) fn draw_map_troop(
     canvas: &mut Canvas,
     troop: Troop,
@@ -171,15 +175,47 @@ pub(crate) fn draw_map_troop(
         5 => Colour::Blue,
         _ => Colour::White,
     };
+    let moving = phase != 0;
     let key = Key {
         troop,
         team,
         aim16: facing_to_aim16(facing),
-        motion: 1,
-        step: phase % 8,
+        motion: if moving { 1 } else { 0 },
+        step: if moving { phase % 8 } else { 0 },
         combo: 0,
     };
     draw_cached_clipped(canvas, key, cx - 32, cy - 46, clip);
+}
+
+/// Draw a campaign-map miniature troop sprite (proportionally scaled to map tiles & buildings),
+/// standing completely still (`motion = 0, step = 0`) when stationary and marching only when moving.
+pub(crate) fn draw_map_troop_posed(
+    canvas: &mut Canvas,
+    troop: Troop,
+    shield: u8,
+    facing: u8,
+    moving: bool,
+    phase: u8,
+    (cx, cy): (i32, i32),
+    clip: Clip,
+) {
+    let team = match shield {
+        1 => Colour::Red,
+        2 => Colour::Yellow,
+        3 => Colour::Black,
+        4 => Colour::Purple,
+        5 => Colour::Blue,
+        _ => Colour::White,
+    };
+    let key = Key {
+        troop,
+        team,
+        aim16: facing_to_aim16(facing),
+        motion: if moving { 1 } else { 0 },
+        step: if moving { phase % 8 } else { 0 },
+        combo: 0,
+    };
+    draw_cached_mini_clipped(canvas, key, cx - 18, cy - 27, clip);
 }
 
 #[cfg(test)]
@@ -244,6 +280,112 @@ pub(crate) fn draw_action_preview(
         combo: 0,
     };
     draw_cached_clipped(canvas, key, cx - 32, cy - 46, clip);
+}
+
+fn downsample_pixmap(src: &Pixmap, dst: &mut Pixmap) {
+    let sw = src.width() as usize;
+    let sh = src.height() as usize;
+    let dw = dst.width() as usize;
+    let dh = dst.height() as usize;
+    let sdata = src.data();
+    let ddata = dst.data_mut();
+    let sx_scale = sw as f32 / dw as f32;
+    let sy_scale = sh as f32 / dh as f32;
+    for dy in 0..dh {
+        let sy0 = dy as f32 * sy_scale;
+        let sy1 = (dy + 1) as f32 * sy_scale;
+        let iy_min = (sy0.floor() as usize).min(sh - 1);
+        let iy_max = (sy1.ceil() as usize).min(sh);
+        for dx in 0..dw {
+            let sx0 = dx as f32 * sx_scale;
+            let sx1 = (dx + 1) as f32 * sx_scale;
+            let ix_min = (sx0.floor() as usize).min(sw - 1);
+            let ix_max = (sx1.ceil() as usize).min(sw);
+            let mut acc = [0.0f32; 4];
+            let mut wsum = 0.0f32;
+            for iy in iy_min..iy_max {
+                let wy = (sy1.min((iy + 1) as f32) - sy0.max(iy as f32)).max(0.0);
+                let row = iy * sw;
+                for ix in ix_min..ix_max {
+                    let wx = (sx1.min((ix + 1) as f32) - sx0.max(ix as f32)).max(0.0);
+                    let w = wx * wy;
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    let o = (row + ix) * 4;
+                    acc[0] += f32::from(sdata[o]) * w;
+                    acc[1] += f32::from(sdata[o + 1]) * w;
+                    acc[2] += f32::from(sdata[o + 2]) * w;
+                    acc[3] += f32::from(sdata[o + 3]) * w;
+                    wsum += w;
+                }
+            }
+            let out = (dy * dw + dx) * 4;
+            if wsum > 0.0 {
+                let inv = 1.0 / wsum;
+                let a = (acc[3] * inv).round().clamp(0.0, 255.0) as u8;
+                ddata[out] = (acc[0] * inv).round().clamp(0.0, f32::from(a)) as u8;
+                ddata[out + 1] = (acc[1] * inv).round().clamp(0.0, f32::from(a)) as u8;
+                ddata[out + 2] = (acc[2] * inv).round().clamp(0.0, f32::from(a)) as u8;
+                ddata[out + 3] = a;
+            } else {
+                ddata[out..out + 4].fill(0);
+            }
+        }
+    }
+}
+
+fn draw_cached_mini_clipped(canvas: &mut Canvas, key: Key, ox: i32, oy: i32, clip: Clip) {
+    if !canvas.has_detail() {
+        return;
+    }
+    let slot = (key.troop as usize * 1021
+        ^ key.team as usize * 6791
+        ^ key.aim16 as usize * 31
+        ^ key.motion as usize * 389
+        ^ key.step as usize * 131
+        ^ key.combo as usize * 53)
+        & (MAP_CACHE - 1);
+    MAP_ATLAS.with_borrow_mut(|map_atlas| {
+        let entry = &mut map_atlas[slot];
+        let needs_build = match entry {
+            Some(prior) => prior.key != key,
+            None => true,
+        };
+        if needs_build {
+            let full_slot = (key.troop as usize * 1021
+                ^ key.team as usize * 6791
+                ^ key.aim16 as usize * 31
+                ^ key.motion as usize * 389
+                ^ key.step as usize * 131
+                ^ key.combo as usize * 53)
+                & (CACHE - 1);
+            ATLAS.with_borrow_mut(|atlas| {
+                let full_entry = &mut atlas[full_slot];
+                if let Some(prior) = full_entry {
+                    if prior.key != key {
+                        prior.pic.data_mut().fill(0);
+                        paint(&mut prior.pic, key);
+                        prior.key = key;
+                    }
+                } else {
+                    let mut pic = Pixmap::new((W * SCALE) as u32, (H * SCALE) as u32).unwrap();
+                    paint(&mut pic, key);
+                    *full_entry = Some(Entry { key, pic });
+                }
+                let src = &full_entry.as_ref().unwrap().pic;
+                if let Some(prior) = entry {
+                    downsample_pixmap(src, &mut prior.pic);
+                    prior.key = key;
+                } else {
+                    let mut mini = Pixmap::new((MAP_W * SCALE) as u32, (MAP_H * SCALE) as u32).unwrap();
+                    downsample_pixmap(src, &mut mini);
+                    *entry = Some(Entry { key, pic: mini });
+                }
+            });
+        }
+        canvas.blit_detail(entry.as_ref().unwrap().pic.data(), MAP_W * SCALE, ox, oy, clip);
+    });
 }
 
 fn draw_cached_clipped(canvas: &mut Canvas, key: Key, ox: i32, oy: i32, clip: Clip) {
@@ -1901,4 +2043,30 @@ fn shadow(p: &mut Pixmap, (x, y): (f32, f32), (rx, ry): (f32, f32)) {
     let transform = Transform::from_row(rx, 0.0, 0.0, ry, x, y)
         .post_concat(Transform::from_scale(SCALE as f32, SCALE as f32));
     p.fill_path(&path, &paint, FillRule::Winding, transform, None);
+}
+
+#[cfg(test)]
+mod map_army_tests {
+    use super::*;
+
+    #[test]
+    fn campaign_map_soldier_stands_still_when_stationary_and_marches_when_moving() {
+        let clip = Clip { x0: 0, y0: 0, x1: 96, y1: 96 };
+        let pal = l2_formats::Palette::from_entries([[0, 0, 0]; 256]);
+        let render = |moving: bool, phase: u8| -> Vec<u8> {
+            let mut canvas = Canvas::new(96, 96);
+            canvas.enable_detail();
+            draw_map_troop_posed(&mut canvas, Troop::Swordsmen, 1, 3, moving, phase, (48, 56), clip);
+            let mut rgba = vec![0u8; 96 * SCALE * 96 * SCALE * 4];
+            canvas.to_rgba_at(&pal, SCALE, &mut rgba);
+            rgba
+        };
+        let still_0 = render(false, 0);
+        let still_5 = render(false, 5);
+        let march_2 = render(true, 2);
+        let march_6 = render(true, 6);
+        assert_eq!(still_0, still_5, "stationary campaign army must be pixel-identical across tick phases");
+        assert_ne!(still_0, march_2, "moving campaign army must switch to marching stride");
+        assert_ne!(march_2, march_6, "moving campaign army must animate across stride phases");
+    }
 }

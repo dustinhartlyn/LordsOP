@@ -44,15 +44,15 @@ pub(crate) fn draw_units(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ctx, cli
         {
             let (ax, ay) = campaign::unit_anchor(screen.view, &screen.zoom, tile);
             let centre = (ax + sprite.walk.0 + sprite.nudge.0, ay + sprite.walk.1 + sprite.nudge.1);
-            super::detail::army(
-                canvas,
-                centre,
-                unit.shield,
-                unit.kind == l2_kingdom::UnitKind::PeasantMob,
-                unit.facing,
-                screen.flag_phase,
-                clip,
-            );
+            let moving = unit.moving || unit.sub_tile > 0;
+            let walk_phase = if unit.sub_tile > 0 {
+                ((unit.sub_tile as usize) / 2) as u8
+            } else if unit.moving {
+                (sprite.frame & 7) as u8
+            } else {
+                0
+            };
+            super::detail::army(canvas, centre, unit, moving, walk_phase, clip);
             true
         } else if canvas.has_detail() && screen.zoom.set != 0 {
             if matches!(unit.kind, l2_kingdom::UnitKind::Merchant | l2_kingdom::UnitKind::Transport) {
@@ -84,8 +84,8 @@ pub(crate) fn draw_units(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ctx, cli
         if let (true, Some((frame, at))) = (drawn, banner) {
             if canvas.has_detail() && screen.zoom.set == 0 {
                 let (ax, ay) = campaign::unit_anchor(screen.view, &screen.zoom, tile);
-                let bx = ax + sprite.walk.0 + sprite.nudge.0 + 4;
-                let by = ay + sprite.walk.1 + sprite.nudge.1 - 38;
+                let bx = ax + sprite.walk.0 + sprite.nudge.0 + 5;
+                let by = ay + sprite.walk.1 + sprite.nudge.1 - 24;
                 let f = if unit.kind == l2_kingdom::UnitKind::Army {
                     frame
                 } else {

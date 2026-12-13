@@ -150,16 +150,100 @@ impl Screen for RaiseArmyScreen {
         let x = pen.eng(canvas, GROUP, RAISING_IN, RACK_X, b - 8, font::TEXT);
         pen.eng(canvas, COUNTY_NAMES, county_name_index(ctx, self.county), x, b - 8, font::TEXT);
 
-        let well = Rect::new(WELL_X, b + 0x28, WELL_W, WELL_H);
-        shell::inset_rect(canvas, well.x, well.y, well.w, well.h);
-        let knob = if ctx.assets.is_original() && canvas.has_detail() {
-            pen.system_frame(canvas, SLIDER_LEFT_ICON, 0x80, b + 0x10);
-            pen.system_frame(canvas, SLIDER_LEFT_ARROW, 0xB9, b + 0x21);
-            pen.system_frame(canvas, SLIDER_RIGHT_ARROW, 0x132, b + 0x21);
-            pen.system_frame(canvas, SLIDER_RIGHT_ICON, 0x145, b + 0x10);
-            pen.system_frame(canvas, SLIDER_KNOB, SLIDER_X + levy.percent, b + 0x1A)
+        let county = ctx.game.kingdom.counties.get(self.county as usize);
+        let population = county.map_or(0, |c| c.population);
+        let happiness = county.map_or(0, |c| c.happiness);
+        let body = shell::Face::Body;
+
+        if ctx.assets.is_original() && canvas.has_detail() {
+            // Visually aligned personnel slider: icons, < / > arrows, recessed track groove,
+            // golden fill bar, and vertical knob ALL centered on one exact horizontal centerline `cy`.
+            let cy = b + 41;
+            let track_x = 196;
+            let track_w = 110;
+            let knob_cx = track_x + 5 + levy.percent.clamp(0, 100);
+
+            // Left icon (Peasants remaining) & Right icon (Soldiers levied), 28x28 centered on `cy`
+            crate::original::ui_chrome::icon_badge(canvas, 128, cy - 14, 28, 28, 9);
+            crate::original::ui_chrome::icon_badge(canvas, 336, cy - 14, 28, 28, 7);
+
+            // Left (<) and Right (>) 18x18 step arrows centered on `cy`, clear of the track & knob
+            crate::original::ui_chrome::panel(
+                canvas,
+                174,
+                cy - 9,
+                18,
+                18,
+                crate::original::ui_chrome::Surface::Bronze,
+                crate::original::ui_chrome::Border::Gold,
+            );
+            crate::original::ui_chrome::panel(
+                canvas,
+                309,
+                cy - 9,
+                18,
+                18,
+                crate::original::ui_chrome::Surface::Bronze,
+                crate::original::ui_chrome::Border::Gold,
+            );
+            pen.body_centred(canvas, 174, cy - 6, 18, "<", font::HIGHLIGHT);
+            pen.body_centred(canvas, 309, cy - 6, 18, ">", font::HIGHLIGHT);
+
+            // Recessed horizontal track groove (6px tall, centered on `cy`) + warm gold fill
+            crate::original::ui_chrome::panel(
+                canvas,
+                track_x,
+                cy - 3,
+                track_w,
+                6,
+                crate::original::ui_chrome::Surface::DarkOak,
+                crate::original::ui_chrome::Border::Bevel,
+            );
+            let fill_w = (knob_cx - (track_x + 2)).clamp(0, track_w - 4);
+            if fill_w > 0 {
+                crate::original::ui_chrome::rule(
+                    canvas,
+                    track_x + 2,
+                    cy - 1,
+                    fill_w,
+                    2,
+                    [224, 182, 92, 245],
+                );
+            }
+
+            // Vertical gilded slider knob (10x20) DEAD-CENTERED on `cy` (`cy - 10..cy + 10`)
+            crate::original::ui_chrome::panel(
+                canvas,
+                knob_cx - 5,
+                cy - 10,
+                10,
+                20,
+                crate::original::ui_chrome::Surface::Gold,
+                crate::original::ui_chrome::Border::Bevel,
+            );
+            crate::original::ui_chrome::rule(
+                canvas,
+                knob_cx,
+                cy - 6,
+                1,
+                12,
+                [52, 34, 16, 210],
+            );
+
+            // Counts cleanly centered directly beneath each 28x28 icon
+            pen.body_centred(canvas, 118, cy + 20, 48, &format!("{}", population - levy.men), font::TEXT);
+            pen.body_centred(
+                canvas,
+                326,
+                cy + 20,
+                48,
+                &format!("{}", levy.men),
+                if levy.men > 0 { font::HIGHLIGHT } else { font::TEXT },
+            );
         } else {
-            match ctx.assets.chrome.as_ref() {
+            let well = Rect::new(WELL_X, b + 0x28, WELL_W, WELL_H);
+            shell::inset_rect(canvas, well.x, well.y, well.w, well.h);
+            let knob = match ctx.assets.chrome.as_ref() {
                 Some(c) => {
                     c.draw_system(canvas, SLIDER_LEFT_ICON, 0x80, b + 0x10);
                     c.draw_system(canvas, SLIDER_LEFT_ARROW, 0xB9, b + 0x21);
@@ -168,19 +252,14 @@ impl Screen for RaiseArmyScreen {
                     c.draw_system(canvas, SLIDER_KNOB, SLIDER_X + levy.percent, b + 0x1A)
                 }
                 None => false,
+            };
+            if !knob {
+                canvas.fill_rect(SLIDER_X + levy.percent, b + 0x1A, 3, 22, ink.highlight);
             }
-        };
-        if !knob {
-            canvas.fill_rect(SLIDER_X + levy.percent, b + 0x1A, 3, 22, ink.highlight);
+            // `Ui_DrawNumber(…, '@', &DAT_004D40B0 | &DAT_004D40B4, …)`, both NUL. **[V]**
+            pen.number_in(body, canvas, 0x80, b + 0x44, population - levy.men, '@', "", font::TEXT);
+            pen.number_in(body, canvas, 0x145, b + 0x44, levy.men, '@', "", font::TEXT);
         }
-
-        let county = ctx.game.kingdom.counties.get(self.county as usize);
-        let population = county.map_or(0, |c| c.population);
-        let happiness = county.map_or(0, |c| c.happiness);
-        // `Ui_DrawNumber(…, '@', &DAT_004D40B0 | &DAT_004D40B4, …)`, both NUL. **[V]**
-        let body = shell::Face::Body;
-        pen.number_in(body, canvas, 0x80, b + 0x44, population - levy.men, '@', "", font::TEXT);
-        pen.number_in(body, canvas, 0x145, b + 0x44, levy.men, '@', "", font::TEXT);
 
         let y = rack_row(on);
         let realm = &ctx.game.kingdom.realms[ctx.game.player as usize];

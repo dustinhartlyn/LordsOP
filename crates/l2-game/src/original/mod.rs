@@ -21,7 +21,7 @@ pub(crate) fn pictures(_palette: &l2_formats::Palette) -> Vec<l2_formats::cursor
 }
 pub(crate) use data_sheets::tableau_rect;
 pub(crate) use field_detail::draw_field_detail;
-pub(crate) use figures_detail::{draw_map_troop, draw_troop};
+pub(crate) use figures_detail::{draw_map_troop, draw_map_troop_posed, draw_troop};
 pub(crate) use siege_engines_detail::draw_siege_engine;
 pub(crate) use gateway_detail::{
     draw_gateway, draw_gateway_button, draw_gateway_mark, draw_menu_frame, draw_shield,
