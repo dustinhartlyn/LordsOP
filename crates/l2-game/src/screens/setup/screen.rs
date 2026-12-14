@@ -113,6 +113,8 @@ pub struct SetupScreen {
     pub(crate) load_list_hit: bool,
     /// Native standalone mode uses the single unified Skirmish screen directly.
     pub(crate) native_skirmish: bool,
+    /// Page navigation history so `Esc` always returns cleanly to the previous menu.
+    pub(crate) page_history: Vec<SetupPage>,
 }
 
 impl SetupScreen {

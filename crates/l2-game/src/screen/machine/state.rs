@@ -134,6 +134,19 @@ impl Machine {
             && !matches!(self.top_id(), Some(ScreenId::NetHalt | ScreenId::NetWait))
             && self.ids().iter().any(|id| matches!(id, ScreenId::Campaign | ScreenId::Battlefield))
         {
+            // In standalone native mode, pressing Escape inside an in-game overlay menu closes
+            // that menu cleanly (returning to the previous screen); pressing Escape on the
+            // Campaign map or Battlefield itself opens the Quit confirmation box.
+            if ctx.assets.has_native_art()
+                && !matches!(self.top_id(), Some(ScreenId::Campaign | ScreenId::Battlefield))
+            {
+                if self.stack.len() > 1 {
+                    self.stack.pop();
+                    self.dirty = true;
+                    self.trace_screen(ctx.game);
+                }
+                return;
+            }
             // C257: FUN_0043441C's network arm leaves the game; ours asks first.
             let ask = if ctx.game.net.lockstep {
                 ScreenId::Leave

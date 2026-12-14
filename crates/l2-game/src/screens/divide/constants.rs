@@ -99,6 +99,45 @@ pub const SPLIT_CROSS: Rect = Rect::new(336, 420, 32, 32);
 
 pub const TICK_INDEX: usize = (MERC_ROW + 1) * 2;
 
+/// Native standalone Divide Army button strip per row: `[<<, -, +, >>]` matching Skirmish setup!
+/// - col 0 (`<<`): Remove all from divided army back to original
+/// - col 1 (`-`):  Remove 1 from divided army back to original (repeatable while held)
+/// - col 2 (`+`):  Add 1 from original to divided army (repeatable while held)
+/// - col 3 (`>>`): Add all from original to divided army
+pub const NATIVE_BTN_SIZE: i32 = 20;
+pub const NATIVE_BTN_X: [i32; 4] = [216, 240, 264, 288];
+pub const NATIVE_TICK_INDEX: usize = (MERC_ROW + 1) * 4;
+
+pub fn native_row_button(row: usize, col: usize) -> Rect {
+    Rect::new(NATIVE_BTN_X[col], row_y(row) - 4, NATIVE_BTN_SIZE, NATIVE_BTN_SIZE)
+}
+
+pub fn native_widgets() -> Vec<Widget> {
+    let mut out = Vec::with_capacity(NATIVE_TICK_INDEX + 2);
+    for row in 0..=MERC_ROW {
+        // << (Remove all), - (Remove 1), + (Add 1), >> (Add all)
+        out.push(Widget::new(
+            native_row_button(row, 0),
+            crate::arm!("0x00437D65/divide-to-parent", Repeat),
+        ));
+        out.push(Widget::new(
+            native_row_button(row, 1),
+            crate::arm!("0x00437D65/divide-to-parent", Repeat),
+        ));
+        out.push(Widget::new(
+            native_row_button(row, 2),
+            crate::arm!("0x00437E9E/divide-to-daughter", Repeat),
+        ));
+        out.push(Widget::new(
+            native_row_button(row, 3),
+            crate::arm!("0x00437E9E/divide-to-daughter", Repeat),
+        ));
+    }
+    out.push(Widget::new(SPLIT_TICK, crate::arm!("0x00437AFB/divide-confirm", Delayed)));
+    out.push(Widget::new(SPLIT_CROSS, crate::arm!("0x00437AFB/divide-cancel", Delayed)));
+    out
+}
+
 /// **`g_splitWidgets` (`0x004DD388`) as a table, with the kind byte each record
 /// carries.**
 ///

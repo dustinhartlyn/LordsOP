@@ -75,19 +75,32 @@ impl DivideScreen {
     }
 
     pub(crate) fn fire(&mut self, ctx: &mut Ctx, widget: usize) -> Transition {
-        match widget {
-            // **`SplitScreen_ToParent` (`0x00437D65`) and
-            // `SplitScreen_ToDaughter` (`0x00437E9E`)** — sixteen widgets in
-            // eight rows, `g_uiHotspotId` carrying the slot. Row 7 is the
-// mercenary band and swaps whole, in the
-            // function itself. The four arms are declared on [`widgets`].
-            i if i < TICK_INDEX => {
-                // SplitScreen_ToParent 0x00437D65: one man per call; kind 4 repeats.
-                self.move_men(i / 2, i % 2 == 0, 1);
-                Transition::Stay
+        if ctx.assets.has_native_art() {
+            match widget {
+                i if i < NATIVE_TICK_INDEX => {
+                    let row = i / 4;
+                    let col = i % 4;
+                    match col {
+                        0 => self.move_men(row, false, i32::MAX), // << Remove all from divided army
+                        1 => self.move_men(row, false, 1),        // -  Remove 1 from divided army
+                        2 => self.move_men(row, true, 1),         // +  Add 1 to divided army
+                        _ => self.move_men(row, true, i32::MAX),  // >> Add all to divided army
+                    }
+                    Transition::Stay
+                }
+                NATIVE_TICK_INDEX => self.split(ctx),
+                _ => Transition::Pop,
             }
-            TICK_INDEX => self.split(ctx),
-            _ => Transition::Pop,
+        } else {
+            match widget {
+                // Legacy widget table for non-native tests (`0x004DD388`).
+                i if i < TICK_INDEX => {
+                    self.move_men(i / 2, i % 2 == 0, 1);
+                    Transition::Stay
+                }
+                TICK_INDEX => self.split(ctx),
+                _ => Transition::Pop,
+            }
         }
     }
 
@@ -224,28 +237,22 @@ impl Screen for DivideScreen {
             let read = Ctx { game: ctx.game, assets: ctx.assets };
             self.seed(&read);
         }
+        let active_widgets = if ctx.assets.has_native_art() {
+            native_widgets()
+        } else {
+            widgets()
+        };
         match event {
             // arm: 0x0042FF10/back-one-rather-than-to-the-map right-release
-            Event::RightClick { .. } => Transition::Pop,
-            // **A double click is a press to all eighteen**, because every one
-            // is `Widget_Test` kind 4 or 5 and both guards read
-            // `g_mouseLeftPressed || g_mouseLeftDoubleClick`: a stepper steps
-            // once more and does not repeat, the tick or cross restarts its
-            // twenty frames. Nothing else on `0x11` answers one — the corner is
-            // `Ui_OkButtonClicked`, a release, and the minimap epilogue is
-            // guarded by `g_mouseLeftPressed`. `[V]` This screen dropped it.
-            Event::Click { .. } | Event::DoubleClick { .. } => match self.press.event(&widgets(), event) {
-                Some(i) => self.fire(ctx, i),
-                None => Transition::Stay,
-            },
+            Event::RightClick { .. } | Event::KeyDown(Key::Escape) => Transition::Pop,
+            Event::Click { .. } | Event::DoubleClick { .. } => {
+                match self.press.event(&active_widgets, event) {
+                    Some(i) => self.fire(ctx, i),
+                    None => Transition::Stay,
+                }
+            }
             Event::Release { x, y } => {
                 self.press.release();
-                // **On the RELEASE**, which is the whole of `Ui_OkButtonClicked`
-                // (`0x0040E7E4`): `if (g_mouseLeftReleased == 0) return 0;` and
-                // then a 24 x 24 box. `Screen_FrameInput` calls it twenty-six
-                // times, so it is the single most-used way out of anything in
-                // the game, and every one of ours answered on the press.
-                //
                 // arm: 0x0040E7E4/divide-ok left-release
                 if OK.contains(x, y) {
                     return Transition::Pop;
@@ -253,7 +260,7 @@ impl Screen for DivideScreen {
                 Transition::Stay
             }
             Event::Pointer { .. } | Event::PointerLeft => {
-                let fired = self.press.event(&widgets(), event);
+                let fired = self.press.event(&active_widgets, event);
                 debug_assert!(fired.is_none(), "no divide widget is a release widget");
                 Transition::Stay
             }
@@ -283,6 +290,27 @@ impl Screen for DivideScreen {
         // primitive has none.
         let well = rows_well();
         pen.box_interior(canvas, well.x, well.y, ROWS_WELL_COLS, ROWS_WELL_ROWS);
+        let native = ctx.assets.has_native_art() && canvas.has_detail();
+        if native {
+            pen.body(canvas, 28, 108, "Troop", font::HIGHLIGHT);
+            pen.body_centred(canvas, 144, 108, 66, "Original", font::HIGHLIGHT);
+            pen.body_centred(canvas, 214, 108, 98, "Split", font::HIGHLIGHT);
+            pen.body_centred(canvas, 336, 108, 86, "Divided", font::HIGHLIGHT);
+        }
+
+        let draw_native_strip = |canvas: &mut Canvas, row: usize, left: i32, right: i32| {
+            // [col 3 = <<, col 1 = -, col 0 = +, col 2 = >>] identical to Skirmish setup!
+            let specs = [
+                (0usize, 3usize, right > 0), // << Remove all from divided army
+                (1usize, 1usize, right > 0), // -  Remove 1 from divided army
+                (2usize, 0usize, left > 0),  // +  Add 1 to divided army
+                (3usize, 2usize, left > 0),  // >> Add all to divided army
+            ];
+            for (slot, btn_col, enabled) in specs {
+                let r = native_row_button(row, slot);
+                crate::original::draw_count_button(canvas, r.x, r.y, NATIVE_BTN_SIZE, btn_col, enabled);
+            }
+        };
 
         let band = self.basket.mercenaries;
         for (row, troop) in ALL_TROOP_TYPES.iter().enumerate() {
@@ -292,12 +320,22 @@ impl Screen for DivideScreen {
             let noun = ctx.assets.shell.text(NOUN_GROUP, NOUN_BASE + row * 2 + 1).to_string();
             let label = if noun.is_empty() { format!("{}s", troop.name()) } else { noun };
             pen.body(canvas, NOUN_X, y, &label, font::TEXT);
-            arrows(&pen, canvas, row, &self.press);
-            // `Ui_DrawNumber(…, '@', &DAT_004D40E8 | &DAT_004D40EC, 0xD8 | 0x188,
-            // …)`: every number on this screen is `'@'` with a NUL suffix —
-            // eight call sites, eight NULs, read out of the image. **[V]**
-            pen.number_in(Face::Body, canvas, PARENT_NUMBER_X, y, left, '@', "", font::TEXT);
-            pen.number_in(Face::Body, canvas, DAUGHTER_NUMBER_X, y, right, '@', "", font::TEXT);
+            if native {
+                pen.body_centred(canvas, 144, y, 66, &left.to_string(), font::TEXT);
+                draw_native_strip(canvas, row, left, right);
+                pen.body_centred(
+                    canvas,
+                    336,
+                    y,
+                    86,
+                    &right.to_string(),
+                    if right > 0 { font::HIGHLIGHT } else { font::TEXT },
+                );
+            } else {
+                arrows(&pen, canvas, row, &self.press);
+                pen.number_in(Face::Body, canvas, PARENT_NUMBER_X, y, left, '@', "", font::TEXT);
+                pen.number_in(Face::Body, canvas, DAUGHTER_NUMBER_X, y, right, '@', "", font::TEXT);
+            }
         }
 
         if let Some(m) = band {
@@ -322,31 +360,44 @@ impl Screen for DivideScreen {
             } else {
                 (m.men(), 0)
             };
-            arrows(&pen, canvas, MERC_ROW, &self.press);
-            pen.number_in(Face::Body, canvas, PARENT_NUMBER_X, y, left, '@', "", font::TEXT);
-            pen.number_in(Face::Body, canvas, DAUGHTER_NUMBER_X, y, right, '@', "", font::TEXT);
+            if native {
+                pen.body_centred(canvas, 144, y, 66, &left.to_string(), font::TEXT);
+                draw_native_strip(canvas, MERC_ROW, left, right);
+                pen.body_centred(
+                    canvas,
+                    336,
+                    y,
+                    86,
+                    &right.to_string(),
+                    if right > 0 { font::HIGHLIGHT } else { font::TEXT },
+                );
+            } else {
+                arrows(&pen, canvas, MERC_ROW, &self.press);
+                pen.number_in(Face::Body, canvas, PARENT_NUMBER_X, y, left, '@', "", font::TEXT);
+                pen.number_in(Face::Body, canvas, DAUGHTER_NUMBER_X, y, right, '@', "", font::TEXT);
+            }
         }
 
         let ty = totals_y(band.is_some());
         let total = ctx.assets.shell.text(NOUN_GROUP, TOTAL_MEN_NOUN).to_string();
         let total = if total.is_empty() { "Total men".to_string() } else { total };
         pen.body(canvas, NOUN_X, ty, &total, font::TEXT);
-        // `Ui_DrawNumber(DAT_00554468, '@', …, 0xD8, y)` and
-        // `Ui_DrawNumber(DAT_00554040, '@', …, 0x188, y)` — both in the body
-        // face at colour `0x3F`. **The daughter's total used to be two
-        // identical `text::draw_right` calls in our 5 × 7 debug font**, in the
-        // highlight ink and right-aligned to a column of ours; nothing in
-        // `Screen_SplitArmyRows` draws it that way.
         let (parent, daughter) = (self.basket.parent_total(), self.basket.daughter_total());
-        pen.number_in(Face::Body, canvas, PARENT_NUMBER_X, ty, parent, '@', "", font::TEXT);
-        pen.number_in(Face::Body, canvas, DAUGHTER_NUMBER_X, ty, daughter, '@', "", font::TEXT);
+        if native {
+            pen.body_centred(canvas, 144, ty, 66, &parent.to_string(), font::HIGHLIGHT);
+            pen.body_centred(canvas, 336, ty, 86, &daughter.to_string(), font::HIGHLIGHT);
+        } else {
+            pen.number_in(Face::Body, canvas, PARENT_NUMBER_X, ty, parent, '@', "", font::TEXT);
+            pen.number_in(Face::Body, canvas, DAUGHTER_NUMBER_X, ty, daughter, '@', "", font::TEXT);
+        }
 
         if !pen.system_frame(canvas, OK_FRAME, OK.x, OK.y) {
             widget::frame(canvas, OK, ink.border);
         }
 
-        let tick = if self.press.is_pressed(TICK_INDEX) { 30 } else { 29 };
-        let cross = if self.press.is_pressed(TICK_INDEX + 1) { 32 } else { 31 };
+        let tick_idx = if native { NATIVE_TICK_INDEX } else { TICK_INDEX };
+        let tick = if self.press.is_pressed(tick_idx) { 30 } else { 29 };
+        let cross = if self.press.is_pressed(tick_idx + 1) { 32 } else { 31 };
         if !pen.system_frame(canvas, tick, SPLIT_TICK.x, SPLIT_TICK.y) {
             widget::frame(canvas, SPLIT_TICK, ink.highlight);
         }

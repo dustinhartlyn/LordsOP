@@ -159,12 +159,18 @@ impl SetupScreen {
             // arm: ours/setup-key-escape key
             Event::KeyDown(Key::Escape) => {
                 return match self.page {
-                    SetupPage::Title => Transition::Pop,
+                    SetupPage::Title => {
+                        if self.native_skirmish {
+                            Transition::Push(ScreenId::Confirm(crate::screens::confirm::Ask::Quit))
+                        } else {
+                            Transition::Pop
+                        }
+                    }
                     SetupPage::Dropdown => {
                         self.page = self.under;
                         Transition::Stay
                     }
-                    _ => self.go(SetupPage::Title),
+                    _ => self.go_back(),
                 };
             }
             Event::Pointer { x, y } => {

@@ -45,11 +45,21 @@ impl SetupScreen {
         if self.network {
             return self.open_lobby(ctx);
         }
-        let settings = self.options.commit(HUMAN_PLAYERS, ctx.game.kingdom.options.quirks);
+        let mut settings = self.options.commit(HUMAN_PLAYERS, ctx.game.kingdom.options.quirks);
         self.unhonoured = settings.unhonoured();
         let slot = self.map;
+        let campaign = if self.campaign {
+            settings.campaign = true;
+            let mut c = crate::victory::Campaign::new(self.track);
+            let idx = self.map_top + self.map_row;
+            c.map = (self.track.first_map() + idx)
+                .min(crate::victory::CAMPAIGN_LENGTH.saturating_sub(1));
+            Some(c)
+        } else {
+            None
+        };
         // FUN_004335F0 00430000.c:951 `Setup_StartGame(); DAT_0052afa4 = 1;` [V]
-        let t = self.new_game(ctx, slot, settings, None);
+        let t = self.new_game(ctx, slot, settings, campaign);
         latch_on_start(ctx, t)
     }
 

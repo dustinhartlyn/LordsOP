@@ -1125,14 +1125,57 @@ fn campaign_overhaul_maps_village_barracks_castles_ui() {
     // Verify all 44 original maps are imported and selectable in Custom Conquest!
     assert_eq!(assets.scenario_slots().len(), 44, "all 44 original campaign maps must be bundled");
 
-    // Verify clicking "Browse All 44 Imported Maps (Custom)" on SetupPage::Campaign opens Custom Conquest!
+    // Verify clicking "Additional Maps" on SetupPage::Campaign opens the enlarged SetupPage::Custom!
     {
         let mut ctx = Ctx { game: &mut setup_game, assets: &assets };
         camp_setup.handle(Event::Click { x: 390, y: 392 }, &mut ctx);
     }
-    assert_eq!(camp_setup.page(), SetupPage::Custom, "Browse All 44 Maps button must open Custom Conquest");
+    assert_eq!(camp_setup.page(), SetupPage::Custom, "Additional Maps button must open setup screen");
 
-    // Verify scrolling down via the visible [v] button (613, 219) and track page-down advances through all 44 maps!
+    // Verify ESC steps back to previous menu (Custom -> Campaign -> Options -> Title -> Quit Confirm)!
+    {
+        let mut ctx = Ctx { game: &mut setup_game, assets: &assets };
+        let t1 = camp_setup.handle(Event::KeyDown(l2_game::Key::Escape), &mut ctx);
+        assert_eq!(t1, Transition::Stay);
+        assert_eq!(camp_setup.page(), SetupPage::Campaign, "ESC from Custom must go back to Campaign (not Title!)");
+
+        // Clicking Classic Campaign (left button on Campaign page) must ALSO open SetupPage::Custom!
+        camp_setup.handle(Event::Click { x: 0x6E + 40, y: 0x74 + 10 }, &mut ctx);
+        assert_eq!(camp_setup.page(), SetupPage::Custom, "Selecting a campaign track must open the setup menu to adjust settings");
+    }
+    let px_campaign_setup = render_screen(&mut camp_setup, None, &mut setup_game);
+    {
+        let mut ctx = Ctx { game: &mut setup_game, assets: &assets };
+        // Verify 2-option toggle (option 0 = Advanced Farming) alternates immediately without opening Dropdown!
+        let before_af = camp_setup.options().get(0);
+        let (ox, oy, _) = l2_game::screens::setup::OPTION_CELLS[0];
+        camp_setup.handle(Event::Click { x: ox + 20, y: oy + 20 }, &mut ctx);
+        assert_eq!(camp_setup.page(), SetupPage::Custom, "2-option setting must NOT open dropdown menu");
+        assert_eq!(camp_setup.options().get(0), 1 - before_af, "clicking 2-option setting must alternate value");
+
+        // Verify >2-option setting (option 4 = Difficulty) DOES open Dropdown, and ESC closes it cleanly!
+        let (dx, dy, _) = l2_game::screens::setup::OPTION_CELLS[4];
+        camp_setup.handle(Event::Click { x: dx + 20, y: dy + 20 }, &mut ctx);
+        assert_eq!(camp_setup.page(), SetupPage::Dropdown, "4-option Difficulty must open dropdown");
+        camp_setup.handle(Event::KeyDown(l2_game::Key::Escape), &mut ctx);
+        assert_eq!(camp_setup.page(), SetupPage::Custom, "ESC from Dropdown must return to Custom");
+
+        // Walk all the way back via ESC: Custom -> Campaign -> Options -> Title -> Quit Confirm!
+        camp_setup.handle(Event::KeyDown(l2_game::Key::Escape), &mut ctx);
+        assert_eq!(camp_setup.page(), SetupPage::Campaign);
+        camp_setup.handle(Event::KeyDown(l2_game::Key::Escape), &mut ctx);
+        assert_eq!(camp_setup.page(), SetupPage::Options);
+        camp_setup.handle(Event::KeyDown(l2_game::Key::Escape), &mut ctx);
+        assert_eq!(camp_setup.page(), SetupPage::Title);
+        let t_quit = camp_setup.handle(Event::KeyDown(l2_game::Key::Escape), &mut ctx);
+        assert_eq!(
+            t_quit,
+            Transition::Push(ScreenId::Confirm(l2_game::screens::confirm::Ask::Quit)),
+            "ESC on Title/home screen must offer option to quit"
+        );
+    }
+
+    // Verify scrolling down via the enlarged 8-row list [v] button (614, 170) & track (614, 130) advances through all 44 maps!
     let mut custom_scroll = SetupScreen::new(SetupPage::Custom);
     {
         let mut ctx = Ctx { game: &mut setup_game, assets: &assets };
@@ -1141,13 +1184,13 @@ fn campaign_overhaul_maps_village_barracks_castles_ui() {
     let before_scroll = render_screen(&mut custom_scroll, None, &mut setup_game);
     {
         let mut ctx = Ctx { game: &mut setup_game, assets: &assets };
-        custom_scroll.handle(Event::Click { x: 613, y: 219 }, &mut ctx);
-        custom_scroll.handle(Event::Release { x: 613, y: 219 }, &mut ctx);
-        custom_scroll.handle(Event::Click { x: 613, y: 196 }, &mut ctx);
-        custom_scroll.handle(Event::Release { x: 613, y: 196 }, &mut ctx);
+        custom_scroll.handle(Event::Click { x: 614, y: 170 }, &mut ctx);
+        custom_scroll.handle(Event::Release { x: 614, y: 170 }, &mut ctx);
+        custom_scroll.handle(Event::Click { x: 614, y: 130 }, &mut ctx);
+        custom_scroll.handle(Event::Release { x: 614, y: 130 }, &mut ctx);
     }
     let after_scroll = render_screen(&mut custom_scroll, None, &mut setup_game);
-    assert_ne!(before_scroll, after_scroll, "scrolling Custom Conquest map list must reveal more maps & update minimap");
+    assert_ne!(before_scroll, after_scroll, "scrolling Additional Maps list must reveal more maps & update enlarged minimap");
 
     // 2. Live Campaign Map (verify facility occlusion fix + productivity sidebar + crisp bottom icons)
     let settings = l2_game::victory::Campaign::new(l2_game::victory::Track::First)
@@ -1396,6 +1439,105 @@ fn campaign_overhaul_maps_village_barracks_castles_ui() {
     let px_moving_army = render_screen(&mut q_map, None, &mut q_game);
     assert_ne!(px_quaintville_armies, px_moving_army, "moving army must animate marching stride");
 
+    // 8. Verify right-click Army info panel (3 distinct action icons + Disband confirmation!)
+    //    AND Divide Army screen (+ adds to divided army, - removes, <</>> remove/add all!)
+    let army_id = spawned_ids[1].expect("medium army spawned");
+    let mut army_info = l2_game::screens::info::InfoScreen::new(l2_game::screens::info::Target::Unit(army_id));
+    let px_army_info = render_screen(&mut army_info, Some(&mut q_map), &mut q_game);
+    // Verify the 3 army action icons (Move, Disband, Split) are pairwise visually distinct!
+    {
+        let bx = l2_game::screens::info::BUTTON_X;
+        let by = 2 * 16 + l2_game::screens::info::BUTTON_DY;
+        let region_hash = |rgba: &[u8], x0: i32, y0: i32, w: i32, h: i32| -> u64 {
+            let stride = 640 * scale * 4;
+            let mut acc: u64 = 0xcbf29ce484222325;
+            for dy in 0..(h as usize * scale) {
+                let py = y0 as usize * scale + dy;
+                let row = py * stride;
+                for dx in 0..(w as usize * scale) {
+                    let off = row + (x0 as usize * scale + dx) * 4;
+                    for &b in &rgba[off..off + 4] {
+                        acc ^= b as u64;
+                        acc = acc.wrapping_mul(0x100000001b3);
+                    }
+                }
+            }
+            acc
+        };
+        let h0 = region_hash(&px_army_info, bx[0], by, 36, 36);
+        let h1 = region_hash(&px_army_info, bx[1], by, 36, 36);
+        let h2 = region_hash(&px_army_info, bx[2], by, 36, 36);
+        assert_ne!(h0, h1, "Move and Disband army icons must be distinct");
+        assert_ne!(h1, h2, "Disband and Split army icons must be distinct");
+        assert_ne!(h0, h2, "Move and Split army icons must be distinct");
+
+        // Clicking Disband button MUST open Confirm(Ask::DisbandArmy(army_id)) instead of immediately deleting!
+        let t_disband = {
+            let mut ctx = Ctx { game: &mut q_game, assets: &assets };
+            army_info.handle(Event::Click { x: bx[1] + 18, y: by + 18 }, &mut ctx)
+        };
+        assert_eq!(
+            t_disband,
+            Transition::Push(ScreenId::Confirm(l2_game::screens::confirm::Ask::DisbandArmy(army_id))),
+            "clicking Disband must ask for confirmation before disbanding the army"
+        );
+        assert!(q_game.kingdom.campaign.units.get(army_id).is_some(), "army must still exist before confirming disband");
+    }
+
+    // Divide Army screen: verify + adds to divided army, >> adds all, - removes 1, << removes all!
+    let mut divide_scr = l2_game::screens::divide::DivideScreen::new(army_id);
+    {
+        let mut ctx = Ctx { game: &mut q_game, assets: &assets };
+        divide_scr.update(&mut ctx);
+        // Medium army has 240 Swordsmen (row 3) and 180 Pikemen (row 4).
+        let plus_r3 = l2_game::screens::divide::native_row_button(3, 2);
+        let add_all_r4 = l2_game::screens::divide::native_row_button(4, 3);
+        let minus_r3 = l2_game::screens::divide::native_row_button(3, 1);
+        let rem_all_r4 = l2_game::screens::divide::native_row_button(4, 0);
+
+        // Clicking + on row 3 (Swordsmen) must ADD 1 to daughter (divided army)!
+        divide_scr.handle(Event::Click { x: plus_r3.x + 10, y: plus_r3.y + 10 }, &mut ctx);
+        divide_scr.handle(Event::Release { x: plus_r3.x + 10, y: plus_r3.y + 10 }, &mut ctx);
+        assert_eq!(divide_scr.basket().daughter[3], 1, "clicking + must add troops to the divided army");
+        assert_eq!(divide_scr.basket().parent[3], 239);
+
+        // Clicking >> on row 4 (Pikemen) must move ALL 180 Pikemen to daughter!
+        divide_scr.handle(Event::Click { x: add_all_r4.x + 10, y: add_all_r4.y + 10 }, &mut ctx);
+        divide_scr.handle(Event::Release { x: add_all_r4.x + 10, y: add_all_r4.y + 10 }, &mut ctx);
+        assert_eq!(divide_scr.basket().daughter[4], 180, "clicking >> must add all troops of that type to divided army");
+        assert_eq!(divide_scr.basket().parent[4], 0);
+
+        // Clicking - on row 3 removes 1 back to original!
+        divide_scr.handle(Event::Click { x: minus_r3.x + 10, y: minus_r3.y + 10 }, &mut ctx);
+        divide_scr.handle(Event::Release { x: minus_r3.x + 10, y: minus_r3.y + 10 }, &mut ctx);
+        assert_eq!(divide_scr.basket().daughter[3], 0, "clicking - must remove 1 back to original");
+
+        // Clicking << on row 4 removes all back to original, then re-split half so screenshot looks great!
+        divide_scr.handle(Event::Click { x: rem_all_r4.x + 10, y: rem_all_r4.y + 10 }, &mut ctx);
+        divide_scr.handle(Event::Release { x: rem_all_r4.x + 10, y: rem_all_r4.y + 10 }, &mut ctx);
+        assert_eq!(divide_scr.basket().daughter[4], 0, "clicking << must remove all back to original");
+
+        // Add all Pikemen to divided army for the visual screenshot
+        divide_scr.handle(Event::Click { x: add_all_r4.x + 10, y: add_all_r4.y + 10 }, &mut ctx);
+        divide_scr.handle(Event::Release { x: add_all_r4.x + 10, y: add_all_r4.y + 10 }, &mut ctx);
+    }
+    let px_divide_army = render_screen(&mut divide_scr, Some(&mut q_map), &mut q_game);
+
+    // 9. Place a Royal Castle (tier 5) on Raw Sienna's castle plot to visually verify photorealistic campaign castle!
+    if let Some(plot) = l2_kingdom::map::castle_tile(&q_game.kingdom.campaign.map, q_county) {
+        let px_c = plot % l2_kingdom::map::MAP_DIM;
+        let py_c = plot / l2_kingdom::map::MAP_DIM;
+        for dy in 0..2usize {
+            for dx in 0..2usize {
+                let ti = (py_c + dy) * l2_kingdom::map::MAP_DIM + (px_c + dx);
+                q_game.kingdom.campaign.map.terrain[ti] = 0x19; // Tier 5 Royal Castle
+                q_game.kingdom.campaign.map.flags[ti] |= l2_kingdom::map::flags::SETTLEMENT;
+            }
+        }
+        q_game.kingdom.counties[q_county as usize].castle_type = 5;
+    }
+    let px_campaign_castle = render_screen(&mut q_map, None, &mut q_game);
+
     if let Some(dir) = &dump_dir {
         dump_rgba_ppm(640 * scale, 480 * scale, &px_map, dir, "01_campaign_map");
         dump_rgba_ppm(640 * scale, 480 * scale, &px_campaign_select, dir, "02_campaign_select");
@@ -1414,5 +1556,9 @@ fn campaign_overhaul_maps_village_barracks_castles_ui() {
         dump_rgba_ppm(640 * scale, 480 * scale, &px_castle_keep, dir, "15_castle_builder_keep");
         dump_rgba_ppm(640 * scale, 480 * scale, &px_castle_stone, dir, "16_castle_builder_stone");
         dump_rgba_ppm(640 * scale, 480 * scale, &px_quaintville_armies, dir, "17_map_armies_and_mine");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_campaign_setup, dir, "18_campaign_setup_menu");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_army_info, dir, "19_army_info_menu");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_divide_army, dir, "20_divide_army_screen");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_campaign_castle, dir, "21_campaign_map_castle");
     }
 }

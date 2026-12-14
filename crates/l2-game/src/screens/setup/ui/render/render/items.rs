@@ -114,6 +114,9 @@ impl SetupScreen {
             // arm: 0x00433461/choose-campaign left-press
             (SetupPage::Campaign, 2) => {
                 self.campaign = false;
+                self.map_top = 0;
+                self.map_row = 0;
+                self.pick_listed(ctx);
                 self.go(SetupPage::Custom)
             }
             (SetupPage::Campaign, i) => {
@@ -124,8 +127,22 @@ impl SetupScreen {
                 };
                 self.campaign = true;
                 // Setup_ChooseCampaign 0x00433461, 00430000.c:892-897: both globals, before any game.
-                ctx.game.prefs.kept.remember(&crate::victory::Campaign::new(self.track));
-                self.go(SetupPage::Shield)
+                let camp = crate::victory::Campaign::new(self.track);
+                ctx.game.prefs.kept.remember(&camp);
+                if self.native_skirmish {
+                    // Open the same full setup menu as Additional Maps so the player can review
+                    // the campaign's map list and adjust all settings before clicking Begin!
+                    self.map_top = 0;
+                    self.map_row = 0;
+                    if let Some(first) = camp.current() {
+                        self.map = first.scenario;
+                        self.options.set(crate::setup::option::DIFFICULTY, first.difficulty as usize);
+                        self.read_map(ctx);
+                    }
+                    self.go(SetupPage::Custom)
+                } else {
+                    self.go(SetupPage::Shield)
+                }
             }
             (SetupPage::GameType, 0) => self.go(SetupPage::Shield),
             (SetupPage::GameType, 1) => self.go(SetupPage::Skirmish),
@@ -139,6 +156,11 @@ impl SetupScreen {
             // so the button was resetting to a game the original never offers.
             (SetupPage::Custom | SetupPage::CustomMulti, 2) => {
                 self.options = SetupOptions::new();
+                if self.campaign {
+                    if let Some(first) = crate::victory::Campaign::new(self.track).current() {
+                        self.options.set(crate::setup::option::DIFFICULTY, first.difficulty as usize);
+                    }
+                }
                 self.options.set_nobles_from_map(self.player_starts);
                 self.unhonoured.clear();
                 Transition::Stay
@@ -184,6 +206,13 @@ impl SetupScreen {
         if page == SetupPage::Title && self.network {
             return Transition::Replace(ScreenId::Lobby);
         }
+        if page != self.page && self.page != SetupPage::Dropdown && page != SetupPage::Dropdown {
+            if page == SetupPage::Title {
+                self.page_history.clear();
+            } else if self.page_history.last().copied() != Some(self.page) {
+                self.page_history.push(self.page);
+            }
+        }
         if page == SetupPage::Shield && self.page != SetupPage::Shield {
             // arm: 0x00432B05/name-field-open left-release
             self.name = begin_name(&self.saved_name);
@@ -193,6 +222,43 @@ impl SetupScreen {
             self.load_opener = self.page;
         }
         self.page = page;
+        self.selected = 0;
+        Transition::Stay
+    }
+
+    /// Navigate one step backward in setup menu history (used by `Esc` on submenus).
+    pub(crate) fn go_back(&mut self) -> Transition {
+        while let Some(prev) = self.page_history.pop() {
+            if prev != self.page {
+                if prev == SetupPage::Title && self.network {
+                    return Transition::Replace(ScreenId::Lobby);
+                }
+                if prev == SetupPage::Shield {
+                    self.name = begin_name(&self.saved_name);
+                }
+                self.page = prev;
+                self.selected = 0;
+                return Transition::Stay;
+            }
+        }
+        let fallback = match self.page {
+            SetupPage::Dropdown => self.under,
+            SetupPage::Custom | SetupPage::CustomMulti => {
+                if self.campaign { SetupPage::Campaign } else { SetupPage::Options }
+            }
+            SetupPage::Campaign | SetupPage::Shield | SetupPage::Skirmish | SetupPage::SkirmishMulti => {
+                SetupPage::Options
+            }
+            SetupPage::SkirmishFile => SetupPage::Skirmish,
+            SetupPage::Load => self.load_opener,
+            SetupPage::Options | SetupPage::GameType | SetupPage::NoCd | SetupPage::Title => {
+                SetupPage::Title
+            }
+        };
+        if fallback == SetupPage::Title && self.network {
+            return Transition::Replace(ScreenId::Lobby);
+        }
+        self.page = fallback;
         self.selected = 0;
         Transition::Stay
     }

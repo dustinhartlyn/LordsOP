@@ -48,6 +48,7 @@ impl SetupScreen {
             load_opener: SetupPage::Options,
             load_list_hit: false,
             native_skirmish: false,
+            page_history: Vec::new(),
             skirmish: Default::default(),
             troops: Default::default(),
             troops_file: None,

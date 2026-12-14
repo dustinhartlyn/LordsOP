@@ -32,6 +32,7 @@ type IconKey = (u64, usize, [u8; 3]);
 type ShieldKey = (i32, i32, usize);
 
 struct MinimapCache {
+    dest_side: usize,
     selected: u8,
     map_hash: u64,
     palette_rgb: [[u8; 3]; 256],
@@ -886,12 +887,31 @@ pub(crate) fn campaign_minimap(
     selected: u8,
     county_rgb: impl Fn(u8) -> [u8; 3],
 ) {
-    if !canvas.has_detail() {
+    campaign_minimap_sized(
+        canvas,
+        map,
+        at,
+        l2_view::chrome::MINIMAP_DIM as usize,
+        selected,
+        county_rgb,
+    );
+}
+
+/// Rich 3x painted cartography minimap rendered at any logical square `dest_side` (e.g. 128 or 192).
+pub(crate) fn campaign_minimap_sized(
+    canvas: &mut Canvas,
+    map: &l2_view::chrome::Minimap,
+    at: (i32, i32),
+    dest_side: usize,
+    selected: u8,
+    county_rgb: impl Fn(u8) -> [u8; 3],
+) {
+    if !canvas.has_detail() || dest_side == 0 {
         return;
     }
     let side = l2_view::chrome::MINIMAP_DIM as usize;
-    let pw = side * SCALE;
-    let ph = side * SCALE;
+    let pw = dest_side * SCALE;
+    let ph = dest_side * SCALE;
     let mut palette_rgb = [[124u8, 114, 92]; 256];
     for id in 1..256usize {
         palette_rgb[id] = county_rgb(id as u8);
@@ -906,11 +926,15 @@ pub(crate) fn campaign_minimap(
         let v = u64::from_ne_bytes(chunk.try_into().unwrap());
         map_hash = (map_hash ^ v).wrapping_mul(0x100_0000_01b3);
     }
-    let clip = Clip::new(at.0, at.1, at.0 + side as i32, at.1 + side as i32);
+    let clip = Clip::new(at.0, at.1, at.0 + dest_side as i32, at.1 + dest_side as i32);
     let hit = MINIMAP_CACHE.with(|cache| {
         let cache = cache.borrow();
         if let Some(c) = cache.as_ref() {
-            if c.selected == selected && c.map_hash == map_hash && c.palette_rgb == palette_rgb {
+            if c.dest_side == dest_side
+                && c.selected == selected
+                && c.map_hash == map_hash
+                && c.palette_rgb == palette_rgb
+            {
                 canvas.blit_detail_opaque(c.pix.data(), pw, at.0, at.1, clip);
                 return true;
             }
@@ -918,7 +942,7 @@ pub(crate) fn campaign_minimap(
         false
     });
     if hit {
-        frame(canvas, at.0, at.1, side as i32, side as i32, true);
+        frame(canvas, at.0, at.1, dest_side as i32, dest_side as i32, true);
         return;
     }
 
@@ -956,14 +980,15 @@ pub(crate) fn campaign_minimap(
         (a + (b - a) * u) * (1.0 - v) + (c + (d - c) * u) * v
     };
     let data = pix.data_mut();
-    let inv = 1.0 / SCALE as f32;
+    let inv = side as f32 / pw as f32;
+    let cell_px = (pw / side).max(2);
     for py in 0..ph {
         let fy = (py as f32 + 0.5) * inv - 0.5;
-        let cy = (py / SCALE).min(side - 1);
+        let cy = ((py * side) / ph).min(side - 1);
         let row = py * pw;
         for px in 0..pw {
             let fx = (px as f32 + 0.5) * inv - 0.5;
-            let cx = (px / SCALE).min(side - 1);
+            let cx = ((px * side) / pw).min(side - 1);
             let land_cov = sample_f(&is_land_grid, fx, fy);
             let county = map.counties[cy * side + cx];
             let sh_smooth = sample_f(&shade_grid, fx, fy);
@@ -990,12 +1015,12 @@ pub(crate) fn campaign_minimap(
                 let s_c = map.counties[((cy + 1).min(side - 1)) * side + cx];
                 let w_c = map.counties[cy * side + cx.saturating_sub(1)];
                 let e_c = map.counties[cy * side + (cx + 1).min(side - 1)];
-                let local_x = px % SCALE;
-                let local_y = py % SCALE;
+                let local_x = px % cell_px;
+                let local_y = py % cell_px;
                 let edge_border = (local_y == 0 && n_c != county)
-                    || (local_y == SCALE - 1 && s_c != county)
+                    || (local_y == cell_px - 1 && s_c != county)
                     || (local_x == 0 && w_c != county)
-                    || (local_x == SCALE - 1 && e_c != county);
+                    || (local_x == cell_px - 1 && e_c != county);
                 let coast_edge = land_cov < 0.56;
                 if edge_border || coast_edge {
                     if is_selected {
@@ -1021,9 +1046,9 @@ pub(crate) fn campaign_minimap(
     }
     canvas.blit_detail_opaque(pix.data(), pw, at.0, at.1, clip);
     MINIMAP_CACHE.with(|cache| {
-        *cache.borrow_mut() = Some(MinimapCache { selected, map_hash, palette_rgb, pix });
+        *cache.borrow_mut() = Some(MinimapCache { dest_side, selected, map_hash, palette_rgb, pix });
     });
-    frame(canvas, at.0, at.1, side as i32, side as i32, true);
+    frame(canvas, at.0, at.1, dest_side as i32, dest_side as i32, true);
 }
 
 /// Standard heraldic RGB colors for realm shield colors `0..=5` on painted minimaps.
@@ -1532,6 +1557,11 @@ pub(crate) fn info_medallion(canvas: &mut Canvas, frame: usize, x: i32, y: i32) 
             reclaim_field_medallion(canvas, x, y, 48);
             return;
         }
+        // Distinct right-click Army action medallions (Move, Disband, Split, Sortie/Leave Castle)
+        0x28 | 0x29 | 0x2A | 0x2B => {
+            army_action_medallion(canvas, frame, x, y, 36);
+            return;
+        }
         _ => {}
     }
     let idx = match frame {
@@ -1565,6 +1595,139 @@ pub(crate) fn info_medallion(canvas: &mut Canvas, frame: usize, x: i32, y: i32) 
     };
     let size = if (0x28..=0x2B).contains(&frame) { 36 } else { 48 };
     icon_badge(canvas, x, y, size, size, idx);
+}
+
+/// Distinct bespoke medallions for the right-click Army panel's action buttons:
+/// - `0x28` (`icon::MOVE`): golden marching route arrow & pennant
+/// - `0x29` (`icon::SORTIE`): castle arch gatehouse with outward golden arrow
+/// - `0x2A` (`icon::DISBAND`): crimson X / broken sword dismiss emblem
+/// - `0x2B` (`icon::SPLIT`): twin diverging split arrows (`<- | ->`) separating two squads
+fn army_action_medallion(canvas: &mut Canvas, frame: usize, x: i32, y: i32, size: i32) {
+    let surface = match frame {
+        0x2A => Surface::DarkOak,
+        _ => Surface::Bronze,
+    };
+    panel(canvas, x, y, size, size, surface, Border::Gold);
+    let cx = x + size / 2;
+    let cy = y + size / 2;
+    match frame {
+        // 0x28 MOVE: bold golden forward march arrow + small fluttering banner flag
+        0x28 => {
+            icon_lines(
+                canvas,
+                cx,
+                cy,
+                &[(-10, 8, 10, 8)],
+                [150, 126, 84],
+            );
+            icon_lines(
+                canvas,
+                cx,
+                cy,
+                &[
+                    (-9, 5, 8, -7),
+                    (-9, 6, 8, -6),
+                    (2, -8, 9, -7),
+                    (9, -7, 7, 0),
+                    // Vertical banner staff on left
+                    (-9, 6, -9, -8),
+                    (-9, -8, -2, -6),
+                    (-2, -6, -9, -3),
+                ],
+                [252, 224, 136],
+            );
+        }
+        // 0x29 SORTIE / LEAVE CASTLE: stone battlement arch + outward golden arrow
+        0x29 => {
+            icon_lines(
+                canvas,
+                cx,
+                cy,
+                &[
+                    (-10, 9, -10, -7),
+                    (-10, -7, -6, -7),
+                    (-6, -7, -6, -4),
+                    (-6, -4, -2, -4),
+                    (-2, -4, -2, -7),
+                    (-2, -7, 2, -7),
+                    (2, -7, 2, -4),
+                    (2, -4, 6, -4),
+                    (6, -4, 6, -7),
+                    (6, -7, 10, -7),
+                    (10, -7, 10, 9),
+                ],
+                [204, 198, 184],
+            );
+            icon_lines(
+                canvas,
+                cx,
+                cy,
+                &[
+                    (0, -1, 0, 11),
+                    (0, 11, -5, 6),
+                    (0, 11, 5, 6),
+                ],
+                [252, 224, 136],
+            );
+        }
+        // 0x2A DISBAND: bold crimson X + snapped steel blade (clear destructive action!)
+        0x2A => {
+            icon_lines(
+                canvas,
+                cx,
+                cy,
+                &[(-9, 7, -2, 1), (3, -2, 9, -8), (-10, 3, -5, 8)],
+                [188, 194, 202],
+            );
+            icon_lines(
+                canvas,
+                cx,
+                cy,
+                &[
+                    (-8, -8, 8, 8),
+                    (-8, -7, 7, 8),
+                    (-7, -8, 8, 7),
+                    (8, -8, -8, 8),
+                    (8, -7, -7, 8),
+                    (7, -8, -8, 7),
+                ],
+                [238, 78, 66],
+            );
+        }
+        // 0x2B SPLIT / DIVIDE: crisp center divider + two diverging golden arrows & dual shields
+        _ => {
+            icon_lines(
+                canvas,
+                cx,
+                cy,
+                &[(0, -10, 0, 10)],
+                [172, 146, 98],
+            );
+            icon_lines(
+                canvas,
+                cx,
+                cy,
+                &[
+                    (-3, 2, -11, 2),
+                    (-11, 2, -7, -2),
+                    (-11, 2, -7, 6),
+                    (3, 2, 11, 2),
+                    (11, 2, 7, -2),
+                    (11, 2, 7, 6),
+                    // Twin unit shields above arrows
+                    (-7, -9, -4, -6),
+                    (-4, -6, -7, -3),
+                    (-7, -3, -10, -6),
+                    (-10, -6, -7, -9),
+                    (7, -9, 10, -6),
+                    (10, -6, 7, -3),
+                    (7, -3, 4, -6),
+                    (4, -6, 7, -9),
+                ],
+                [252, 224, 136],
+            );
+        }
+    }
 }
 
 /// Render the realistic architectural portrait matching the exact imported castle tier (0..=4:

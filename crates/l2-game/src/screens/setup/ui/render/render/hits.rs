@@ -55,41 +55,58 @@ impl SetupScreen {
                 for (i, &(x, y, _)) in OPTION_CELLS.iter().enumerate() {
                     v.push((Rect::new(x, y, OPTION_BOX_W, OPTION_BOX_H), Action::Open(i)));
                 }
-                // .data 0x4DCD88 records 0, 1: FUN_004337B4, kind 2, 603..624 x 140..160 / 209..229. [V]
-                for (y, d) in [(140, -1), (209, 1)] {
-                    v.push((Rect::new(603, y, 21, 20), Action::MapScroll(d)));
-                }
-                for row in 0..MAP_LIST_ROWS {
-                    let y = MAP_LIST_Y + row as i32 * MAP_LIST_ROW;
+                if self.native_skirmish && self.page == SetupPage::Custom {
+                    // Enlarged native map list (8 spacious rows at x=368..600, y=36..180)
+                    for (y, d) in [(36, -1), (160, 1)] {
+                        v.push((Rect::new(604, y, 20, 20), Action::MapScroll(d)));
+                    }
+                    for row in 0..8usize {
+                        let y = 36 + row as i32 * 18;
+                        v.push((Rect::new(368, y, 232, 17), Action::Map(row)));
+                    }
+                    // Only two large buttons: "Begin" (Item 1) and "Defaults" (Item 2)
+                    v.push((Rect::new(362, 192, 146, 38), Action::Item(1)));
+                    v.push((Rect::new(516, 192, 112, 38), Action::Item(2)));
+                    // Upper/lower scrollbar track clicks page by 6 maps
+                    v.push((Rect::new(604, 58, 20, 50), Action::MapScroll(-6)));
+                    v.push((Rect::new(604, 108, 20, 50), Action::MapScroll(6)));
+                } else {
+                    // .data 0x4DCD88 records 0, 1: FUN_004337B4, kind 2, 603..624 x 140..160 / 209..229. [V]
+                    for (y, d) in [(140, -1), (209, 1)] {
+                        v.push((Rect::new(603, y, 21, 20), Action::MapScroll(d)));
+                    }
+                    for row in 0..MAP_LIST_ROWS {
+                        let y = MAP_LIST_Y + row as i32 * MAP_LIST_ROW;
+                        v.push((
+                            Rect::new(MAP_LIST_X, y, MAP_LIST_W, MAP_LIST_ROW),
+                            Action::Map(row),
+                        ));
+                    }
+                    let n = if self.page == SetupPage::Custom { 3 } else { 4 };
+                    for (i, (x, _)) in CUSTOM_BUTTONS.iter().take(n).enumerate() {
+                        // [I] The painter centres the caption in 76 pixels at
+                        // y = 0xC6 and registers no rectangle of its own; the
+                        // hit box is that caption's box, four pixels above it.
+                        v.push((
+                            Rect::new(*x, CUSTOM_BUTTON_Y - 4, CUSTOM_BUTTON_W, ITEM_H),
+                            Action::Item(i),
+                        ));
+                    }
+                    // Clicking upper/lower half of the scrollbar track pages by 5 maps
                     v.push((
-                        Rect::new(MAP_LIST_X, y, MAP_LIST_W, MAP_LIST_ROW),
-                        Action::Map(row),
+                        Rect::new(SCROLLBAR_X, SCROLLBAR_Y, SCROLLBAR_W, SCROLLBAR_H / 2),
+                        Action::MapScroll(-5),
+                    ));
+                    v.push((
+                        Rect::new(
+                            SCROLLBAR_X,
+                            SCROLLBAR_Y + SCROLLBAR_H / 2,
+                            SCROLLBAR_W,
+                            SCROLLBAR_H - SCROLLBAR_H / 2,
+                        ),
+                        Action::MapScroll(5),
                     ));
                 }
-                let n = if self.page == SetupPage::Custom { 3 } else { 4 };
-                for (i, (x, _)) in CUSTOM_BUTTONS.iter().take(n).enumerate() {
-                    // [I] The painter centres the caption in 76 pixels at
-                    // y = 0xC6 and registers no rectangle of its own; the
-                    // hit box is that caption's box, four pixels above it.
-                    v.push((
-                        Rect::new(*x, CUSTOM_BUTTON_Y - 4, CUSTOM_BUTTON_W, ITEM_H),
-                        Action::Item(i),
-                    ));
-                }
-                // Clicking upper/lower half of the scrollbar track pages by 5 maps
-                v.push((
-                    Rect::new(SCROLLBAR_X, SCROLLBAR_Y, SCROLLBAR_W, SCROLLBAR_H / 2),
-                    Action::MapScroll(-5),
-                ));
-                v.push((
-                    Rect::new(
-                        SCROLLBAR_X,
-                        SCROLLBAR_Y + SCROLLBAR_H / 2,
-                        SCROLLBAR_W,
-                        SCROLLBAR_H - SCROLLBAR_H / 2,
-                    ),
-                    Action::MapScroll(5),
-                ));
             }
             SetupPage::Dropdown => {
                 let n = self.rows(self.open);
@@ -166,6 +183,12 @@ impl SetupScreen {
         match action {
             Action::Item(i) => self.item(i, ctx),
             Action::Open(i) => {
+                // Two-choice options alternate immediately on click instead of opening a dropdown menu!
+                if self.rows(i) == 2 {
+                    let next = 1 - self.options.get(i).min(1);
+                    self.options.set(i, next);
+                    return Transition::Stay;
+                }
                 self.under = self.page;
                 self.open = i;
                 self.page = SetupPage::Dropdown;
@@ -186,14 +209,22 @@ impl SetupScreen {
                 // *Nobles*. All three, or the lord count is left claiming a
                 // number the new map cannot seat.
                 // 0x00433905: DAT_0057CACC = row, slot = DAT_0050A460[row + DAT_0053E90C]. [V]
-                self.map_row = row;
-                self.pick_listed(ctx);
+                let slots = self.listed_map_slots(ctx);
+                if self.map_top + row < slots.len() {
+                    self.map_row = row;
+                    self.pick_listed(ctx);
+                }
                 Transition::Stay
             }
             Action::MapScroll(d) => {
-                // FUN_004337B4 0x004337B4: -1 while top > 0, 1 while top < count - 5 (clamped for page jumps). [V]
-                let count = ctx.assets.scenario_slots().len() as i32;
-                let max_top = (count - MAP_LIST_ROWS as i32).max(0);
+                // FUN_004337B4 0x004337B4: -1 while top > 0, 1 while top < count - rows (clamped for page jumps). [V]
+                let slots = self.listed_map_slots(ctx);
+                let visible = if self.native_skirmish && self.page == SetupPage::Custom {
+                    8i32
+                } else {
+                    MAP_LIST_ROWS as i32
+                };
+                let max_top = (slots.len() as i32 - visible).max(0);
                 let top = self.map_top as i32;
                 let next = (top + d).clamp(0, max_top);
                 if next != top {
@@ -206,11 +237,29 @@ impl SetupScreen {
         }
     }
 
+    /// Scenario slots shown in the setup map browser: either the selected campaign
+    /// track's maps (when entering from Classic/World Campaign) or all Additional Maps.
+    pub(crate) fn listed_map_slots(&self, ctx: &Ctx) -> Vec<usize> {
+        if self.native_skirmish && self.campaign {
+            let start = self.track.first_map();
+            self.track.table()[start..].iter().map(|m| m.scenario).collect()
+        } else {
+            ctx.assets.scenario_slots().to_vec()
+        }
+    }
+
     /// `DAT_0050A460[DAT_0057CACC + DAT_0053E90C]`, zero past the count
     /// (`FUN_0046A101` clears all sixty). [V]
-    fn pick_listed(&mut self, ctx: &Ctx) {
-        let slots = ctx.assets.scenario_slots();
-        self.map = slots.get(self.map_top + self.map_row).copied().unwrap_or(0);
+    pub(crate) fn pick_listed(&mut self, ctx: &Ctx) {
+        let slots = self.listed_map_slots(ctx);
+        if slots.is_empty() {
+            self.map = 0;
+            self.read_map(ctx);
+            return;
+        }
+        let idx = (self.map_top + self.map_row).min(slots.len() - 1);
+        self.map_row = idx.saturating_sub(self.map_top);
+        self.map = slots[idx];
         self.read_map(ctx);
     }
 

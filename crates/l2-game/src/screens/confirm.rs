@@ -25,7 +25,7 @@
 
 use l2_view::Canvas;
 
-use crate::input::{Event, Rect};
+use crate::input::{Event, Key, Rect};
 use crate::press::Press;
 use crate::screen::{Ctx, Screen, ScreenId, Transition};
 use crate::screens::battlefield::{
@@ -64,6 +64,8 @@ pub enum Ask {
     DestroyField { unit: usize, dest: (u8, u8), town: u8 },
     /// Map_ConfirmMoveOrder 0x004A9252 → MoveOrder_ConfirmSiege 0x004A960F, 10/8 (`:3853`).
     Siege { unit: usize, county: u8, dest: (u8, u8) },
+    /// `Panel_DisbandButton` (`0x0043733A`) → `Ui_OpenConfirm(6, …)`, group 10 index 6 ("Disband army?").
+    DisbandArmy(usize),
 }
 
 impl Ask {
@@ -80,6 +82,7 @@ impl Ask {
             Ask::Slaughter { .. } => 4,
             Ask::DestroyField { .. } => 10,
             Ask::Siege { .. } => 8,
+            Ask::DisbandArmy(_) => 6,
         }
     }
 
@@ -107,6 +110,7 @@ impl Ask {
             Ask::Slaughter { .. } => "Slaughter villagers?",
             Ask::DestroyField { .. } => "Destroy field?",
             Ask::Siege { .. } => "Besiege castle?",
+            Ask::DisbandArmy(_) => "Disband this army?",
         }
     }
 }
@@ -166,6 +170,15 @@ impl ConfirmScreen {
             // named, so which page it lands on is not established; ours is the
             // title page, the front end's own first.
             Ask::NewGame => Transition::Goto(ScreenId::Setup(SetupPage::Title)),
+            Ask::DisbandArmy(id) => {
+                if let Err(l2_kingdom::divide::DisbandRefusal::NowhereToGo) =
+                    ctx.issue(crate::command::DisbandArmy { army: id })
+                {
+                    crate::message::tell_player(ctx.game, crate::message::group::CANNOT_DISBAND);
+                    ctx.game.map_click_latch = true;
+                }
+                Transition::Pop
+            }
             _ => Transition::Pop,
         }
     }
@@ -191,6 +204,9 @@ impl Screen for ConfirmScreen {
     }
 
     fn handle(&mut self, event: Event, _ctx: &mut Ctx) -> Transition {
+        if matches!(event, Event::KeyDown(Key::Escape) | Event::RightClick { .. }) {
+            return Transition::Pop;
+        }
         let fired = self.press.event(&CONFIRM_WIDGETS, event);
         if fired.is_some() || self.press.busy() {
             self.redraw = true;

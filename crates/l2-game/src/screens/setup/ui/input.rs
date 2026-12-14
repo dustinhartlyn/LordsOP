@@ -288,7 +288,7 @@ impl SetupScreen {
                         232,
                         386,
                         326,
-                        "Browse All 44 Imported Maps (Custom)",
+                        "Additional Maps",
                         if browse_sel { 128 } else { font::HIGHLIGHT },
                     );
                 }
@@ -394,58 +394,23 @@ impl SetupScreen {
 
     fn paint_custom(&self, ctx: &Ctx, canvas: &mut Canvas, pen: &Pen, page: SetupPage) {
         let a = pen.assets;
-        if !(a.original && canvas.has_detail()) {
-            if page == SetupPage::Custom {
-                if let Some(s) = a.sheet(ICON_SHEET) {
-                    if let Some(f) = s.frame(0x0F) {
-                        canvas.blit(&f, 0xA0, 0);
-                    }
-                }
-            }
-            if let Some(s) = a.sheet(ICON_SHEET) {
-                if let Some(f) = s.frame(0x10) {
-                    canvas.blit(&f, MAP_LIST_X, 9);
-                }
-            }
-        } else if page == SetupPage::Custom {
-            crate::original::ui_chrome::panel(
-                canvas,
-                0xA4,
-                14,
-                312,
-                32,
-                crate::original::ui_chrome::Surface::DarkOak,
-                crate::original::ui_chrome::Border::RivetedGold,
-            );
-            pen.heading_centred(canvas, 0xA4, 19, 312, "Custom Conquest", font::HIGHLIGHT);
-            // Painted sunlit medieval realm tableau inside the stone centerpiece alcove
-            crate::original::ui_chrome::draw_event_tableau(
-                canvas,
-                crate::movie::Film::Castle(4),
-                0xA4,
-                52,
-                312,
-                134,
-            );
-        }
-        // **The thumbnail of the map the list is pointing at**, which nothing
-        // here drew. `ScenarioList_Draw`'s second statement is
-        // `FUN_00410C71(0, 0x1F0, 9)` — the same helper the send-supplies panel
-        // and the diplomacy county picker use, at the same `(x - 2, y + 3)`
-        // offset — so the plate is a frame round a live minimap and not a
-        // picture of one. County 0 is passed, so nothing is highlighted.
-        if let Some(m) = ctx.assets.minimap(self.map) {
-            if a.original && canvas.has_detail() {
-                crate::original::ui_chrome::campaign_minimap(
+        if a.original && canvas.has_detail() && page == SetupPage::Custom {
+            // Redesigned native campaign/additional-maps setup header:
+            // - No useless castle background image or title banner
+            // - Enlarged 192x192 cartographic minimap on the center-left (x=158, y=12)
+            // - Larger 8-row map browser window on the right (x=362, y=12, w=266, h=174)
+            // - Only two larger primary buttons: "Begin" and "Defaults" (y=192, h=38)
+            if let Some(m) = ctx.assets.minimap(self.map) {
+                crate::original::ui_chrome::campaign_minimap_sized(
                     canvas,
                     &m,
-                    (MAP_THUMB.0 - 2, MAP_THUMB.1 + 3),
+                    (158, 12),
+                    192,
                     0,
                     |c| {
                         if c == 0 {
                             crate::original::ui_chrome::realm_minimap_rgb(0)
                         } else {
-                            // Subtle distinct parchment/meadow tints per county so map borders read clearly
                             const REGION_COLS: [[u8; 3]; 5] = [
                                 [148, 170, 108],
                                 [176, 154, 98],
@@ -457,30 +422,63 @@ impl SetupScreen {
                         }
                     },
                 );
-            } else {
-                let owner = |c: u8| ctx.game.kingdom.counties.get(c as usize).map_or(0, |c| c.owner);
-                l2_view::chrome::draw_minimap_at(
-                    canvas,
-                    &m,
-                    MAP_THUMB,
-                    0,
-                    &l2_view::chrome::MinimapTint::Owner(&owner),
-                );
             }
-        }
-        // ScenarioList_Draw 0x0041F98B: DAT_0050A460[DAT_0053E90C + n], lit on n == DAT_0057CACC. [V]
-        let slots = ctx.assets.scenario_slots();
-        for row in 0..MAP_LIST_ROWS {
-            let slot = slots.get(self.map_top + row).copied().unwrap_or(0);
-            let y = MAP_LIST_Y + row as i32 * MAP_LIST_ROW;
-            let chosen = row == self.map_row;
-            if a.original && canvas.has_detail() {
+            crate::original::ui_chrome::panel(
+                canvas,
+                158,
+                210,
+                192,
+                22,
+                crate::original::ui_chrome::Surface::DarkOak,
+                crate::original::ui_chrome::Border::Gold,
+            );
+            let cur_map_name = a.text(GROUP_MAPS, self.map).to_string();
+            pen.body_centred(canvas, 160, 214, 188, &cur_map_name, font::HIGHLIGHT);
+
+            // Larger Map List Panel (8 visible rows!)
+            let slots = self.listed_map_slots(ctx);
+            let visible_rows = 8usize;
+            crate::original::ui_chrome::panel(
+                canvas,
+                362,
+                12,
+                266,
+                174,
+                crate::original::ui_chrome::Surface::DarkOak,
+                crate::original::ui_chrome::Border::RivetedGold,
+            );
+            let header = if self.campaign {
+                match self.track {
+                    crate::victory::Track::First => "Classic Campaign",
+                    crate::victory::Track::Second => "World Campaign",
+                }
+            } else {
+                "Additional Maps"
+            };
+            pen.body(canvas, 370, 16, header, font::HIGHLIGHT);
+            let cur = (self.map_top + self.map_row + 1).min(slots.len());
+            pen.body_centred(
+                canvas,
+                548,
+                16,
+                74,
+                &format!("{cur} / {}", slots.len()),
+                font::TEXT,
+            );
+            crate::original::ui_chrome::rule(canvas, 368, 33, 254, 1, [196, 158, 92, 175]);
+
+            for row in 0..visible_rows {
+                let y = 36 + row as i32 * 18;
+                let Some(&slot) = slots.get(self.map_top + row) else {
+                    continue;
+                };
+                let chosen = row == self.map_row;
                 crate::original::ui_chrome::panel(
                     canvas,
-                    MAP_LIST_X,
+                    368,
                     y,
-                    MAP_LIST_W,
-                    MAP_LIST_ROW,
+                    232,
+                    17,
                     if chosen {
                         crate::original::ui_chrome::Surface::Bronze
                     } else {
@@ -492,59 +490,84 @@ impl SetupScreen {
                         crate::original::ui_chrome::Border::None
                     },
                 );
-            } else {
-                canvas.fill_rect(
-                    MAP_LIST_X,
-                    y,
-                    MAP_LIST_W,
-                    MAP_LIST_ROW,
-                    if chosen { font::TEXT } else { font::DISABLED },
+                let name = a.text(GROUP_MAPS, slot).to_string();
+                let label = if self.campaign {
+                    format!("{}. {name}", self.map_top + row + 1)
+                } else {
+                    name
+                };
+                pen.body(
+                    canvas,
+                    374,
+                    y + 1,
+                    &label,
+                    if chosen { font::HIGHLIGHT } else { font::TEXT },
                 );
             }
-            let name = a.text(GROUP_MAPS, slot).to_string();
-            pen.body(
-                canvas,
-                MAP_LIST_TEXT_X,
-                y + 1,
-                &name,
-                if a.original && canvas.has_detail() {
-                    if chosen { font::HIGHLIGHT } else { font::TEXT }
-                } else if chosen {
-                    font::DISABLED
-                } else {
-                    font::TEXT
-                },
-            );
-        }
-        self.paint_scrollbar(canvas, pen, a.original, slots.len() as i32);
-        if a.original && canvas.has_detail() {
-            let cur = (self.map_top + self.map_row + 1).min(slots.len());
+
+            // Crisp right-side scroll arrows & thumb for the 8-row list
+            let total = slots.len() as i32;
+            let top = self.map_top as i32;
+            let can_up = top > 0;
+            let can_dn = top < (total - visible_rows as i32).max(0);
+            for (y, enabled, glyph) in [(36, can_up, "^"), (160, can_dn, "v")] {
+                crate::original::ui_chrome::panel(
+                    canvas,
+                    604,
+                    y,
+                    20,
+                    20,
+                    if enabled {
+                        crate::original::ui_chrome::Surface::Bronze
+                    } else {
+                        crate::original::ui_chrome::Surface::DarkOak
+                    },
+                    if enabled {
+                        crate::original::ui_chrome::Border::Gold
+                    } else {
+                        crate::original::ui_chrome::Border::Bevel
+                    },
+                );
+                pen.body_centred(
+                    canvas,
+                    604,
+                    y + 3,
+                    20,
+                    glyph,
+                    if enabled { font::HIGHLIGHT } else { font::DISABLED },
+                );
+            }
             crate::original::ui_chrome::panel(
                 canvas,
-                554,
-                122,
-                68,
-                17,
+                604,
+                58,
+                20,
+                100,
                 crate::original::ui_chrome::Surface::DarkOak,
-                crate::original::ui_chrome::Border::Gold,
+                crate::original::ui_chrome::Border::Bevel,
             );
-            pen.body_centred(
+            let track_h = 100i32;
+            let thumb_h = if total <= visible_rows as i32 || total == 0 {
+                track_h
+            } else {
+                (track_h * visible_rows as i32 / total).clamp(14, track_h)
+            };
+            let max_top = (total - visible_rows as i32).max(1);
+            let thumb_y = 58 + ((track_h - thumb_h) * top / max_top).clamp(0, track_h - thumb_h);
+            crate::original::ui_chrome::panel(
                 canvas,
-                554,
-                124,
-                68,
-                &format!("{cur} / {}", slots.len()),
-                font::HIGHLIGHT,
+                605,
+                thumb_y,
+                18,
+                thumb_h,
+                crate::original::ui_chrome::Surface::Gold,
+                crate::original::ui_chrome::Border::Bevel,
             );
-        }
-        let chrome = pen.chrome;
-        for (i, &(x, boxy, labely)) in OPTION_CELLS.iter().enumerate() {
-            // `FUN_0040328E(102, i, x, labelY, 100, …)`: wrapped at 100 pixels,
-            // which is what makes "Advanced Farming" two lines that end where
-            // the box begins instead of one that runs into the next column.
-            let label = a.text(GROUP_OPTIONS, i).to_string();
-            pen.body_wrapped(canvas, x, labely, OPTION_LABEL_W, &label, font::TEXT);
-            if a.original && canvas.has_detail() {
+
+            // Option grid (2-choice options alternate directly on click!)
+            for (i, &(x, boxy, labely)) in OPTION_CELLS.iter().enumerate() {
+                let label = a.text(GROUP_OPTIONS, i).to_string();
+                pen.body_wrapped(canvas, x, labely, OPTION_LABEL_W, &label, font::TEXT);
                 crate::original::ui_chrome::panel(
                     canvas,
                     x,
@@ -554,50 +577,107 @@ impl SetupScreen {
                     crate::original::ui_chrome::Surface::Bronze,
                     crate::original::ui_chrome::Border::Gold,
                 );
-            } else {
-                match chrome {
-                    // `FUN_004093E0` is `Ui_DrawBox` with border set 1.
-                    Some(c) => c.draw_box(canvas, x, boxy, 6, 3, 1),
-                    None => shell::button_recess(canvas, x, boxy, OPTION_BOX_W, OPTION_BOX_H),
-                }
+                let value = a.text(GROUP_VALUES, self.option_value(i)).to_string();
+                pen.body_centred(canvas, x + 1, boxy + 16, 0x60, &value, font::HIGHLIGHT);
             }
-            let value = a.text(GROUP_VALUES, self.option_value(i)).to_string();
-            pen.body_centred(canvas, x + 1, boxy + 16, 0x60, &value, font::HIGHLIGHT);
-        }
-        let n = if page == SetupPage::Custom { 3 } else { 4 };
-        for (i, (x, s)) in CUSTOM_BUTTONS.iter().take(n).enumerate() {
-            let idx = 12 + MAP_LIST_ROWS + i;
-            if a.original && canvas.has_detail() {
+
+            // ONLY two large primary buttons: "Begin" (hotspot idx 22) and "Defaults" (hotspot idx 23)
+            let begin_idx = 12 + 2 + visible_rows;
+            let defaults_idx = begin_idx + 1;
+            for (idx, rect, label, primary) in [
+                (begin_idx, Rect::new(362, 192, 146, 38), "Begin", true),
+                (defaults_idx, Rect::new(516, 192, 112, 38), "Defaults", false),
+            ] {
                 let lit = self.selected == idx;
                 crate::original::ui_chrome::card(
                     canvas,
-                    *x,
-                    CUSTOM_BUTTON_Y - 4,
-                    CUSTOM_BUTTON_W,
-                    24,
-                    if lit {
+                    rect.x,
+                    rect.y,
+                    rect.w,
+                    rect.h,
+                    if lit || primary {
                         crate::original::ui_chrome::Surface::Gold
                     } else {
                         crate::original::ui_chrome::Surface::Bronze
                     },
-                    lit,
+                    lit || primary,
                     None,
                 );
+                let ink = if lit || primary { 128 } else { font::HIGHLIGHT };
+                pen.heading_centred(canvas, rect.x, rect.y + 8, rect.w, label, ink);
             }
-            let ink = if a.original && canvas.has_detail() && self.selected == idx {
-                128
-            } else {
-                self.colour(idx)
-            };
-            pen.eng_centred(
-                canvas,
-                GROUP,
-                *s,
-                *x,
-                CUSTOM_BUTTON_Y,
-                CUSTOM_BUTTON_W,
-                ink,
-            );
+        } else {
+            if !(a.original && canvas.has_detail()) {
+                if page == SetupPage::Custom {
+                    if let Some(s) = a.sheet(ICON_SHEET) {
+                        if let Some(f) = s.frame(0x0F) {
+                            canvas.blit(&f, 0xA0, 0);
+                        }
+                    }
+                }
+                if let Some(s) = a.sheet(ICON_SHEET) {
+                    if let Some(f) = s.frame(0x10) {
+                        canvas.blit(&f, MAP_LIST_X, 9);
+                    }
+                }
+            }
+            if let Some(m) = ctx.assets.minimap(self.map) {
+                let owner = |c: u8| ctx.game.kingdom.counties.get(c as usize).map_or(0, |c| c.owner);
+                l2_view::chrome::draw_minimap_at(
+                    canvas,
+                    &m,
+                    MAP_THUMB,
+                    0,
+                    &l2_view::chrome::MinimapTint::Owner(&owner),
+                );
+            }
+            // ScenarioList_Draw 0x0041F98B: DAT_0050A460[DAT_0053E90C + n], lit on n == DAT_0057CACC. [V]
+            let slots = ctx.assets.scenario_slots();
+            for row in 0..MAP_LIST_ROWS {
+                let slot = slots.get(self.map_top + row).copied().unwrap_or(0);
+                let y = MAP_LIST_Y + row as i32 * MAP_LIST_ROW;
+                let chosen = row == self.map_row;
+                canvas.fill_rect(
+                    MAP_LIST_X,
+                    y,
+                    MAP_LIST_W,
+                    MAP_LIST_ROW,
+                    if chosen { font::TEXT } else { font::DISABLED },
+                );
+                let name = a.text(GROUP_MAPS, slot).to_string();
+                pen.body(
+                    canvas,
+                    MAP_LIST_TEXT_X,
+                    y + 1,
+                    &name,
+                    if chosen { font::DISABLED } else { font::TEXT },
+                );
+            }
+            self.paint_scrollbar(canvas, pen, a.original, slots.len() as i32);
+            let chrome = pen.chrome;
+            for (i, &(x, boxy, labely)) in OPTION_CELLS.iter().enumerate() {
+                let label = a.text(GROUP_OPTIONS, i).to_string();
+                pen.body_wrapped(canvas, x, labely, OPTION_LABEL_W, &label, font::TEXT);
+                match chrome {
+                    Some(c) => c.draw_box(canvas, x, boxy, 6, 3, 1),
+                    None => shell::button_recess(canvas, x, boxy, OPTION_BOX_W, OPTION_BOX_H),
+                }
+                let value = a.text(GROUP_VALUES, self.option_value(i)).to_string();
+                pen.body_centred(canvas, x + 1, boxy + 16, 0x60, &value, font::HIGHLIGHT);
+            }
+            let n = if page == SetupPage::Custom { 3 } else { 4 };
+            for (i, (x, s)) in CUSTOM_BUTTONS.iter().take(n).enumerate() {
+                let idx = 12 + MAP_LIST_ROWS + i;
+                pen.eng_centred(
+                    canvas,
+                    GROUP,
+                    *s,
+                    *x,
+                    CUSTOM_BUTTON_Y,
+                    CUSTOM_BUTTON_W,
+                    self.colour(idx),
+                );
+            }
         }
         // Populate the left noble-roster column in standalone mode with the player's
         // chosen heraldic shield, oil-painted portrait, and rival nobles!

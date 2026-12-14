@@ -43,8 +43,13 @@ impl Screen for InfoScreen {
     /// and stayed down. The repeat that a held press produces here is inert —
     /// `FUN_00438ACC` has already turned the panel into the unit half, which
     /// has no garrison widget — so nothing is done with it.
-    fn update(&mut self, _ctx: &mut Ctx) -> Transition {
+    fn update(&mut self, ctx: &mut Ctx) -> Transition {
         let _ = self.press.tick();
+        if let Target::Unit(id) = self.target {
+            if ctx.game.kingdom.campaign.units.get(id).is_none() {
+                return Transition::Pop;
+            }
+        }
         Transition::Stay
     }
 
@@ -56,7 +61,7 @@ impl Screen for InfoScreen {
         let Event::Click { x, y } = event else {
             return match event {
                 // arm: 0x0042FF10/info-right-close right-release
-                Event::RightClick { .. } => Transition::Pop,
+                Event::RightClick { .. } | Event::KeyDown(Key::Escape) => Transition::Pop,
                 // ```c
                 // if (Map_EdgeScroll()) { g_screenId = 0; FUN_0043CC56(); }
                 // ```
@@ -218,22 +223,47 @@ impl Screen for InfoScreen {
                     // reproduced** — `Ui_OpenConfirm(6, …)` is `L2.eng` 10/6.
                     //
                     // arm: 0x00437002/info-disband left-press
-                    (1, _) => match ctx.issue(crate::command::DisbandArmy { army: id }) {
-                        Ok((county, men)) => {
-                            let name = super::super::super::county::county_name(&*ctx, county);
-                            self.status = format!("{men} MEN WENT HOME TO {name}");
-                            Transition::Pop
-                        }
-                        Err(no) => {
-                            // Panel_DisbandButton 00430000.c:4076-4084: 0x91 only when neither county is the owner's.
-                            if no == l2_kingdom::divide::DisbandRefusal::NowhereToGo {
-                                crate::message::tell_player(ctx.game, crate::message::group::CANNOT_DISBAND);
-                                // Panel_DisbandButton 00430000.c:4089 `DAT_0052afa4 = 1` [V]
+                    (1, _) => {
+                        if ctx.assets.has_native_art() {
+                            let can_disband = l2_kingdom::divide::disband_county(
+                                &ctx.game.kingdom.counties,
+                                &ctx.game.kingdom.campaign.units,
+                                id,
+                            )
+                            .is_some();
+                            if !can_disband {
+                                crate::message::tell_player(
+                                    ctx.game,
+                                    crate::message::group::CANNOT_DISBAND,
+                                );
                                 ctx.game.map_click_latch = true;
+                                Transition::Pop
+                            } else {
+                                Transition::Push(ScreenId::Confirm(
+                                    crate::screens::confirm::Ask::DisbandArmy(id),
+                                ))
                             }
-                            Transition::Pop
+                        } else {
+                            match ctx.issue(crate::command::DisbandArmy { army: id }) {
+                                Ok((county, men)) => {
+                                    let name =
+                                        super::super::super::county::county_name(&*ctx, county);
+                                    self.status = format!("{men} MEN WENT HOME TO {name}");
+                                    Transition::Pop
+                                }
+                                Err(no) => {
+                                    if no == l2_kingdom::divide::DisbandRefusal::NowhereToGo {
+                                        crate::message::tell_player(
+                                            ctx.game,
+                                            crate::message::group::CANNOT_DISBAND,
+                                        );
+                                        ctx.game.map_click_latch = true;
+                                    }
+                                    Transition::Pop
+                                }
+                            }
                         }
-                    },
+                    }
                     // **`Panel_SplitButton` (`0x004378B3`)**, and it is a
 // `Push` because `0x11` goes
                     // **back to `0x04`**: every one of the division screen's
@@ -458,9 +488,27 @@ impl Screen for InfoScreen {
                     // DAT_00553D2C * 0x10)` — the widget record's `(48, 352)`
                     // **plus the row**, which the `- l.row * 16` here cancelled.
                     let first = if u.garrison_county == 0 { icon::MOVE } else { icon::SORTIE };
-                    for (i, &frame) in [first, icon::DISBAND, icon::SPLIT].iter().enumerate() {
+                    let first_lbl = if u.garrison_county == 0 { "Move" } else { "Sortie" };
+                    for (i, (&frame, lbl)) in [first, icon::DISBAND, icon::SPLIT]
+                        .iter()
+                        .zip([first_lbl, "Disband", "Split"])
+                        .enumerate()
+                    {
                         if a.original && canvas.has_detail() {
-                            crate::original::ui_chrome::info_medallion(canvas, frame, BUTTON_X[i], l.y(BUTTON_DY));
+                            crate::original::ui_chrome::info_medallion(
+                                canvas,
+                                frame,
+                                BUTTON_X[i],
+                                l.y(BUTTON_DY),
+                            );
+                            pen.body_centred(
+                                canvas,
+                                BUTTON_X[i] - 10,
+                                l.y(BUTTON_DY) + 37,
+                                56,
+                                lbl,
+                                font::TEXT,
+                            );
                         } else if let Some(f) = a.sheet(ICON_SHEET).and_then(|s| s.frame(frame)) {
                             canvas.blit(&f, BUTTON_X[i], l.y(BUTTON_DY));
                         }
