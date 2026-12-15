@@ -1058,12 +1058,13 @@ pub(crate) fn campaign_minimap_sized(
     frame(canvas, at.0, at.1, dest_side as i32, dest_side as i32, true);
 }
 
-/// High-resolution aerial ("view from an airplane") campaign setup preview minimap rendered at
-/// full 3x native detail (`576×576` physical px for `dest_side = 192`, `384×384` for `128`).
+/// High-resolution clean aerial campaign setup preview minimap rendered at full 3x native detail
+/// (`576×576` physical px for `dest_side = 192`, `384×384` for `128`).
 ///
-/// Renders smooth organic coastlines, turquoise coastal shallows, sunlit meadows, patchwork
-/// farmland, sculpted emerald forest canopies with soft shadows, NW-lit rocky mountain ridges,
-/// winding sandy country roads, miniature towns & castles, and crystal-clear county boundaries.
+/// Keeps the presentation uncluttered and faithful to the actual map data (no random detail):
+/// - Calm high-resolution ocean & smooth land silhouettes
+/// - Subtle per-county land shading + bold, unmistakable county boundary lines
+/// - ONLY actual map features: forests (trees), sculpted mountains, and actual roads in thin light lines.
 pub(crate) fn campaign_aerial_preview(
     canvas: &mut Canvas,
     slot_id: usize,
@@ -1101,11 +1102,8 @@ pub(crate) fn campaign_aerial_preview(
     let mut land_g = vec![0.0f32; n2];
     let mut forest_g = vec![0.0f32; n2];
     let mut mtn_g = vec![0.0f32; n2];
-    let mut farm_g = vec![0.0f32; n2];
-    let mut road_g = vec![0.0f32; n2];
+    let mut road_b = vec![false; n2];
     let mut elev_g = vec![0.0f32; n2];
-    let mut towns: Vec<(f32, f32)> = Vec::new();
-    let mut castles: Vec<(f32, f32)> = Vec::new();
 
     for y in 0..n {
         for x in 0..n {
@@ -1115,50 +1113,30 @@ pub(crate) fn campaign_aerial_preview(
             let bank = slot.at(Plane::GfxBank, x, y);
             let water = c == 0 || (f & flags::NO_COUNTY) != 0;
             if water {
-                elev_g[i] = -0.35;
+                elev_g[i] = -0.25;
                 continue;
             }
             county_g[i] = c;
             land_g[i] = 1.0;
             if (f & flags::ROAD) != 0 {
-                road_g[i] = 1.0;
+                road_b[i] = true;
             }
-            if (f & flags::FARMLAND) != 0 {
-                farm_g[i] = 1.0;
-                elev_g[i] = 0.08;
-            } else if (f & flags::CASTLE) != 0 {
-                // In Lords II map planes, `flags::CASTLE` (0x40) marks county town blocks.
-                let is_nw = (x == 0 || (slot.at(Plane::Flags, x - 1, y) & flags::CASTLE) == 0)
-                    && (y == 0 || (slot.at(Plane::Flags, x, y - 1) & flags::CASTLE) == 0);
-                if is_nw {
-                    towns.push((x as f32 + 0.5, y as f32 + 0.5));
-                }
-                elev_g[i] = 0.14;
-            } else if (f & flags::SETTLEMENT) != 0 {
-                let bank_sel = bank & map::BANK_SELECTOR;
-                if bank_sel == 0x10 || bank_sel == 0x00 {
-                    let is_nw = (x == 0 || (slot.at(Plane::Flags, x - 1, y) & flags::SETTLEMENT) == 0)
-                        && (y == 0 || (slot.at(Plane::Flags, x, y - 1) & flags::SETTLEMENT) == 0);
-                    if is_nw {
-                        castles.push((x as f32 + 0.5, y as f32 + 0.5));
-                    }
-                }
-                elev_g[i] = 0.15;
-            } else if (f & flags::ROUGH) != 0 {
+            let non_facility = (f & (flags::SETTLEMENT | flags::CASTLE | flags::PLOT)) == 0;
+            if non_facility && (f & flags::ROUGH) != 0 {
                 if (bank & map::BANK_SELECTOR) == map::BANK_MOUNTAIN {
                     mtn_g[i] = 1.0;
                     elev_g[i] = 1.0;
                 } else {
                     forest_g[i] = 1.0;
-                    elev_g[i] = 0.34;
+                    elev_g[i] = 0.28;
                 }
             } else {
-                elev_g[i] = 0.12;
+                elev_g[i] = 0.08;
             }
         }
     }
 
-    // Gentle elevation blur for smooth aerial hillshade relief
+    // Smooth elevation solely for clean NW-to-SE mountain ridge shading
     let mut elev_s = vec![0.0f32; n2];
     for y in 0..n {
         for x in 0..n {
@@ -1196,252 +1174,143 @@ pub(crate) fn campaign_aerial_preview(
         (a + (b - a) * su) * (1.0 - sv) + (c + (d - c) * su) * sv
     }
 
-    #[inline]
-    fn hash_n(x: i32, y: i32) -> f32 {
-        let mut h = (x as u32).wrapping_mul(0x9e37_79b1) ^ (y as u32).wrapping_mul(0x85eb_ca6b);
-        h = (h ^ (h >> 16)).wrapping_mul(0x7feb_352d);
-        h ^= h >> 15;
-        (h & 0xFFFF) as f32 * (1.0 / 65535.0)
-    }
-
-    #[inline]
-    fn vnoise(x: f32, y: f32) -> f32 {
-        let ix = x.floor() as i32;
-        let iy = y.floor() as i32;
-        let fx = x - ix as f32;
-        let fy = y - iy as f32;
-        let ux = fx * fx * (3.0 - 2.0 * fx);
-        let uy = fy * fy * (3.0 - 2.0 * fy);
-        let a = hash_n(ix, iy);
-        let b = hash_n(ix + 1, iy);
-        let c = hash_n(ix, iy + 1);
-        let d = hash_n(ix + 1, iy + 1);
-        (a + (b - a) * ux) * (1.0 - uy) + (c + (d - c) * ux) * uy
-    }
-
-    // Subtle pastoral county tints so each province is effortlessly distinct while looking like real countryside
-    const COUNTY_TINTS: [[f32; 3]; 6] = [
-        [1.00, 1.03, 0.92], // lush sunlit meadow green
-        [1.10, 1.00, 0.86], // warm golden-harvest countryside
-        [0.92, 1.04, 0.98], // cool emerald highland
-        [1.06, 0.95, 0.88], // warm russet heath
-        [0.95, 1.00, 0.90], // rich olive vale
-        [1.04, 1.04, 0.94], // sunlit clover plain
-    ];
-
-    let water_tex = art_pack::water();
-    let grass_tex = art_pack::grass();
-    let canopy_tex = art_pack::canopy();
-    let rock_tex = art_pack::rock();
-    let wheat_tex = art_pack::wheat();
-    let earth_tex = art_pack::earth();
-
-    // First compute smoothly warped county ID per physical pixel so borders curve organically!
+    // Smooth, deterministic, zero-noise county ID per physical pixel:
+    // uses smooth majority weight across the 2x2 bilinear neighborhood so borders have crisp
+    // high-resolution diagonal bevels with ZERO random wobble or blocky staircases.
     let inv = n as f32 / pw as f32;
     let mut pix_county = vec![0u8; pw * ph];
     let mut pix_land = vec![0.0f32; pw * ph];
-    let mut pix_wx = vec![0.0f32; pw * ph];
-    let mut pix_wy = vec![0.0f32; pw * ph];
 
     for py in 0..ph {
-        let fy0 = (py as f32 + 0.5) * inv - 0.5;
+        let fy = ((py as f32 + 0.5) * inv - 0.5).clamp(0.0, (n - 1) as f32);
+        let y0 = fy.floor() as usize;
+        let y1 = (y0 + 1).min(n - 1);
+        let v = fy - y0 as f32;
+        let sv = v * v * (3.0 - 2.0 * v);
         let row = py * pw;
         for px in 0..pw {
-            let fx0 = (px as f32 + 0.5) * inv - 0.5;
-            // Subtle organic fractal domain warp (0.28 tile amplitude) eliminates blocky 64x64 edges
-            let wx = (vnoise(fx0 * 0.85 + 3.1, fy0 * 0.85 + 7.4) - 0.5) * 0.34
-                + (vnoise(fx0 * 2.1 + 11.7, fy0 * 2.1 + 2.3) - 0.5) * 0.14;
-            let wy = (vnoise(fx0 * 0.85 + 17.9, fy0 * 0.85 + 5.2) - 0.5) * 0.34
-                + (vnoise(fx0 * 2.1 + 4.8, fy0 * 2.1 + 19.1) - 0.5) * 0.14;
-            let fx = (fx0 + wx).clamp(0.0, (n - 1) as f32);
-            let fy = (fy0 + wy).clamp(0.0, (n - 1) as f32);
-            let land = sample_f(&land_g, n, fx, fy);
+            let fx = ((px as f32 + 0.5) * inv - 0.5).clamp(0.0, (n - 1) as f32);
+            let x0 = fx.floor() as usize;
+            let x1 = (x0 + 1).min(n - 1);
+            let u = fx - x0 as f32;
+            let su = u * u * (3.0 - 2.0 * u);
+            let w00 = (1.0 - su) * (1.0 - sv);
+            let w10 = su * (1.0 - sv);
+            let w01 = (1.0 - su) * sv;
+            let w11 = su * sv;
+
+            let i00 = y0 * n + x0;
+            let i10 = y0 * n + x1;
+            let i01 = y1 * n + x0;
+            let i11 = y1 * n + x1;
+
+            let land = land_g[i00] * w00 + land_g[i10] * w10 + land_g[i01] * w01 + land_g[i11] * w11;
             pix_land[row + px] = land;
-            pix_wx[row + px] = fx;
-            pix_wy[row + px] = fy;
             if land >= 0.48 {
-                let cx = (fx.round() as i32).clamp(0, n as i32 - 1) as usize;
-                let cy = (fy.round() as i32).clamp(0, n as i32 - 1) as usize;
-                let mut c = county_g[cy * n + cx];
-                if c == 0 {
-                    // Nearest non-zero county in 3x3 when warped right onto shoreline
-                    'find_c: for dy in -1i32..=1 {
-                        for dx in -1i32..=1 {
-                            let nx = (cx as i32 + dx).clamp(0, n as i32 - 1) as usize;
-                            let ny = (cy as i32 + dy).clamp(0, n as i32 - 1) as usize;
-                            if county_g[ny * n + nx] != 0 {
-                                c = county_g[ny * n + nx];
-                                break 'find_c;
-                            }
+                let pairs = [
+                    (county_g[i00], w00),
+                    (county_g[i10], w10),
+                    (county_g[i01], w01),
+                    (county_g[i11], w11),
+                ];
+                let mut best_c = 0u8;
+                let mut best_w = -1.0f32;
+                for &(c, _) in &pairs {
+                    if c == 0 {
+                        continue;
+                    }
+                    let mut sum = 0.0f32;
+                    for &(c2, w2) in &pairs {
+                        if c2 == c {
+                            sum += w2;
                         }
                     }
+                    if sum > best_w {
+                        best_w = sum;
+                        best_c = c;
+                    }
                 }
-                pix_county[row + px] = c;
+                pix_county[row + px] = best_c;
             }
         }
     }
 
+    // Clean, calm, uncluttered pastoral base colors per county (distinct yet understated so
+    // mountains, forests, light roads, and bold county boundaries read cleanly at a glance!)
+    const COUNTY_LAND: [[f32; 3]; 6] = [
+        [136.0, 162.0, 108.0], // soft meadow green
+        [164.0, 158.0, 108.0], // warm sunlit grassland
+        [124.0, 154.0, 122.0], // cool sage highland
+        [156.0, 144.0, 108.0], // light golden heath
+        [130.0, 152.0, 104.0], // calm olive vale
+        [148.0, 162.0, 114.0], // pale pasture green
+    ];
+
+    let water_tex = art_pack::water();
     let data = pix.data_mut();
+
     for py in 0..ph {
+        let fy = ((py as f32 + 0.5) * inv - 0.5).clamp(0.0, (n - 1) as f32);
         let row = py * pw;
         for px in 0..pw {
+            let fx = ((px as f32 + 0.5) * inv - 0.5).clamp(0.0, (n - 1) as f32);
             let idx = row + px;
             let land = pix_land[idx];
             let county = pix_county[idx];
-            let fx = pix_wx[idx];
-            let fy = pix_wy[idx];
 
             let rgb = if land < 0.48 || county == 0 {
-                // Deep sunlit ocean with luminous turquoise coastal shoals & lapping surf foam
-                let wt = water_tex.sample_u8(px as i32, py as i32);
-                let wave = (vnoise(fx * 1.4, fy * 1.4) - 0.5) * 14.0;
+                // Calm deep blue water with subtle smooth coastal shallow glow (no busy wave noise)
+                let wt = water_tex.sample_u8(px as i32 / 2, py as i32 / 2);
                 let shoal = ((land - 0.08) / 0.40).clamp(0.0, 1.0);
-                let deep_r = f32::from(wt[0]) * 0.56 + 10.0;
-                let deep_g = f32::from(wt[1]) * 0.78 + 18.0;
-                let deep_b = f32::from(wt[2]) * 1.06 + 22.0;
-                let mut r = deep_r * (1.0 - shoal * 0.55) + 74.0 * (shoal * 0.55) + wave * 0.4;
-                let mut g = deep_g * (1.0 - shoal * 0.45) + 158.0 * (shoal * 0.45) + wave * 0.6;
-                let mut b = deep_b * (1.0 - shoal * 0.30) + 168.0 * (shoal * 0.30) + wave * 0.5;
-                // Gentle sea-foam rim right against coastline
-                let foam = ((land - 0.38) / 0.10).clamp(0.0, 1.0) * 0.46;
-                r = r * (1.0 - foam) + 236.0 * foam;
-                g = g * (1.0 - foam) + 244.0 * foam;
-                b = b * (1.0 - foam) + 240.0 * foam;
+                let mut r = 34.0 + f32::from(wt[0]) * 0.16 + shoal * 32.0;
+                let mut g = 88.0 + f32::from(wt[1]) * 0.22 + shoal * 44.0;
+                let mut b = 128.0 + f32::from(wt[2]) * 0.24 + shoal * 30.0;
+                let foam = ((land - 0.40) / 0.08).clamp(0.0, 1.0) * 0.22;
+                r = r * (1.0 - foam) + 216.0 * foam;
+                g = g * (1.0 - foam) + 230.0 * foam;
+                b = b * (1.0 - foam) + 232.0 * foam;
                 [r.clamp(0.0, 255.0) as u8, g.clamp(0.0, 255.0) as u8, b.clamp(0.0, 255.0) as u8]
             } else {
-                // Aerial countryside terrain sampled at crisp high resolution!
-                let gt = grass_tex.sample_u8(px as i32, py as i32);
-                let tint = COUNTY_TINTS[(county as usize) % COUNTY_TINTS.len()];
-                let dapple = 0.93 + 0.14 * vnoise(fx * 0.42 + 9.0, fy * 0.42 + 4.0);
-                let mut r = f32::from(gt[0]) * tint[0] * dapple;
-                let mut g = f32::from(gt[1]) * tint[1] * dapple;
-                let mut b = f32::from(gt[2]) * tint[2] * dapple;
+                // 1. Clean calm county base land (NO random texture noise or fake farmland blocks!)
+                let base = COUNTY_LAND[(county as usize) % COUNTY_LAND.len()];
+                let mut r = base[0];
+                let mut g = base[1];
+                let mut b = base[2];
 
-                // Golden sandy beach apron along shoreline
-                let beach = ((0.62 - land) / 0.14).clamp(0.0, 1.0);
-                if beach > 0.01 {
-                    let et = earth_tex.sample_u8(px as i32, py as i32);
-                    let br = f32::from(et[0]) * 1.18 + 38.0;
-                    let bg = f32::from(et[1]) * 1.12 + 30.0;
-                    let bb = f32::from(et[2]) * 0.96 + 18.0;
-                    let k = beach * 0.72;
-                    r = r * (1.0 - k) + br * k;
-                    g = g * (1.0 - k) + bg * k;
-                    b = b * (1.0 - k) + bb * k;
-                }
-
-                // Patchwork farmland fields (subtle aerial golden wheat & lush pasture plots!)
-                let farm = sample_f(&farm_g, n, fx, fy);
-                if farm > 0.25 {
-                    let wt = wheat_tex.sample_u8(px as i32, py as i32);
-                    let plot_sel = ((fx.floor() as i32 * 3 + fy.floor() as i32 * 5) & 3) as usize;
-                    let k = ((farm - 0.25) / 0.55).clamp(0.0, 1.0) * 0.52;
-                    let (fr, fg, fb) = match plot_sel {
-                        0 => (f32::from(wt[0]) * 1.05, f32::from(wt[1]) * 1.00, f32::from(wt[2]) * 0.78),
-                        1 => (f32::from(gt[0]) * 0.86, f32::from(gt[1]) * 1.10, f32::from(gt[2]) * 0.74),
-                        2 => (f32::from(wt[0]) * 0.92, f32::from(wt[1]) * 0.98, f32::from(wt[2]) * 0.72),
-                        _ => (f32::from(gt[0]) * 0.98, f32::from(gt[1]) * 1.02, f32::from(gt[2]) * 0.78),
-                    };
-                    r = r * (1.0 - k) + fr * k;
-                    g = g * (1.0 - k) + fg * k;
-                    b = b * (1.0 - k) + fb * k;
-                }
-
-                // Winding sandy-ochre dirt roads visible from the air
-                let road = sample_f(&road_g, n, fx, fy);
-                if road > 0.34 {
-                    let k = ((road - 0.34) / 0.36).clamp(0.0, 1.0) * 0.65;
-                    r = r * (1.0 - k) + 188.0 * k;
-                    g = g * (1.0 - k) + 158.0 * k;
-                    b = b * (1.0 - k) + 112.0 * k;
-                }
-
-                // Sculpted emerald forest canopies with SE cast shadow!
-                let forest_nw = sample_f(&forest_g, n, fx - 0.28, fy - 0.28);
+                // 2. Actual Forests / Trees (clean cohesive emerald canopy with gentle SE shadow)
+                let forest_nw = sample_f(&forest_g, n, fx - 0.22, fy - 0.22);
                 let forest = sample_f(&forest_g, n, fx, fy);
-                if forest_nw > 0.30 && forest < 0.45 {
-                    let sh = ((forest_nw - 0.30) * 0.55).clamp(0.0, 0.30);
+                if forest_nw > 0.38 && forest < 0.42 {
+                    let sh = ((forest_nw - 0.38) * 0.32).clamp(0.0, 0.16);
                     r *= 1.0 - sh;
                     g *= 1.0 - sh;
                     b *= 1.0 - sh;
                 }
-                if forest > 0.24 {
-                    let ct = canopy_tex.sample_u8(px as i32, py as i32);
-                    let crown = 0.84 + 0.32 * vnoise(fx * 3.4, fy * 3.4);
-                    let k = ((forest - 0.24) / 0.42).clamp(0.0, 1.0) * 0.86;
-                    let fr = f32::from(ct[0]) * 0.72 * crown;
-                    let fg = f32::from(ct[1]) * 0.84 * crown;
-                    let fb = f32::from(ct[2]) * 0.68 * crown;
-                    r = r * (1.0 - k) + fr * k;
-                    g = g * (1.0 - k) + fg * k;
-                    b = b * (1.0 - k) + fb * k;
+                if forest > 0.30 {
+                    let k = ((forest - 0.30) / 0.35).clamp(0.0, 1.0) * 0.80;
+                    // Gentle directional canopy lighting (NW brighter, SE slightly deeper green)
+                    let f_nw = sample_f(&forest_g, n, fx - 0.25, fy - 0.25);
+                    let f_se = sample_f(&forest_g, n, fx + 0.25, fy + 0.25);
+                    let lit = (1.0 + (f_se - f_nw) * 0.22).clamp(0.86, 1.14);
+                    r = r * (1.0 - k) + (68.0 * lit) * k;
+                    g = g * (1.0 - k) + (112.0 * lit) * k;
+                    b = b * (1.0 - k) + (60.0 * lit) * k;
                 }
 
-                // Rugged sunlit limestone mountain ridges with NW directional hillshading
+                // 3. Actual Mountains (clean sculpted grey-tan ridges with NW sunlit slope & SE shade)
                 let mtn = sample_f(&mtn_g, n, fx, fy);
-                if mtn > 0.20 {
-                    let rt = rock_tex.sample_u8(px as i32, py as i32);
-                    let ridge_nw = sample_f(&elev_s, n, fx - 0.35, fy - 0.35);
-                    let ridge_se = sample_f(&elev_s, n, fx + 0.35, fy + 0.35);
-                    let shade = (1.0 + (ridge_se - ridge_nw) * 1.45).clamp(0.62, 1.38);
-                    let peak = ((mtn - 0.62) / 0.38).clamp(0.0, 1.0);
-                    let k = ((mtn - 0.20) / 0.42).clamp(0.0, 1.0) * 0.92;
-                    let mr = (f32::from(rt[0]) * 1.02 * shade + peak * 46.0).clamp(0.0, 245.0);
-                    let mg = (f32::from(rt[1]) * 0.99 * shade + peak * 44.0).clamp(0.0, 242.0);
-                    let mb = (f32::from(rt[2]) * 0.94 * shade + peak * 40.0).clamp(0.0, 236.0);
+                if mtn > 0.24 {
+                    let e_nw = sample_f(&elev_s, n, fx - 0.32, fy - 0.32);
+                    let e_se = sample_f(&elev_s, n, fx + 0.32, fy + 0.32);
+                    let shade = (1.0 + (e_se - e_nw) * 1.35).clamp(0.66, 1.32);
+                    let peak = ((mtn - 0.65) / 0.35).clamp(0.0, 1.0);
+                    let k = ((mtn - 0.24) / 0.36).clamp(0.0, 1.0) * 0.90;
+                    let mr = (146.0 * shade + peak * 58.0).clamp(0.0, 238.0);
+                    let mg = (140.0 * shade + peak * 56.0).clamp(0.0, 234.0);
+                    let mb = (130.0 * shade + peak * 54.0).clamp(0.0, 228.0);
                     r = r * (1.0 - k) + mr * k;
                     g = g * (1.0 - k) + mg * k;
                     b = b * (1.0 - k) + mb * k;
-                }
-
-                // Subtle overall terrain hillshade relief across meadows
-                let e_nw = sample_f(&elev_s, n, fx - 0.5, fy - 0.5);
-                let e_se = sample_f(&elev_s, n, fx + 0.5, fy + 0.5);
-                let hill = (1.0 + (e_se - e_nw) * 0.55).clamp(0.84, 1.18);
-                r *= hill;
-                g *= hill;
-                b *= hill;
-
-                // Crystal-clear county boundary lines & coastline ink outline!
-                let mut diff_1 = false;
-                let mut diff_2 = false;
-                let mut sea_edge = false;
-                for &(dx, dy) in &[(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
-                    let nx = (px as i32 + dx).clamp(0, pw as i32 - 1) as usize;
-                    let ny = (py as i32 + dy).clamp(0, ph as i32 - 1) as usize;
-                    let nc = pix_county[ny * pw + nx];
-                    if nc == 0 {
-                        sea_edge = true;
-                    } else if nc != county {
-                        diff_1 = true;
-                    }
-                }
-                if !diff_1 {
-                    for &(dx, dy) in &[(-2i32, 0i32), (2, 0), (0, -2), (0, 2), (-1, -1), (1, 1), (-1, 1), (1, -1)] {
-                        let nx = (px as i32 + dx).clamp(0, pw as i32 - 1) as usize;
-                        let ny = (py as i32 + dy).clamp(0, ph as i32 - 1) as usize;
-                        let nc = pix_county[ny * pw + nx];
-                        if nc != 0 && nc != county {
-                            diff_2 = true;
-                            break;
-                        }
-                    }
-                }
-                if diff_1 {
-                    // Deep crisp charcoal-sepia county boundary line
-                    r = r * 0.16 + 26.0 * 0.84;
-                    g = g * 0.16 + 20.0 * 0.84;
-                    b = b * 0.16 + 14.0 * 0.84;
-                } else if diff_2 {
-                    // Subtle warm golden-parchment inner highlight right beside county borders so they POP!
-                    r = r * 0.62 + 236.0 * 0.38;
-                    g = g * 0.62 + 212.0 * 0.38;
-                    b = b * 0.62 + 150.0 * 0.38;
-                } else if sea_edge {
-                    // Subtle dark coastal rim
-                    r = r * 0.52 + 44.0 * 0.48;
-                    g = g * 0.52 + 38.0 * 0.48;
-                    b = b * 0.52 + 28.0 * 0.48;
                 }
 
                 [r.clamp(0.0, 255.0) as u8, g.clamp(0.0, 255.0) as u8, b.clamp(0.0, 255.0) as u8]
@@ -1452,37 +1321,123 @@ pub(crate) fn campaign_aerial_preview(
         }
     }
 
-    // Stamp tiny aerial towns (warm terracotta village clusters) & stone castles (crisp square keeps)
-    let scale_px = pw as f32 / n as f32;
-    let stamp_dot = |buf: &mut [u8], cx: f32, cy: f32, rad: i32, rgb: [u8; 3], outline: [u8; 3]| {
-        let ix = cx.round() as i32;
-        let iy = cy.round() as i32;
-        for dy in -rad - 1..=rad + 1 {
-            let py = iy + dy;
-            if py < 0 || py >= ph as i32 { continue; }
-            for dx in -rad - 1..=rad + 1 {
-                let px = ix + dx;
-                if px < 0 || px >= pw as i32 { continue; }
-                let d = dx.abs().max(dy.abs());
-                let col = if d <= rad { rgb } else { outline };
-                let di = (py as usize * pw + px as usize) * 4;
-                buf[di..di + 4].copy_from_slice(&[col[0], col[1], col[2], 255]);
+    // 4. Actual Roads drawn strictly as thin, delicate LIGHT lines between adjacent road tiles
+    {
+        let scale_px = pw as f32 / n as f32;
+        let mut pb = PathBuilder::new();
+        for y in 0..n {
+            for x in 0..n {
+                if !road_b[y * n + x] {
+                    continue;
+                }
+                let x0 = (x as f32 + 0.5) * scale_px;
+                let y0 = (y as f32 + 0.5) * scale_px;
+                let has_road = |rx: i32, ry: i32| -> bool {
+                    rx >= 0
+                        && rx < n as i32
+                        && ry >= 0
+                        && ry < n as i32
+                        && road_b[ry as usize * n + rx as usize]
+                };
+                let ix = x as i32;
+                let iy = y as i32;
+                let mut linked = false;
+                // Orthogonal neighbors first
+                for &(dx, dy) in &[(1i32, 0i32), (0, 1)] {
+                    if has_road(ix + dx, iy + dy) {
+                        pb.move_to(x0, y0);
+                        pb.line_to(((ix + dx) as f32 + 0.5) * scale_px, ((iy + dy) as f32 + 0.5) * scale_px);
+                        linked = true;
+                    }
+                }
+                // Diagonal neighbors ONLY when no orthogonal corner bridge already connects them (avoids little triangles!)
+                for &(dx, dy) in &[(1i32, 1i32), (-1, 1)] {
+                    if has_road(ix + dx, iy + dy) && !has_road(ix + dx, iy) && !has_road(ix, iy + dy) {
+                        pb.move_to(x0, y0);
+                        pb.line_to(((ix + dx) as f32 + 0.5) * scale_px, ((iy + dy) as f32 + 0.5) * scale_px);
+                        linked = true;
+                    }
+                }
+                if !linked {
+                    pb.move_to(x0 - 0.5, y0);
+                    pb.line_to(x0 + 0.5, y0);
+                }
             }
         }
-    };
-    for &(tx, ty) in &towns {
-        let px = (tx + 0.5) * scale_px;
-        let py = (ty + 0.5) * scale_px;
-        let r = if dest_side >= 160 { 2 } else { 1 };
-        // Tiny village cluster of warm tiled roofs
-        stamp_dot(data, px - r as f32, py, r, [196, 128, 72], [58, 38, 22]);
-        stamp_dot(data, px + r as f32, py + 1.0, r, [212, 152, 86], [58, 38, 22]);
+        if let Some(path) = pb.finish() {
+            let mut paint = Paint { anti_alias: true, ..Paint::default() };
+            let rw = if dest_side >= 160 { 2.2 } else { 1.6 };
+            // Delicate light cream/sand road line
+            paint.set_color_rgba8(236, 224, 194, 175);
+            pix.stroke_path(
+                &path,
+                &paint,
+                &Stroke {
+                    width: rw,
+                    line_cap: tiny_skia::LineCap::Round,
+                    line_join: tiny_skia::LineJoin::Round,
+                    ..Stroke::default()
+                },
+                Transform::identity(),
+                None,
+            );
+        }
     }
-    for &(cx, cy) in &castles {
-        let px = (cx + 0.5) * scale_px;
-        let py = (cy + 0.5) * scale_px;
-        let r = if dest_side >= 160 { 2 } else { 1 };
-        stamp_dot(data, px, py, r, [214, 210, 198], [46, 42, 38]);
+
+    // 5. Crystal-clear County Boundaries & Coastline drawn LAST so borders are ALWAYS sharp & legible
+    //    even across forests, mountains, and roads!
+    let data = pix.data_mut();
+    let b_rad: i32 = if dest_side >= 160 { 2 } else { 1 };
+    for py in 0..ph {
+        let row = py * pw;
+        for px in 0..pw {
+            let idx = row + px;
+            let county = pix_county[idx];
+            if county == 0 {
+                continue;
+            }
+            let mut border_dist = 99i32;
+            let mut sea_edge = false;
+            for dy in -b_rad..=b_rad {
+                let ny = (py as i32 + dy).clamp(0, ph as i32 - 1) as usize;
+                let nrow = ny * pw;
+                for dx in -b_rad..=b_rad {
+                    let d2 = dx * dx + dy * dy;
+                    if d2 == 0 || d2 > b_rad * b_rad + 1 {
+                        continue;
+                    }
+                    let nx = (px as i32 + dx).clamp(0, pw as i32 - 1) as usize;
+                    let nc = pix_county[nrow + nx];
+                    if nc == 0 {
+                        if d2 <= 2 {
+                            sea_edge = true;
+                        }
+                    } else if nc != county {
+                        let d = d2;
+                        if d < border_dist {
+                            border_dist = d;
+                        }
+                    }
+                }
+            }
+            let di = idx * 4;
+            if border_dist <= 2 {
+                // Crisp, bold dark-charcoal county boundary core
+                data[di] = 28;
+                data[di + 1] = 22;
+                data[di + 2] = 16;
+            } else if border_dist <= b_rad * b_rad + 1 {
+                // Clean warm light contrast halo right alongside the border so it stands out everywhere
+                data[di] = ((u16::from(data[di]) * 55 + 245 * 45) / 100) as u8;
+                data[di + 1] = ((u16::from(data[di + 1]) * 55 + 232 * 45) / 100) as u8;
+                data[di + 2] = ((u16::from(data[di + 2]) * 55 + 190 * 45) / 100) as u8;
+            } else if sea_edge {
+                // Clean subtle dark coastline ink outline
+                data[di] = ((u16::from(data[di]) * 45 + 32 * 55) / 100) as u8;
+                data[di + 1] = ((u16::from(data[di + 1]) * 45 + 28 * 55) / 100) as u8;
+                data[di + 2] = ((u16::from(data[di + 2]) * 45 + 22 * 55) / 100) as u8;
+            }
+        }
     }
 
     canvas.blit_detail_opaque(pix.data(), pw, at.0, at.1, clip);
