@@ -76,4 +76,5 @@ orders! {
     SetIndustryShare { county: usize, share: i32 }
     ToComputer { realm: u8 }
     BeginMove {}
+    CancelCastleOrder { county: u8 }
 }

@@ -109,12 +109,18 @@ impl Screen for DiplomacyScreen {
         let Event::Click { x, y } = event else {
             return match event {
                 // arm: 0x0042FF10/diplo-right-exit right-release
-                Event::RightClick { .. } => Transition::Pop,
+                Event::RightClick { .. } | Event::KeyDown(Key::Escape) => Transition::Pop,
                 // arm: 0x0040E7E4/diplo-ok left-release
                 Event::Release { x, y } if OK.contains(x, y) => Transition::Pop,
                 _ => Transition::Stay,
             };
         };
+        // Native "Compare Lords" button -> recounts standings and opens Greatest Nobles comparison!
+        if ctx.assets.has_native_art() && COMPARE_LORDS_BUTTON.contains(x, y) {
+            crate::screens::nobles::recount(ctx.game);
+            ctx.game.nobles_spoken = ctx.game.nobles_spoken.wrapping_add(1);
+            return Transition::Push(ScreenId::Nobles);
+        }
         // arm: 0x004369BD/diplo-pick-lord left-press
         //
         // `FUN_004369BD` walks the same cards the painter stacked and hit-tests
@@ -176,7 +182,23 @@ impl Screen for DiplomacyScreen {
         if let Some(h) = menu.inset_height() {
             pen.inset(canvas, Rect::new(MENU_INSET_X, MENU_INSET_Y, MENU_INSET_W, h));
         }
-        if menu.draws_seal() {
+        if a.original && canvas.has_detail() {
+            crate::original::ui_chrome::compare_lords_button(
+                canvas,
+                COMPARE_LORDS_BUTTON.x,
+                COMPARE_LORDS_BUTTON.y,
+                COMPARE_LORDS_BUTTON.w,
+                COMPARE_LORDS_BUTTON.h,
+            );
+            pen.body_centred(
+                canvas,
+                COMPARE_LORDS_BUTTON.x + 36,
+                COMPARE_LORDS_BUTTON.y + 12,
+                COMPARE_LORDS_BUTTON.w - 42,
+                "Compare Lords",
+                font::TEXT,
+            );
+        } else if menu.draws_seal() {
             pen.misc_frame(canvas, SEAL_FRAME, SEAL_AT.0, SEAL_AT.1);
         }
         for (slot, row) in menu.rows().iter().enumerate() {

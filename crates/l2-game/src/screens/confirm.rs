@@ -66,6 +66,8 @@ pub enum Ask {
     Siege { unit: usize, county: u8, dest: (u8, u8) },
     /// `Panel_DisbandButton` (`0x0043733A`) → `Ui_OpenConfirm(6, …)`, group 10 index 6 ("Disband army?").
     DisbandArmy(usize),
+    /// Cancel a pending castle upgrade or construction order and refund delivered materials.
+    CancelCastleUpgrade(u8),
 }
 
 impl Ask {
@@ -83,6 +85,7 @@ impl Ask {
             Ask::DestroyField { .. } => 10,
             Ask::Siege { .. } => 8,
             Ask::DisbandArmy(_) => 6,
+            Ask::CancelCastleUpgrade(_) => 99,
         }
     }
 
@@ -111,6 +114,7 @@ impl Ask {
             Ask::DestroyField { .. } => "Destroy field?",
             Ask::Siege { .. } => "Besiege castle?",
             Ask::DisbandArmy(_) => "Disband this army?",
+            Ask::CancelCastleUpgrade(_) => "Cancel castle upgrade?",
         }
     }
 }
@@ -177,6 +181,11 @@ impl ConfirmScreen {
                     crate::message::tell_player(ctx.game, crate::message::group::CANNOT_DISBAND);
                     ctx.game.map_click_latch = true;
                 }
+                Transition::Pop
+            }
+            Ask::CancelCastleUpgrade(county) => {
+                let _ = ctx.issue(crate::command::CancelCastleOrder { county });
+                ctx.game.map_click_latch = true;
                 Transition::Pop
             }
             _ => Transition::Pop,

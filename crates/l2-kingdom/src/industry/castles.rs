@@ -103,6 +103,46 @@ pub fn order_castle(t: &Tables, county: &mut County, realm: &mut Realm, castle_t
     true
 }
 
+/// Cancel an active castle build or upgrade order (`castle_degraded == CASTLE_DEGRADED_BUILDING`),
+/// refunding any net materials already delivered to the project and restoring the previously
+/// standing castle tier (`county.castle_building`, or `0` for a brand-new build on an empty plot).
+pub fn cancel_castle_order(t: &Tables, county: &mut County, realm: &mut Realm) -> bool {
+    if county.castle_degraded != crate::siege::CASTLE_DEGRADED_BUILDING {
+        return false;
+    }
+    let prev = county.castle_building;
+    let target = county.castle_type;
+    let paid_wood = (county.castle_wood_total - county.castle_wood_owed).max(0);
+    let paid_stone = (county.castle_stone_total - county.castle_stone_owed).max(0);
+    realm.wood += paid_wood;
+    realm.stone += paid_stone;
+    // Reverse any negative-delta material credit that `order_castle` refunded when upgrading
+    // (e.g. Motte & Bailey -> Stone Keep refunds excess wood) so order+cancel cannot duplicate stock.
+    if prev != 0 && target != 0 {
+        let (new_wood, new_stone) = castle_cost(t, target);
+        let (had_wood, had_stone) = castle_cost(t, prev);
+        if had_wood > new_wood {
+            realm.wood = (realm.wood - (had_wood - new_wood)).max(0);
+        }
+        if had_stone > new_stone {
+            realm.stone = (realm.stone - (had_stone - new_stone)).max(0);
+        }
+    }
+    county.castle_type = prev;
+    county.castle_building = 0;
+    county.castle_degraded = 0;
+    county.castle_switch = false;
+    county.castle_work_left = 0;
+    county.castle_work_total = 0;
+    county.castle_wood_total = 0;
+    county.castle_stone_total = 0;
+    county.castle_wood_owed = 0;
+    county.castle_stone_owed = 0;
+    county.castle_percent = 0;
+    crate::labour::toggle_industry_share(county, crate::tables::JOB_CASTLE_BUILDING, false);
+    true
+}
+
 fn take_from(store: &mut i32, want: i32) -> i32 {
     if *store < want {
         let owed = want - *store;

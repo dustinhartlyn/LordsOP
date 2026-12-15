@@ -992,6 +992,14 @@ static PROP_CASTLES: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-castles.qoi")));
 static PROP_CASTLE_KEEP: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-castle-keep.qoi")));
+static PROP_CASTLES_BUILDING: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-castles-building.qoi")));
+static PROP_CASTLES_DAMAGED: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-castles-damaged.qoi")));
+static ICON_FIELD_BARREN: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/icon-field-barren.qoi")));
+static ICON_FIELD_RECLAIM: LazyLock<RawImage> =
+    LazyLock::new(|| RawImage::qoi(include_bytes!("art/icon-field-reclaim.qoi")));
 static PROP_BUILDINGS: LazyLock<RawImage> =
     LazyLock::new(|| RawImage::qoi(include_bytes!("art/prop-buildings.qoi")));
 static PROP_SIEGE_PARTS: LazyLock<RawImage> =
@@ -1114,6 +1122,10 @@ pub(crate) fn soldiers_parts_mask() -> &'static RawImage { &SOLDIERS_PARTS_MASK 
 pub(crate) fn prop_castles() -> &'static RawImage { &PROP_CASTLES }
 #[allow(dead_code)]
 pub(crate) fn prop_castle_keep() -> &'static RawImage { &PROP_CASTLE_KEEP }
+pub(crate) fn prop_castles_building() -> &'static RawImage { &PROP_CASTLES_BUILDING }
+pub(crate) fn prop_castles_damaged() -> &'static RawImage { &PROP_CASTLES_DAMAGED }
+pub(crate) fn icon_field_barren() -> &'static RawImage { &ICON_FIELD_BARREN }
+pub(crate) fn icon_field_reclaim() -> &'static RawImage { &ICON_FIELD_RECLAIM }
 #[allow(dead_code)]
 pub(crate) fn prop_buildings() -> &'static RawImage { &PROP_BUILDINGS }
 #[allow(dead_code)]

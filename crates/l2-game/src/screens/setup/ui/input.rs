@@ -224,27 +224,22 @@ impl SetupScreen {
                         crate::original::ui_chrome::Border::RivetedGold,
                     );
 
-                    // Live cartographic minimap preview of the track's opening map
-                    if let Some(m) = ctx.assets.minimap(first_slot) {
+                    // High-resolution aerial ("from an airplane") preview of the track's opening map
+                    if let Some(slot_data) = ctx.assets.slot(first_slot) {
+                        crate::original::ui_chrome::campaign_aerial_preview(
+                            canvas,
+                            first_slot,
+                            &slot_data,
+                            (84, 224),
+                            128,
+                        );
+                    } else if let Some(m) = ctx.assets.minimap(first_slot) {
                         crate::original::ui_chrome::campaign_minimap(
                             canvas,
                             &m,
                             (84, 224),
                             0,
-                            |c| {
-                                if c == 0 {
-                                    crate::original::ui_chrome::realm_minimap_rgb(0)
-                                } else {
-                                    const REGION_COLS: [[u8; 3]; 5] = [
-                                        [146, 168, 108],
-                                        [172, 152, 98],
-                                        [134, 156, 128],
-                                        [166, 138, 106],
-                                        [128, 148, 112],
-                                    ];
-                                    REGION_COLS[c as usize % REGION_COLS.len()]
-                                }
-                            },
+                            |c| crate::original::ui_chrome::realm_minimap_rgb(if c == 0 { 0 } else { (c % 5) + 1 }),
                         );
                     }
                     let first_name = pen.assets.text(GROUP_MAPS, first_slot).to_string();
@@ -400,27 +395,24 @@ impl SetupScreen {
             // - Enlarged 192x192 cartographic minimap on the center-left (x=158, y=12)
             // - Larger 8-row map browser window on the right (x=362, y=12, w=266, h=174)
             // - Only two larger primary buttons: "Begin" and "Defaults" (y=192, h=38)
-            if let Some(m) = ctx.assets.minimap(self.map) {
+            // High-resolution aerial ("from an airplane") 192x192 (576x576 physical px) preview
+            // showing smooth coastlines, forests, mountains, farmland, roads, towns & clear borders!
+            if let Some(slot_data) = ctx.assets.slot(self.map) {
+                crate::original::ui_chrome::campaign_aerial_preview(
+                    canvas,
+                    self.map,
+                    &slot_data,
+                    (158, 12),
+                    192,
+                );
+            } else if let Some(m) = ctx.assets.minimap(self.map) {
                 crate::original::ui_chrome::campaign_minimap_sized(
                     canvas,
                     &m,
                     (158, 12),
                     192,
                     0,
-                    |c| {
-                        if c == 0 {
-                            crate::original::ui_chrome::realm_minimap_rgb(0)
-                        } else {
-                            const REGION_COLS: [[u8; 3]; 5] = [
-                                [148, 170, 108],
-                                [176, 154, 98],
-                                [132, 158, 130],
-                                [168, 138, 106],
-                                [128, 148, 114],
-                            ];
-                            REGION_COLS[c as usize % REGION_COLS.len()]
-                        }
-                    },
+                    |c| crate::original::ui_chrome::realm_minimap_rgb(if c == 0 { 0 } else { (c % 5) + 1 }),
                 );
             }
             crate::original::ui_chrome::panel(

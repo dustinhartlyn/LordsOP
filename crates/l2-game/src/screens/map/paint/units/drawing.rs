@@ -194,6 +194,24 @@ pub(crate) fn draw_flags(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ctx, cli
                 }
             }
         }
+        // Clickable "Materials Needed / Upgrade Pending" badge over castles waiting to start
+        // construction (drawn even without a garrison so the player can always see & cancel it).
+        if canvas.has_detail() {
+            if let Some((badge, needs_materials)) =
+                castle_pending_badge(screen, ctx, id as u8)
+            {
+                if clip.contains(badge.x + badge.w / 2, badge.y + badge.h / 2) {
+                    crate::original::ui_chrome::castle_materials_badge(
+                        canvas,
+                        badge.x,
+                        badge.y,
+                        badge.w,
+                        badge.h,
+                        needs_materials,
+                    );
+                }
+            }
+        }
         if county.castle_type == 0 || county.garrison_unit == 0 {
             continue;
         }
@@ -222,6 +240,41 @@ pub(crate) fn draw_flags(screen: &MapScreen, canvas: &mut Canvas, ctx: &Ctx, cli
         let Some(frame) = campaign::flag_frame(garrison_shield, phase) else { continue };
         flag(screen, canvas, ctx, clip, tile, frame);
     }
+}
+
+/// Screen rectangle and material-shortage state for the clickable "Materials Needed / Pending
+/// Upgrade" badge over a player-owned castle whose build/upgrade has not begun construction yet.
+pub fn castle_pending_badge(
+    screen: &MapScreen,
+    ctx: &Ctx,
+    county_id: u8,
+) -> Option<(Rect, bool)> {
+    let k = &ctx.game.kingdom;
+    let c = k.counties.get(county_id as usize)?;
+    if c.owner != ctx.game.player
+        || c.castle_type == 0
+        || c.castle_degraded != l2_kingdom::siege::CASTLE_DEGRADED_BUILDING
+    {
+        return None;
+    }
+    let needs_materials = industry::castle_materials_percent(c) < 100;
+    let not_started = needs_materials
+        || (c.castle_percent == 0 && c.castle_work_left == c.castle_work_total);
+    if !not_started {
+        return None;
+    }
+    let tile = l2_kingdom::map::castle_tile(&k.campaign.map, county_id)?;
+    if ctx.game.hides_tile(tile) {
+        return None;
+    }
+    let (tx, ty) = l2_kingdom::map::coords(tile);
+    let (cx, cy) = campaign::tile_centre(screen.view, &screen.zoom, tx as usize, ty as usize)?;
+    let (w, h, dx, dy) = if screen.zoom.set == 0 {
+        (28, 28, 12, -36)
+    } else {
+        (18, 18, 4, -18)
+    };
+    Some((Rect::new(cx + dx, cy + dy, w, h), needs_materials))
 }
 
 /// **`FUN_00407F82`'s two draws** — the mark, then the count under it.

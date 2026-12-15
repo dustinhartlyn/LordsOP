@@ -165,7 +165,7 @@ impl MapScreen {
         if native {
             scape::draw(
                 &mut self.scape, &mut self.base, &mut self.tags, scenery, &self.zoom, &slot, map,
-                fog,
+                &ctx.game.kingdom.counties, fog,
             );
         } else {
             let mut lattice = Lattice::build(&slot);
@@ -418,9 +418,17 @@ impl MapScreen {
                 .wrapping_mul(0x100_0001)
                 .wrapping_add(c.castle_type as u64)
                 .wrapping_mul(0x101)
+                .wrapping_add(c.castle_building as u64)
+                .wrapping_mul(0x101)
                 .wrapping_add(c.castle_degraded as u64)
                 .wrapping_mul(0x101)
-                .wrapping_add(c.castle_percent as u64);
+                .wrapping_add(c.castle_percent as u64)
+                .wrapping_mul(0x101)
+                .wrapping_add(c.castle_wood_owed.max(0) as u64)
+                .wrapping_mul(0x101)
+                .wrapping_add(c.castle_stone_owed.max(0) as u64)
+                .wrapping_mul(0x101)
+                .wrapping_add(c.castle_work_left.max(0) as u64);
         }
         n
     }

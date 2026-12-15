@@ -39,12 +39,19 @@ struct MinimapCache {
     pix: Pixmap,
 }
 
+struct AerialPreviewCache {
+    slot_id: usize,
+    dest_side: usize,
+    pix: Pixmap,
+}
+
 thread_local! {
     static PANEL_CACHE: RefCell<Vec<(PanelKey, Pixmap)>> = const { RefCell::new(Vec::new()) };
     static RULE_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static ICON_CACHE: RefCell<Vec<(IconKey, Pixmap)>> = const { RefCell::new(Vec::new()) };
     static SHIELD_CACHE: RefCell<Vec<(ShieldKey, Pixmap)>> = const { RefCell::new(Vec::new()) };
     static MINIMAP_CACHE: RefCell<Option<MinimapCache>> = const { RefCell::new(None) };
+    static AERIAL_PREVIEW_CACHE: RefCell<Vec<AerialPreviewCache>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Fill a logical rectangle with a richly textured 3x medieval material and border.
@@ -1051,6 +1058,444 @@ pub(crate) fn campaign_minimap_sized(
     frame(canvas, at.0, at.1, dest_side as i32, dest_side as i32, true);
 }
 
+/// High-resolution aerial ("view from an airplane") campaign setup preview minimap rendered at
+/// full 3x native detail (`576×576` physical px for `dest_side = 192`, `384×384` for `128`).
+///
+/// Renders smooth organic coastlines, turquoise coastal shallows, sunlit meadows, patchwork
+/// farmland, sculpted emerald forest canopies with soft shadows, NW-lit rocky mountain ridges,
+/// winding sandy country roads, miniature towns & castles, and crystal-clear county boundaries.
+pub(crate) fn campaign_aerial_preview(
+    canvas: &mut Canvas,
+    slot_id: usize,
+    slot: &l2_formats::maps::MapSlot<'_>,
+    at: (i32, i32),
+    dest_side: usize,
+) {
+    if !canvas.has_detail() {
+        return;
+    }
+    use l2_formats::maps::{Plane, PLANE_DIM};
+    use l2_kingdom::map::{self, flags};
+
+    let pw = dest_side * SCALE;
+    let ph = dest_side * SCALE;
+    let clip = Clip::new(at.0, at.1, at.0 + dest_side as i32, at.1 + dest_side as i32);
+
+    let hit = AERIAL_PREVIEW_CACHE.with(|cache| {
+        let cache = cache.borrow();
+        if let Some(c) = cache.iter().find(|c| c.slot_id == slot_id && c.dest_side == dest_side) {
+            canvas.blit_detail_opaque(c.pix.data(), pw, at.0, at.1, clip);
+            return true;
+        }
+        false
+    });
+    if hit {
+        frame(canvas, at.0, at.1, dest_side as i32, dest_side as i32, true);
+        return;
+    }
+
+    let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
+    let n = PLANE_DIM; // 64
+    let n2 = n * n;
+    let mut county_g = vec![0u8; n2];
+    let mut land_g = vec![0.0f32; n2];
+    let mut forest_g = vec![0.0f32; n2];
+    let mut mtn_g = vec![0.0f32; n2];
+    let mut farm_g = vec![0.0f32; n2];
+    let mut road_g = vec![0.0f32; n2];
+    let mut elev_g = vec![0.0f32; n2];
+    let mut towns: Vec<(f32, f32)> = Vec::new();
+    let mut castles: Vec<(f32, f32)> = Vec::new();
+
+    for y in 0..n {
+        for x in 0..n {
+            let i = y * n + x;
+            let c = slot.at(Plane::County, x, y);
+            let f = slot.at(Plane::Flags, x, y);
+            let bank = slot.at(Plane::GfxBank, x, y);
+            let water = c == 0 || (f & flags::NO_COUNTY) != 0;
+            if water {
+                elev_g[i] = -0.35;
+                continue;
+            }
+            county_g[i] = c;
+            land_g[i] = 1.0;
+            if (f & flags::ROAD) != 0 {
+                road_g[i] = 1.0;
+            }
+            if (f & flags::FARMLAND) != 0 {
+                farm_g[i] = 1.0;
+                elev_g[i] = 0.08;
+            } else if (f & flags::CASTLE) != 0 {
+                // In Lords II map planes, `flags::CASTLE` (0x40) marks county town blocks.
+                let is_nw = (x == 0 || (slot.at(Plane::Flags, x - 1, y) & flags::CASTLE) == 0)
+                    && (y == 0 || (slot.at(Plane::Flags, x, y - 1) & flags::CASTLE) == 0);
+                if is_nw {
+                    towns.push((x as f32 + 0.5, y as f32 + 0.5));
+                }
+                elev_g[i] = 0.14;
+            } else if (f & flags::SETTLEMENT) != 0 {
+                let bank_sel = bank & map::BANK_SELECTOR;
+                if bank_sel == 0x10 || bank_sel == 0x00 {
+                    let is_nw = (x == 0 || (slot.at(Plane::Flags, x - 1, y) & flags::SETTLEMENT) == 0)
+                        && (y == 0 || (slot.at(Plane::Flags, x, y - 1) & flags::SETTLEMENT) == 0);
+                    if is_nw {
+                        castles.push((x as f32 + 0.5, y as f32 + 0.5));
+                    }
+                }
+                elev_g[i] = 0.15;
+            } else if (f & flags::ROUGH) != 0 {
+                if (bank & map::BANK_SELECTOR) == map::BANK_MOUNTAIN {
+                    mtn_g[i] = 1.0;
+                    elev_g[i] = 1.0;
+                } else {
+                    forest_g[i] = 1.0;
+                    elev_g[i] = 0.34;
+                }
+            } else {
+                elev_g[i] = 0.12;
+            }
+        }
+    }
+
+    // Gentle elevation blur for smooth aerial hillshade relief
+    let mut elev_s = vec![0.0f32; n2];
+    for y in 0..n {
+        for x in 0..n {
+            let mut sum = 0.0f32;
+            let mut wt = 0.0f32;
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let nx = (x as i32 + dx).clamp(0, n as i32 - 1) as usize;
+                    let ny = (y as i32 + dy).clamp(0, n as i32 - 1) as usize;
+                    let w = if dx == 0 && dy == 0 { 4.0 } else if dx == 0 || dy == 0 { 2.0 } else { 1.0 };
+                    sum += elev_g[ny * n + nx] * w;
+                    wt += w;
+                }
+            }
+            elev_s[y * n + x] = sum / wt;
+        }
+    }
+
+    #[inline]
+    fn sample_f(grid: &[f32], n: usize, fx: f32, fy: f32) -> f32 {
+        let fx = fx.clamp(0.0, (n - 1) as f32);
+        let fy = fy.clamp(0.0, (n - 1) as f32);
+        let x0 = fx.floor() as usize;
+        let y0 = fy.floor() as usize;
+        let x1 = (x0 + 1).min(n - 1);
+        let y1 = (y0 + 1).min(n - 1);
+        let u = fx - x0 as f32;
+        let v = fy - y0 as f32;
+        let su = u * u * (3.0 - 2.0 * u);
+        let sv = v * v * (3.0 - 2.0 * v);
+        let a = grid[y0 * n + x0];
+        let b = grid[y0 * n + x1];
+        let c = grid[y1 * n + x0];
+        let d = grid[y1 * n + x1];
+        (a + (b - a) * su) * (1.0 - sv) + (c + (d - c) * su) * sv
+    }
+
+    #[inline]
+    fn hash_n(x: i32, y: i32) -> f32 {
+        let mut h = (x as u32).wrapping_mul(0x9e37_79b1) ^ (y as u32).wrapping_mul(0x85eb_ca6b);
+        h = (h ^ (h >> 16)).wrapping_mul(0x7feb_352d);
+        h ^= h >> 15;
+        (h & 0xFFFF) as f32 * (1.0 / 65535.0)
+    }
+
+    #[inline]
+    fn vnoise(x: f32, y: f32) -> f32 {
+        let ix = x.floor() as i32;
+        let iy = y.floor() as i32;
+        let fx = x - ix as f32;
+        let fy = y - iy as f32;
+        let ux = fx * fx * (3.0 - 2.0 * fx);
+        let uy = fy * fy * (3.0 - 2.0 * fy);
+        let a = hash_n(ix, iy);
+        let b = hash_n(ix + 1, iy);
+        let c = hash_n(ix, iy + 1);
+        let d = hash_n(ix + 1, iy + 1);
+        (a + (b - a) * ux) * (1.0 - uy) + (c + (d - c) * ux) * uy
+    }
+
+    // Subtle pastoral county tints so each province is effortlessly distinct while looking like real countryside
+    const COUNTY_TINTS: [[f32; 3]; 6] = [
+        [1.00, 1.03, 0.92], // lush sunlit meadow green
+        [1.10, 1.00, 0.86], // warm golden-harvest countryside
+        [0.92, 1.04, 0.98], // cool emerald highland
+        [1.06, 0.95, 0.88], // warm russet heath
+        [0.95, 1.00, 0.90], // rich olive vale
+        [1.04, 1.04, 0.94], // sunlit clover plain
+    ];
+
+    let water_tex = art_pack::water();
+    let grass_tex = art_pack::grass();
+    let canopy_tex = art_pack::canopy();
+    let rock_tex = art_pack::rock();
+    let wheat_tex = art_pack::wheat();
+    let earth_tex = art_pack::earth();
+
+    // First compute smoothly warped county ID per physical pixel so borders curve organically!
+    let inv = n as f32 / pw as f32;
+    let mut pix_county = vec![0u8; pw * ph];
+    let mut pix_land = vec![0.0f32; pw * ph];
+    let mut pix_wx = vec![0.0f32; pw * ph];
+    let mut pix_wy = vec![0.0f32; pw * ph];
+
+    for py in 0..ph {
+        let fy0 = (py as f32 + 0.5) * inv - 0.5;
+        let row = py * pw;
+        for px in 0..pw {
+            let fx0 = (px as f32 + 0.5) * inv - 0.5;
+            // Subtle organic fractal domain warp (0.28 tile amplitude) eliminates blocky 64x64 edges
+            let wx = (vnoise(fx0 * 0.85 + 3.1, fy0 * 0.85 + 7.4) - 0.5) * 0.34
+                + (vnoise(fx0 * 2.1 + 11.7, fy0 * 2.1 + 2.3) - 0.5) * 0.14;
+            let wy = (vnoise(fx0 * 0.85 + 17.9, fy0 * 0.85 + 5.2) - 0.5) * 0.34
+                + (vnoise(fx0 * 2.1 + 4.8, fy0 * 2.1 + 19.1) - 0.5) * 0.14;
+            let fx = (fx0 + wx).clamp(0.0, (n - 1) as f32);
+            let fy = (fy0 + wy).clamp(0.0, (n - 1) as f32);
+            let land = sample_f(&land_g, n, fx, fy);
+            pix_land[row + px] = land;
+            pix_wx[row + px] = fx;
+            pix_wy[row + px] = fy;
+            if land >= 0.48 {
+                let cx = (fx.round() as i32).clamp(0, n as i32 - 1) as usize;
+                let cy = (fy.round() as i32).clamp(0, n as i32 - 1) as usize;
+                let mut c = county_g[cy * n + cx];
+                if c == 0 {
+                    // Nearest non-zero county in 3x3 when warped right onto shoreline
+                    'find_c: for dy in -1i32..=1 {
+                        for dx in -1i32..=1 {
+                            let nx = (cx as i32 + dx).clamp(0, n as i32 - 1) as usize;
+                            let ny = (cy as i32 + dy).clamp(0, n as i32 - 1) as usize;
+                            if county_g[ny * n + nx] != 0 {
+                                c = county_g[ny * n + nx];
+                                break 'find_c;
+                            }
+                        }
+                    }
+                }
+                pix_county[row + px] = c;
+            }
+        }
+    }
+
+    let data = pix.data_mut();
+    for py in 0..ph {
+        let row = py * pw;
+        for px in 0..pw {
+            let idx = row + px;
+            let land = pix_land[idx];
+            let county = pix_county[idx];
+            let fx = pix_wx[idx];
+            let fy = pix_wy[idx];
+
+            let rgb = if land < 0.48 || county == 0 {
+                // Deep sunlit ocean with luminous turquoise coastal shoals & lapping surf foam
+                let wt = water_tex.sample_u8(px as i32, py as i32);
+                let wave = (vnoise(fx * 1.4, fy * 1.4) - 0.5) * 14.0;
+                let shoal = ((land - 0.08) / 0.40).clamp(0.0, 1.0);
+                let deep_r = f32::from(wt[0]) * 0.56 + 10.0;
+                let deep_g = f32::from(wt[1]) * 0.78 + 18.0;
+                let deep_b = f32::from(wt[2]) * 1.06 + 22.0;
+                let mut r = deep_r * (1.0 - shoal * 0.55) + 74.0 * (shoal * 0.55) + wave * 0.4;
+                let mut g = deep_g * (1.0 - shoal * 0.45) + 158.0 * (shoal * 0.45) + wave * 0.6;
+                let mut b = deep_b * (1.0 - shoal * 0.30) + 168.0 * (shoal * 0.30) + wave * 0.5;
+                // Gentle sea-foam rim right against coastline
+                let foam = ((land - 0.38) / 0.10).clamp(0.0, 1.0) * 0.46;
+                r = r * (1.0 - foam) + 236.0 * foam;
+                g = g * (1.0 - foam) + 244.0 * foam;
+                b = b * (1.0 - foam) + 240.0 * foam;
+                [r.clamp(0.0, 255.0) as u8, g.clamp(0.0, 255.0) as u8, b.clamp(0.0, 255.0) as u8]
+            } else {
+                // Aerial countryside terrain sampled at crisp high resolution!
+                let gt = grass_tex.sample_u8(px as i32, py as i32);
+                let tint = COUNTY_TINTS[(county as usize) % COUNTY_TINTS.len()];
+                let dapple = 0.93 + 0.14 * vnoise(fx * 0.42 + 9.0, fy * 0.42 + 4.0);
+                let mut r = f32::from(gt[0]) * tint[0] * dapple;
+                let mut g = f32::from(gt[1]) * tint[1] * dapple;
+                let mut b = f32::from(gt[2]) * tint[2] * dapple;
+
+                // Golden sandy beach apron along shoreline
+                let beach = ((0.62 - land) / 0.14).clamp(0.0, 1.0);
+                if beach > 0.01 {
+                    let et = earth_tex.sample_u8(px as i32, py as i32);
+                    let br = f32::from(et[0]) * 1.18 + 38.0;
+                    let bg = f32::from(et[1]) * 1.12 + 30.0;
+                    let bb = f32::from(et[2]) * 0.96 + 18.0;
+                    let k = beach * 0.72;
+                    r = r * (1.0 - k) + br * k;
+                    g = g * (1.0 - k) + bg * k;
+                    b = b * (1.0 - k) + bb * k;
+                }
+
+                // Patchwork farmland fields (subtle aerial golden wheat & lush pasture plots!)
+                let farm = sample_f(&farm_g, n, fx, fy);
+                if farm > 0.25 {
+                    let wt = wheat_tex.sample_u8(px as i32, py as i32);
+                    let plot_sel = ((fx.floor() as i32 * 3 + fy.floor() as i32 * 5) & 3) as usize;
+                    let k = ((farm - 0.25) / 0.55).clamp(0.0, 1.0) * 0.52;
+                    let (fr, fg, fb) = match plot_sel {
+                        0 => (f32::from(wt[0]) * 1.05, f32::from(wt[1]) * 1.00, f32::from(wt[2]) * 0.78),
+                        1 => (f32::from(gt[0]) * 0.86, f32::from(gt[1]) * 1.10, f32::from(gt[2]) * 0.74),
+                        2 => (f32::from(wt[0]) * 0.92, f32::from(wt[1]) * 0.98, f32::from(wt[2]) * 0.72),
+                        _ => (f32::from(gt[0]) * 0.98, f32::from(gt[1]) * 1.02, f32::from(gt[2]) * 0.78),
+                    };
+                    r = r * (1.0 - k) + fr * k;
+                    g = g * (1.0 - k) + fg * k;
+                    b = b * (1.0 - k) + fb * k;
+                }
+
+                // Winding sandy-ochre dirt roads visible from the air
+                let road = sample_f(&road_g, n, fx, fy);
+                if road > 0.34 {
+                    let k = ((road - 0.34) / 0.36).clamp(0.0, 1.0) * 0.65;
+                    r = r * (1.0 - k) + 188.0 * k;
+                    g = g * (1.0 - k) + 158.0 * k;
+                    b = b * (1.0 - k) + 112.0 * k;
+                }
+
+                // Sculpted emerald forest canopies with SE cast shadow!
+                let forest_nw = sample_f(&forest_g, n, fx - 0.28, fy - 0.28);
+                let forest = sample_f(&forest_g, n, fx, fy);
+                if forest_nw > 0.30 && forest < 0.45 {
+                    let sh = ((forest_nw - 0.30) * 0.55).clamp(0.0, 0.30);
+                    r *= 1.0 - sh;
+                    g *= 1.0 - sh;
+                    b *= 1.0 - sh;
+                }
+                if forest > 0.24 {
+                    let ct = canopy_tex.sample_u8(px as i32, py as i32);
+                    let crown = 0.84 + 0.32 * vnoise(fx * 3.4, fy * 3.4);
+                    let k = ((forest - 0.24) / 0.42).clamp(0.0, 1.0) * 0.86;
+                    let fr = f32::from(ct[0]) * 0.72 * crown;
+                    let fg = f32::from(ct[1]) * 0.84 * crown;
+                    let fb = f32::from(ct[2]) * 0.68 * crown;
+                    r = r * (1.0 - k) + fr * k;
+                    g = g * (1.0 - k) + fg * k;
+                    b = b * (1.0 - k) + fb * k;
+                }
+
+                // Rugged sunlit limestone mountain ridges with NW directional hillshading
+                let mtn = sample_f(&mtn_g, n, fx, fy);
+                if mtn > 0.20 {
+                    let rt = rock_tex.sample_u8(px as i32, py as i32);
+                    let ridge_nw = sample_f(&elev_s, n, fx - 0.35, fy - 0.35);
+                    let ridge_se = sample_f(&elev_s, n, fx + 0.35, fy + 0.35);
+                    let shade = (1.0 + (ridge_se - ridge_nw) * 1.45).clamp(0.62, 1.38);
+                    let peak = ((mtn - 0.62) / 0.38).clamp(0.0, 1.0);
+                    let k = ((mtn - 0.20) / 0.42).clamp(0.0, 1.0) * 0.92;
+                    let mr = (f32::from(rt[0]) * 1.02 * shade + peak * 46.0).clamp(0.0, 245.0);
+                    let mg = (f32::from(rt[1]) * 0.99 * shade + peak * 44.0).clamp(0.0, 242.0);
+                    let mb = (f32::from(rt[2]) * 0.94 * shade + peak * 40.0).clamp(0.0, 236.0);
+                    r = r * (1.0 - k) + mr * k;
+                    g = g * (1.0 - k) + mg * k;
+                    b = b * (1.0 - k) + mb * k;
+                }
+
+                // Subtle overall terrain hillshade relief across meadows
+                let e_nw = sample_f(&elev_s, n, fx - 0.5, fy - 0.5);
+                let e_se = sample_f(&elev_s, n, fx + 0.5, fy + 0.5);
+                let hill = (1.0 + (e_se - e_nw) * 0.55).clamp(0.84, 1.18);
+                r *= hill;
+                g *= hill;
+                b *= hill;
+
+                // Crystal-clear county boundary lines & coastline ink outline!
+                let mut diff_1 = false;
+                let mut diff_2 = false;
+                let mut sea_edge = false;
+                for &(dx, dy) in &[(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+                    let nx = (px as i32 + dx).clamp(0, pw as i32 - 1) as usize;
+                    let ny = (py as i32 + dy).clamp(0, ph as i32 - 1) as usize;
+                    let nc = pix_county[ny * pw + nx];
+                    if nc == 0 {
+                        sea_edge = true;
+                    } else if nc != county {
+                        diff_1 = true;
+                    }
+                }
+                if !diff_1 {
+                    for &(dx, dy) in &[(-2i32, 0i32), (2, 0), (0, -2), (0, 2), (-1, -1), (1, 1), (-1, 1), (1, -1)] {
+                        let nx = (px as i32 + dx).clamp(0, pw as i32 - 1) as usize;
+                        let ny = (py as i32 + dy).clamp(0, ph as i32 - 1) as usize;
+                        let nc = pix_county[ny * pw + nx];
+                        if nc != 0 && nc != county {
+                            diff_2 = true;
+                            break;
+                        }
+                    }
+                }
+                if diff_1 {
+                    // Deep crisp charcoal-sepia county boundary line
+                    r = r * 0.16 + 26.0 * 0.84;
+                    g = g * 0.16 + 20.0 * 0.84;
+                    b = b * 0.16 + 14.0 * 0.84;
+                } else if diff_2 {
+                    // Subtle warm golden-parchment inner highlight right beside county borders so they POP!
+                    r = r * 0.62 + 236.0 * 0.38;
+                    g = g * 0.62 + 212.0 * 0.38;
+                    b = b * 0.62 + 150.0 * 0.38;
+                } else if sea_edge {
+                    // Subtle dark coastal rim
+                    r = r * 0.52 + 44.0 * 0.48;
+                    g = g * 0.52 + 38.0 * 0.48;
+                    b = b * 0.52 + 28.0 * 0.48;
+                }
+
+                [r.clamp(0.0, 255.0) as u8, g.clamp(0.0, 255.0) as u8, b.clamp(0.0, 255.0) as u8]
+            };
+
+            let di = idx * 4;
+            data[di..di + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+        }
+    }
+
+    // Stamp tiny aerial towns (warm terracotta village clusters) & stone castles (crisp square keeps)
+    let scale_px = pw as f32 / n as f32;
+    let stamp_dot = |buf: &mut [u8], cx: f32, cy: f32, rad: i32, rgb: [u8; 3], outline: [u8; 3]| {
+        let ix = cx.round() as i32;
+        let iy = cy.round() as i32;
+        for dy in -rad - 1..=rad + 1 {
+            let py = iy + dy;
+            if py < 0 || py >= ph as i32 { continue; }
+            for dx in -rad - 1..=rad + 1 {
+                let px = ix + dx;
+                if px < 0 || px >= pw as i32 { continue; }
+                let d = dx.abs().max(dy.abs());
+                let col = if d <= rad { rgb } else { outline };
+                let di = (py as usize * pw + px as usize) * 4;
+                buf[di..di + 4].copy_from_slice(&[col[0], col[1], col[2], 255]);
+            }
+        }
+    };
+    for &(tx, ty) in &towns {
+        let px = (tx + 0.5) * scale_px;
+        let py = (ty + 0.5) * scale_px;
+        let r = if dest_side >= 160 { 2 } else { 1 };
+        // Tiny village cluster of warm tiled roofs
+        stamp_dot(data, px - r as f32, py, r, [196, 128, 72], [58, 38, 22]);
+        stamp_dot(data, px + r as f32, py + 1.0, r, [212, 152, 86], [58, 38, 22]);
+    }
+    for &(cx, cy) in &castles {
+        let px = (cx + 0.5) * scale_px;
+        let py = (cy + 0.5) * scale_px;
+        let r = if dest_side >= 160 { 2 } else { 1 };
+        stamp_dot(data, px, py, r, [214, 210, 198], [46, 42, 38]);
+    }
+
+    canvas.blit_detail_opaque(pix.data(), pw, at.0, at.1, clip);
+    AERIAL_PREVIEW_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 16 {
+            cache.remove(0);
+        }
+        cache.push(AerialPreviewCache { slot_id, dest_side, pix });
+    });
+    frame(canvas, at.0, at.1, dest_side as i32, dest_side as i32, true);
+}
+
 /// Standard heraldic RGB colors for realm shield colors `0..=5` on painted minimaps.
 pub(crate) fn realm_minimap_rgb(colour: u8) -> [u8; 3] {
     match colour {
@@ -1313,226 +1758,88 @@ pub(crate) fn misc_widget(canvas: &mut Canvas, frame: usize, x: i32, y: i32) -> 
     }
 }
 
-/// Paint a crisp 3x gilded medallion for a **Barren / Unworked Dried Dirt** field
-/// (sun-baked cracked ochre earth + dry pebbles + withered twig, matching the ornate
-/// gold-trimmed frame aesthetic of `ui-icons.qoi`).
+/// Paint a photorealistic 3x gilded medallion for a **Barren / Unworked Dried Dirt** field.
 fn barren_field_medallion(canvas: &mut Canvas, x: i32, y: i32, size: i32) {
-    let pw = (size as usize) * SCALE;
-    let ph = (size as usize) * SCALE;
-    let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
-    let earth = art_pack::earth();
-    let data = pix.data_mut();
-    let inv_w = 1.0 / pw.max(1) as f32;
-    let inv_h = 1.0 / ph.max(1) as f32;
-    for py in 0..ph {
-        let v = py as f32 * inv_h;
-        let row = py * pw;
-        for px in 0..pw {
-            let u = px as f32 * inv_w;
-            let et = earth.sample_u8(px as i32 * 2, py as i32 * 2);
-            let vig = 1.0 - 0.32 * (((u - 0.5) * 2.0).powi(2) + ((v - 0.5) * 2.0).powi(2)).min(1.4);
-            // Parched dusty ochre-tan dried clay base
-            let r = (158.0 + f32::from(et[0]) * 0.42) * vig;
-            let g = (126.0 + f32::from(et[1]) * 0.36) * vig;
-            let b = (82.0 + f32::from(et[2]) * 0.28) * vig;
-            let di = (row + px) * 4;
-            data[di..di + 4].copy_from_slice(&[
-                r.clamp(0.0, 255.0) as u8,
-                g.clamp(0.0, 255.0) as u8,
-                b.clamp(0.0, 255.0) as u8,
-                255,
-            ]);
-        }
-    }
-
-    let t = Transform::from_scale(pw as f32 / 48.0, ph as f32 / 48.0);
-    let mut paint = Paint { anti_alias: true, ..Paint::default() };
-
-    // Crisp sun-baked dry-earth mud-crack fissure network
-    let cracks: &[&[(f32, f32)]] = &[
-        &[(6.0, 12.0), (16.0, 18.0), (24.0, 14.0), (35.0, 20.0), (43.0, 15.0)],
-        &[(16.0, 18.0), (14.0, 29.0), (8.0, 38.0)],
-        &[(24.0, 14.0), (27.0, 26.0), (22.0, 36.0), (28.0, 43.0)],
-        &[(14.0, 29.0), (27.0, 26.0), (38.0, 31.0), (42.0, 41.0)],
-        &[(20.0, 6.0), (24.0, 14.0)],
-        &[(35.0, 20.0), (38.0, 31.0)],
-    ];
-    let mut pb = PathBuilder::new();
-    for seg in cracks {
-        pb.move_to(seg[0].0, seg[0].1);
-        for &(cx, cy) in &seg[1..] {
-            pb.line_to(cx, cy);
-        }
-    }
-    if let Some(path) = pb.finish() {
-        // Subtle sunlit crack rim
-        paint.set_color_rgba8(222, 196, 148, 130);
-        pix.stroke_path(&path, &paint, &Stroke { width: 2.2, ..Stroke::default() }, t.post_translate(0.9, 0.9), None);
-        // Deep dark-brown dried clay crack
-        paint.set_color_rgba8(68, 48, 28, 235);
-        pix.stroke_path(
-            &path,
-            &paint,
-            &Stroke { width: 1.5, line_cap: tiny_skia::LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Stroke::default() },
-            t,
-            None,
-        );
-    }
-
-    // Scattered dry pebbles & bleached stones
-    for &(sx, sy, sr, shade) in &[
-        (11.0f32, 23.0f32, 2.3f32, 196u8),
-        (33.0, 13.0, 1.9, 182),
-        (36.0, 37.0, 2.5, 174),
-        (18.0, 39.0, 1.7, 206),
-        (10.0, 9.0, 1.6, 186),
-    ] {
-        if let Some(c) = PathBuilder::from_circle(sx + 0.7, sy + 0.9, sr) {
-            paint.set_color_rgba8(54, 38, 22, 175);
-            pix.fill_path(&c, &paint, FillRule::Winding, t, None);
-        }
-        if let Some(c) = PathBuilder::from_circle(sx, sy, sr) {
-            paint.set_color_rgba8(shade, (u16::from(shade) * 90 / 100) as u8, (u16::from(shade) * 72 / 100) as u8, 255);
-            pix.fill_path(&c, &paint, FillRule::Winding, t, None);
-        }
-    }
-
-    // Subtle withered dry brown scrub twig in center
-    let mut tw = PathBuilder::new();
-    tw.move_to(20.0, 33.0);
-    tw.line_to(25.0, 23.0);
-    tw.line_to(30.0, 17.0);
-    tw.move_to(24.0, 25.0);
-    tw.line_to(18.0, 19.0);
-    tw.move_to(27.0, 21.0);
-    tw.line_to(33.0, 23.0);
-    if let Some(path) = tw.finish() {
-        paint.set_color_rgba8(82, 58, 34, 220);
-        pix.stroke_path(&path, &paint, &Stroke { width: 1.4, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() }, t, None);
-    }
-
-    canvas.blit_detail_opaque(pix.data(), pw, x, y, Clip::new(x, y, x + size, y + size));
+    let src = art_pack::icon_field_barren();
+    art_pack::blit_region_to_canvas(canvas, src, 0, 0, src.width, src.height, x, y, size, size, true);
     frame(canvas, x, y, size, size, true);
 }
 
-/// Paint a crisp 3x gilded medallion for **Reclaim Field**
-/// (forged steel spade/pick turning dry dirt into rich dark soil with bright fresh green sprouts!).
+/// Paint a photorealistic 3x gilded medallion for **Reclaim Field**
+/// (wooden hand-plow & iron spade turning cracked barren earth into lush green sprouts).
 fn reclaim_field_medallion(canvas: &mut Canvas, x: i32, y: i32, size: i32) {
-    let pw = (size as usize) * SCALE;
-    let ph = (size as usize) * SCALE;
-    let Some(mut pix) = Pixmap::new(pw as u32, ph as u32) else { return };
-    let earth = art_pack::earth();
-    let data = pix.data_mut();
-    let inv_w = 1.0 / pw.max(1) as f32;
-    let inv_h = 1.0 / ph.max(1) as f32;
-    for py in 0..ph {
-        let v = py as f32 * inv_h;
-        let row = py * pw;
-        for px in 0..pw {
-            let u = px as f32 * inv_w;
-            let et = earth.sample_u8(px as i32 * 2, py as i32 * 2);
-            let vig = 1.0 - 0.30 * (((u - 0.5) * 2.0).powi(2) + ((v - 0.5) * 2.0).powi(2)).min(1.4);
-            // Upper soft dawn-sky backdrop transitioning to freshly turned rich loam below
-            let [r, g, b] = if v < 0.52 {
-                let sky_t = v / 0.52;
-                [
-                    (46.0 + 48.0 * sky_t) * vig,
-                    (74.0 + 54.0 * sky_t) * vig,
-                    (62.0 + 28.0 * sky_t) * vig,
-                ]
-            } else {
-                let furrow = 0.88 + 0.16 * ((u * 8.0).sin().abs());
-                [
-                    (92.0 + f32::from(et[0]) * 0.35) * furrow * vig,
-                    (64.0 + f32::from(et[1]) * 0.28) * furrow * vig,
-                    (38.0 + f32::from(et[2]) * 0.20) * furrow * vig,
-                ]
-            };
-            let di = (row + px) * 4;
-            data[di..di + 4].copy_from_slice(&[
-                r.clamp(0.0, 255.0) as u8,
-                g.clamp(0.0, 255.0) as u8,
-                b.clamp(0.0, 255.0) as u8,
-                255,
-            ]);
-        }
-    }
-
-    let t = Transform::from_scale(pw as f32 / 48.0, ph as f32 / 48.0);
-    let mut paint = Paint { anti_alias: true, ..Paint::default() };
-
-    // Fresh emerald grass hill / reclaimed fertile edge
-    if let Some(mound) = PathBuilder::from_oval(Rect::from_xywh(4.0, 21.0, 40.0, 14.0).unwrap()) {
-        paint.set_color_rgba8(68, 128, 48, 220);
-        pix.fill_path(&mound, &paint, FillRule::Winding, t, None);
-    }
-    // Freshly turned dark soil mound at base
-    if let Some(loam) = PathBuilder::from_oval(Rect::from_xywh(6.0, 27.0, 36.0, 17.0).unwrap()) {
-        paint.set_color_rgba8(96, 66, 38, 245);
-        pix.fill_path(&loam, &paint, FillRule::Winding, t, None);
-    }
-
-    // Vibrant green sprouting shoots (symbolizing bringing barren land back to life!)
-    for &(bx, by, lean) in &[(13.0f32, 31.0f32, -5.0f32), (18.0, 29.0, 4.0), (32.0, 32.0, -4.0), (36.0, 30.0, 5.0)] {
-        let mut sp = PathBuilder::new();
-        sp.move_to(bx, by);
-        sp.quad_to(bx + lean * 0.3, by - 8.0, bx + lean, by - 13.0);
-        if let Some(path) = sp.finish() {
-            paint.set_color_rgba8(28, 72, 22, 235);
-            pix.stroke_path(&path, &paint, &Stroke { width: 3.0, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() }, t, None);
-            paint.set_color_rgba8(136, 218, 74, 255);
-            pix.stroke_path(&path, &paint, &Stroke { width: 1.8, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() }, t, None);
-        }
-        // Bright sunlit leaf tip
-        if let Some(leaf) = PathBuilder::from_circle(bx + lean, by - 13.0, 1.9) {
-            paint.set_color_rgba8(178, 242, 102, 255);
-            pix.fill_path(&leaf, &paint, FillRule::Winding, t, None);
-        }
-    }
-
-    // Forged steel digging shovel angled firmly into the freshly turned soil
-    let mut handle = PathBuilder::new();
-    handle.move_to(35.0, 8.0);
-    handle.line_to(22.0, 27.0);
-    if let Some(path) = handle.finish() {
-        paint.set_color_rgba8(34, 20, 10, 235);
-        pix.stroke_path(&path, &paint, &Stroke { width: 4.2, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() }, t, None);
-        paint.set_color_rgba8(176, 126, 72, 255);
-        pix.stroke_path(&path, &paint, &Stroke { width: 2.5, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() }, t, None);
-    }
-    // Cross-grip handle at top of shovel
-    let mut grip = PathBuilder::new();
-    grip.move_to(31.5, 6.0);
-    grip.line_to(38.5, 10.5);
-    if let Some(path) = grip.finish() {
-        paint.set_color_rgba8(196, 146, 86, 255);
-        pix.stroke_path(&path, &paint, &Stroke { width: 2.6, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() }, t, None);
-    }
-    // Gleaming iron spade blade digging into the earth
-    let mut blade = PathBuilder::new();
-    blade.move_to(17.5, 24.5);
-    blade.line_to(26.5, 30.0);
-    blade.line_to(20.5, 39.5);
-    blade.line_to(14.5, 38.5);
-    blade.line_to(13.5, 33.5);
-    blade.close();
-    if let Some(path) = blade.finish() {
-        paint.set_color_rgba8(42, 46, 52, 255);
-        pix.stroke_path(&path, &paint, &Stroke { width: 1.8, ..Stroke::default() }, t, None);
-        paint.set_color_rgba8(192, 202, 214, 255);
-        pix.fill_path(&path, &paint, FillRule::Winding, t, None);
-    }
-    // Bright specular glint along blade edge
-    let mut glint = PathBuilder::new();
-    glint.move_to(18.5, 26.5);
-    glint.line_to(15.5, 33.5);
-    if let Some(path) = glint.finish() {
-        paint.set_color_rgba8(244, 248, 255, 225);
-        pix.stroke_path(&path, &paint, &Stroke { width: 1.2, line_cap: tiny_skia::LineCap::Round, ..Stroke::default() }, t, None);
-    }
-
-    canvas.blit_detail_opaque(pix.data(), pw, x, y, Clip::new(x, y, x + size, y + size));
+    let src = art_pack::icon_field_reclaim();
+    art_pack::blit_region_to_canvas(canvas, src, 0, 0, src.width, src.height, x, y, size, size, true);
     frame(canvas, x, y, size, size, true);
+}
+
+/// Draw a crisp clickable **Materials Needed / Upgrade Pending** badge floating over a castle
+/// waiting for stone/wood before construction begins. Clicking it prompts to cancel the upgrade.
+pub(crate) fn castle_materials_badge(
+    canvas: &mut Canvas,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    needs_materials: bool,
+) {
+    if !canvas.has_detail() {
+        return;
+    }
+    let surface = if needs_materials { Surface::DarkOak } else { Surface::Bronze };
+    panel(canvas, x, y, w, h, surface, Border::Gold);
+    let inner = (w.min(h) - 6).max(8);
+    // Crisp stone-masonry icon (index 3) inside the badge
+    icon_badge(canvas, x + (w - inner) / 2, y + (h - inner) / 2, inner, inner, 3);
+    // Amber/gold warning dot at upper-left when materials are still short
+    if needs_materials {
+        let dot_w = (w / 3).clamp(7, 11);
+        rule(canvas, x + 2, y + 2, dot_w, dot_w, [242, 184, 48, 255]);
+        let cx = x + 2 + dot_w / 2;
+        let cy = y + 2 + dot_w / 2;
+        icon_lines(canvas, cx, cy, &[(0, -3, 0, 0), (0, 2, 0, 3)], [36, 20, 8]);
+    }
+    // Crisp crimson cancel 'X' tab at upper-right indicating the badge is clickable to cancel
+    let cx_sz = (w / 3).clamp(8, 11);
+    let rx = x + w - cx_sz - 1;
+    let ry = y + 1;
+    rule(canvas, rx, ry, cx_sz, cx_sz, [178, 38, 32, 245]);
+    let mx = rx + cx_sz / 2;
+    let my = ry + cx_sz / 2;
+    icon_lines(
+        canvas,
+        mx,
+        my,
+        &[(-2, -2, 2, 2), (2, -2, -2, 2)],
+        [255, 236, 224],
+    );
+}
+
+/// Draw a clear, unmistakable **Compare Lords / Standings** button icon on the Diplomacy ("Lords") screen
+/// showing three ranked vertical comparison pillars topped with a small golden crown.
+pub(crate) fn compare_lords_button(canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
+    if !canvas.has_detail() {
+        return;
+    }
+    panel(canvas, x, y, w, h, Surface::Bronze, Border::Gold);
+    // Left comparison bar-chart medallion (32x30)
+    let ix = x + 6;
+    let iy = y + (h - 26) / 2;
+    panel(canvas, ix, iy, 28, 26, Surface::DarkOak, Border::Gold);
+    // Baseline
+    rule(canvas, ix + 4, iy + 21, 20, 2, [216, 182, 108, 235]);
+    // 3 ranked comparison bars (silver left, tall gold center, bronze right)
+    rule(canvas, ix + 5, iy + 13, 5, 8, [186, 198, 214, 245]);
+    rule(canvas, ix + 11, iy + 7, 6, 14, [246, 204, 86, 255]);
+    rule(canvas, ix + 18, iy + 15, 5, 6, [206, 142, 86, 245]);
+    // Tiny crown chevron above tallest center bar
+    icon_lines(
+        canvas,
+        ix + 14,
+        iy + 5,
+        &[(-3, 1, -2, -2), (-2, -2, 0, 0), (0, 0, 2, -2), (2, -2, 3, 1)],
+        [255, 226, 118],
+    );
 }
 
 /// True-color 3x replacement for `Icon_tmp.pl8` medallions on InfoScreen & Battle Prompt/Result.
@@ -2566,7 +2873,31 @@ pub(crate) fn room_backdrop(canvas: &mut Canvas, name: &str) -> bool {
             }
             for (i, tab) in TABS.iter().enumerate() {
                 panel(canvas, tab.x, tab.y, tab.w, tab.h, Surface::Bronze, Border::Gold);
-                icon_badge(canvas, tab.x + 4, tab.y + 4, tab.w - 8, tab.h - 8, [0, 3, 4, 10, 7, 8, 6][i % 7]);
+                // Categories: 0=Counties (Wheat/Land), 1=Castles, 2=Troops, 3=Crowns, 4=Happiness, 5=People, 6=Rank
+                if i == 6 {
+                    // Crisp golden crown/ranking emblem for Greatest Noble / Overall Rank
+                    let cx = tab.x + tab.w / 2;
+                    let cy = tab.y + tab.h / 2;
+                    panel(canvas, tab.x + 4, tab.y + 4, tab.w - 8, tab.h - 8, Surface::DarkOak, Border::Gold);
+                    rule(canvas, cx - 9, cy + 5, 18, 3, [236, 192, 82, 255]);
+                    icon_lines(
+                        canvas,
+                        cx,
+                        cy,
+                        &[
+                            (-9, 5, -10, -5),
+                            (-10, -5, -4, 0),
+                            (-4, 0, 0, -7),
+                            (0, -7, 4, 0),
+                            (4, 0, 10, -5),
+                            (10, -5, 9, 5),
+                            (-8, 4, 8, 4),
+                        ],
+                        [252, 218, 104],
+                    );
+                } else {
+                    icon_badge(canvas, tab.x + 4, tab.y + 4, tab.w - 8, tab.h - 8, [0, 8, 7, 6, 11, 9][i]);
+                }
             }
             panel(canvas, 315, 431, 282, 42, Surface::DarkOak, Border::RivetedGold);
             true

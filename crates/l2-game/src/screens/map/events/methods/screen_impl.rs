@@ -330,6 +330,24 @@ impl Screen for MapScreen {
                             return self.order_march(ctx, unit, dest);
                         }
                     }
+                    // Clickable "Materials Needed / Pending Upgrade" icon over player castles:
+                    // opens confirmation to cancel the pending upgrade and refund materials.
+                    if ctx.assets.has_native_art() {
+                        let read_ctx = Ctx { game: ctx.game, assets: ctx.assets };
+                        let hit_pending = read_ctx.game.kingdom.county_ids().into_iter().find(|&cid| {
+                            crate::screens::map::paint::castle_pending_badge(
+                                self,
+                                &read_ctx,
+                                cid as u8,
+                            )
+                            .is_some_and(|(r, _)| r.contains(x, y))
+                        });
+                        if let Some(cid) = hit_pending {
+                            return Transition::Push(ScreenId::Confirm(
+                                crate::screens::confirm::Ask::CancelCastleUpgrade(cid as u8),
+                            ));
+                        }
+                    }
                     if let Some(unit) = self.unit_at(&Ctx { game: ctx.game, assets: ctx.assets }, x, y)
                     {
                         return self.click_unit(ctx, unit);

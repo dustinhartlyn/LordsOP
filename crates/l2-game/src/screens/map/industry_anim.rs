@@ -208,23 +208,23 @@ impl IndustryAnimSim {
                 // Pre-seed a few subtle chimney smoke puffs on blacksmiths so the very first
                 // frame already shows a natural rising smoke plume!
                 if kind == Commodity::Weapons && !wrecked {
-                    let count = if working { 8 } else { 4 };
+                    let count = if working { 9 } else { 5 };
                     for k in 0..count {
-                        let age = (k as f32 + 0.4) * 11.0;
+                        let age = (k as f32) * 9.5;
                         let life = 98.0;
                         let frac = age / life;
                         anim.particles.push(Particle {
-                            u: 0.295 + frac * 0.16 + (rand_f32(&mut anim.rng) - 0.5) * 0.02,
-                            v: 0.165 - frac * 0.30,
-                            vu: 0.0015 + (rand_f32(&mut anim.rng) - 0.5) * 0.0005,
-                            vv: -0.0029 - rand_f32(&mut anim.rng) * 0.0006,
+                            u: 0.295 + frac * 0.14 + (rand_f32(&mut anim.rng) - 0.5) * 0.015,
+                            v: 0.178 - frac * 0.28,
+                            vu: 0.0014 + (rand_f32(&mut anim.rng) - 0.5) * 0.0004,
+                            vv: -0.0028 - rand_f32(&mut anim.rng) * 0.0005,
                             age,
                             life,
-                            radius: (if working { 4.2 } else { 3.2 }) + age * 0.075,
+                            radius: (if working { 3.6 } else { 2.8 }) + age * 0.068,
                             rgb: if working { [208, 204, 196] } else { [222, 220, 214] },
-                            max_alpha: if working { 168.0 } else { 96.0 },
+                            max_alpha: if working { 168.0 } else { 102.0 },
                             gravity: 0.0,
-                            expand: 0.075,
+                            expand: 0.068,
                         });
                     }
                 }
@@ -319,17 +319,17 @@ fn step_blacksmith(site: &mut SiteAnim) {
                 214 + (xorshift32(&mut site.rng) % 22) as u8
             };
             site.particles.push(Particle {
-                u: 0.295 + (rand_f32(&mut site.rng) - 0.5) * 0.018,
-                v: 0.165,
-                vu: 0.0014 + rand_f32(&mut site.rng) * 0.0007,
-                vv: -0.0028 - rand_f32(&mut site.rng) * 0.0007,
+                u: 0.295 + (rand_f32(&mut site.rng) - 0.5) * 0.014,
+                v: 0.178,
+                vu: 0.0013 + rand_f32(&mut site.rng) * 0.0006,
+                vv: -0.0027 - rand_f32(&mut site.rng) * 0.0006,
                 age: 0.0,
-                life: 92.0 + rand_f32(&mut site.rng) * 34.0,
-                radius: if site.working { 4.0 } else { 3.0 },
+                life: 92.0 + rand_f32(&mut site.rng) * 32.0,
+                radius: if site.working { 3.6 } else { 2.8 },
                 rgb: [shade, shade.saturating_sub(3), shade.saturating_sub(7)],
-                max_alpha: if site.working { 166.0 } else { 96.0 },
+                max_alpha: if site.working { 166.0 } else { 102.0 },
                 gravity: 0.0,
-                expand: 0.075,
+                expand: 0.068,
             });
         }
     }
@@ -581,10 +581,10 @@ pub(super) fn draw_all(
         }
         let (cx, cy) = tile_to_phys(site.tx as f32, site.ty as f32, view, zoom);
         let (sz_log, foot_dy) = match site.kind {
-            Commodity::Stone => (66.0_f32, 17.0_f32),
-            Commodity::Iron => (56.0_f32, 10.0_f32),
-            Commodity::Wood => (52.0_f32, 10.0_f32),
-            Commodity::Weapons => (52.0_f32, 10.0_f32),
+            Commodity::Stone => (50.0_f32, 13.0_f32),
+            Commodity::Iron => (44.0_f32, 9.0_f32),
+            Commodity::Wood => (39.0_f32, 6.0_f32),
+            Commodity::Weapons => (39.0_f32, 6.0_f32),
         };
         let sz = sz_log * s;
         let x0 = cx - sz * 0.5;

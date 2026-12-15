@@ -29,6 +29,26 @@ impl Order for OrderCastle {
     }
 }
 
+impl Order for CancelCastleOrder {
+    type Reply = bool;
+    fn run(self, game: &mut Game) -> bool {
+        let t = game.kingdom.tables;
+        let Some(county_ref) = game.kingdom.counties.get(self.county as usize) else {
+            return false;
+        };
+        let owner = county_ref.owner as usize;
+        let Kingdom { counties, realms, campaign, .. } = &mut game.kingdom;
+        let Some(realm) = realms.get_mut(owner) else { return false };
+        let Some(county) = counties.get_mut(self.county as usize) else { return false };
+        if !industry::cancel_castle_order(&t, county, realm) {
+            return false;
+        }
+        let prev = county.castle_type;
+        l2_kingdom::map::stamp_castle_terrain(&mut campaign.map, self.county, prev);
+        true
+    }
+}
+
 impl Order for CombineArmies {
     type Reply = Result<i32, l2_kingdom::unit::CombineRefusal>;
     fn run(self, game: &mut Game) -> Self::Reply {

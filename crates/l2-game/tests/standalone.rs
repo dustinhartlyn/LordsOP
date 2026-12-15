@@ -1535,8 +1535,133 @@ fn campaign_overhaul_maps_village_barracks_castles_ui() {
             }
         }
         q_game.kingdom.counties[q_county as usize].castle_type = 5;
+        q_game.kingdom.counties[q_county as usize].castle_degraded = 0;
     }
     let px_campaign_castle = render_screen(&mut q_map, None, &mut q_game);
+
+    // 10. Test Castle Upgrade Pending (Stone -> Royal without materials), clickable cancel badge,
+    //     Under-Construction sprite, and Battle-Damaged sprite!
+    let px_castle_pending;
+    let px_castle_building;
+    let px_castle_damaged;
+    {
+        // Start with a completed Stone Castle (tier 4) and insufficient stone/wood
+        l2_kingdom::map::stamp_castle_terrain(&mut q_game.kingdom.campaign.map, q_county, 4);
+        {
+            let c = &mut q_game.kingdom.counties[q_county as usize];
+            c.castle_type = 4;
+            c.castle_building = 0;
+            c.castle_degraded = 0;
+            c.castle_percent = 100;
+            let owner = c.owner as usize;
+            q_game.kingdom.realms[owner].wood = 100;
+            q_game.kingdom.realms[owner].stone = 100;
+        }
+        let px_stone_before = render_screen(&mut q_map, None, &mut q_game);
+
+        // Order upgrade Stone Castle (4) -> Royal Castle (5) with insufficient materials!
+        {
+            let mut ctx = Ctx { game: &mut q_game, assets: &assets };
+            let res = ctx.issue(l2_game::command::OrderCastle { county: q_county, castle: 5 });
+            assert_eq!(res, l2_game::command::Castled::Ordered);
+        }
+        px_castle_pending = render_screen(&mut q_map, None, &mut q_game);
+        assert_ne!(
+            px_stone_before, px_castle_pending,
+            "pending castle upgrade must display the Materials Needed badge over the standing castle"
+        );
+        // Clicking the pending badge must open Confirm(Ask::CancelCastleUpgrade(q_county))!
+        let badge_rect = {
+            let ctx = Ctx { game: &mut q_game, assets: &assets };
+            l2_game::screens::map::castle_pending_badge(&q_map, &ctx, q_county)
+                .expect("pending upgrade badge must be visible")
+                .0
+        };
+        let t_cancel = {
+            let mut ctx = Ctx { game: &mut q_game, assets: &assets };
+            q_map.handle(
+                Event::Click {
+                    x: badge_rect.x + badge_rect.w / 2,
+                    y: badge_rect.y + badge_rect.h / 2,
+                },
+                &mut ctx,
+            )
+        };
+        assert_eq!(
+            t_cancel,
+            Transition::Push(ScreenId::Confirm(
+                l2_game::screens::confirm::Ask::CancelCastleUpgrade(q_county)
+            )),
+            "clicking the pending castle materials badge must ask to cancel the upgrade"
+        );
+        // Issuing CancelCastleOrder must restore Stone Castle (4) and refund delivered materials!
+        {
+            let mut ctx = Ctx { game: &mut q_game, assets: &assets };
+            assert!(ctx.issue(l2_game::command::CancelCastleOrder { county: q_county }));
+            assert_eq!(ctx.game.kingdom.counties[q_county as usize].castle_type, 4);
+            assert_eq!(ctx.game.kingdom.counties[q_county as usize].castle_degraded, 0);
+            let owner = ctx.game.kingdom.counties[q_county as usize].owner as usize;
+            assert_eq!(ctx.game.kingdom.realms[owner].wood, 100, "wood refunded cleanly");
+            assert_eq!(ctx.game.kingdom.realms[owner].stone, 100, "stone refunded cleanly");
+        }
+
+        // Now simulate Royal Castle actively under construction (materials arrived, 40% built)
+        l2_kingdom::map::stamp_castle_terrain(&mut q_game.kingdom.campaign.map, q_county, 5);
+        {
+            let c = &mut q_game.kingdom.counties[q_county as usize];
+            c.castle_type = 5;
+            c.castle_building = 4;
+            c.castle_degraded = l2_kingdom::siege::CASTLE_DEGRADED_BUILDING;
+            c.castle_wood_owed = 0;
+            c.castle_stone_owed = 0;
+            c.castle_work_total = 1000;
+            c.castle_work_left = 600;
+            c.castle_percent = 40;
+        }
+        px_castle_building = render_screen(&mut q_map, None, &mut q_game);
+        assert_ne!(px_campaign_castle, px_castle_building, "under-construction castle must render scaffolding sprite");
+
+        // Now simulate Royal Castle battle-damaged after siege!
+        {
+            let c = &mut q_game.kingdom.counties[q_county as usize];
+            c.castle_type = 5;
+            c.castle_building = 0;
+            c.castle_degraded = l2_kingdom::siege::CASTLE_DEGRADED_DAMAGED;
+            c.castle_percent = 50;
+        }
+        px_castle_damaged = render_screen(&mut q_map, None, &mut q_game);
+        assert_ne!(px_campaign_castle, px_castle_damaged, "damaged castle must render battle-damaged sprite");
+        assert_ne!(px_castle_building, px_castle_damaged, "damaged and under-construction sprites must differ");
+    }
+
+    // 11. Barren field menu showing realistic Barren & Reclaim icons!
+    let barren_tile = (0..l2_kingdom::map::MAP_TILES)
+        .find(|&t| {
+            q_game.kingdom.campaign.map.county[t] == q_county
+                && q_game.kingdom.campaign.map.flags[t] & l2_kingdom::map::flags::FARMLAND != 0
+        })
+        .expect("farmland tile in county");
+    q_game.kingdom.campaign.map.terrain[barren_tile] = 0x00; // Waste / Barren field
+    let mut barren_info = l2_game::screens::info::InfoScreen::new(
+        l2_game::screens::info::Target::Tile(barren_tile),
+    );
+    let px_barren_menu = render_screen(&mut barren_info, Some(&mut q_map), &mut q_game);
+
+    // 12. Lords (Diplomacy) menu "Compare Lords" button -> Standings (Nobles) comparison screen!
+    let mut diplo_scr = l2_game::screens::diplomacy::DiplomacyScreen::new();
+    let px_diplo = render_screen(&mut diplo_scr, Some(&mut q_map), &mut q_game);
+    let t_nobles = {
+        let mut ctx = Ctx { game: &mut q_game, assets: &assets };
+        let b = l2_game::screens::diplomacy::COMPARE_LORDS_BUTTON;
+        diplo_scr.handle(Event::Click { x: b.x + b.w / 2, y: b.y + b.h / 2 }, &mut ctx)
+    };
+    assert_eq!(
+        t_nobles,
+        Transition::Push(ScreenId::Nobles),
+        "clicking Compare Lords on the Lords/Diplomacy menu must open the Nobles comparison screen"
+    );
+    let mut nobles_scr = l2_game::screens::nobles::NoblesScreen::new();
+    let px_nobles = render_screen(&mut nobles_scr, None, &mut q_game);
 
     if let Some(dir) = &dump_dir {
         dump_rgba_ppm(640 * scale, 480 * scale, &px_map, dir, "01_campaign_map");
@@ -1560,5 +1685,11 @@ fn campaign_overhaul_maps_village_barracks_castles_ui() {
         dump_rgba_ppm(640 * scale, 480 * scale, &px_army_info, dir, "19_army_info_menu");
         dump_rgba_ppm(640 * scale, 480 * scale, &px_divide_army, dir, "20_divide_army_screen");
         dump_rgba_ppm(640 * scale, 480 * scale, &px_campaign_castle, dir, "21_campaign_map_castle");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_barren_menu, dir, "22_barren_field_menu");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_castle_pending, dir, "24_castle_upgrade_pending");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_castle_building, dir, "25_castle_under_construction");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_castle_damaged, dir, "26_castle_damaged");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_diplo, dir, "28_diplomacy_compare_lords");
+        dump_rgba_ppm(640 * scale, 480 * scale, &px_nobles, dir, "29_nobles_standings");
     }
 }

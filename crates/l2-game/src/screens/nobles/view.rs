@@ -69,6 +69,7 @@ impl Screen for NoblesScreen {
             }
             // arm: 0x0042FF10/standings-right right-release
             Event::RightClick { .. } => Transition::Goto(ScreenId::Campaign),
+            Event::KeyDown(Key::Escape) if ctx.assets.has_native_art() => Transition::Pop,
             _ => Transition::Stay,
         }
     }
@@ -100,11 +101,22 @@ impl Screen for NoblesScreen {
             let top = (100 - s.pct[realm as usize]) * PIXELS_PER_PERCENT;
             let frame = (r.shield_index as usize).wrapping_sub(1);
             if a.original && canvas.has_detail() {
-                let y0 = top + POLE_TOP;
+                let y0 = top + FLAG_TOP + 46;
                 let ph = (POLE_BOTTOM - y0 + 1).max(1);
                 crate::original::ui_chrome::rule(canvas, x + 26, y0, 4, ph, [196, 158, 86, 255]);
                 crate::original::ui_chrome::rule(canvas, x + 27, y0, 1, ph, [242, 214, 146, 255]);
                 crate::original::ui_chrome::mini_shield(canvas, x + 4, top + FLAG_TOP, 48, 52, frame);
+                // Show lord name and exact metric value clearly beneath each column
+                let name = super::super::message::lord_name(ctx, realm);
+                let val = value(r, category, ctx.game.kingdom.year);
+                let stat = match category {
+                    CROWNS => format!("{val}g"),
+                    HAPPINESS => format!("{val}%"),
+                    GREATEST_NOBLE if ctx.game.kingdom.year < GREATEST_NOBLE_YEAR => "-".into(),
+                    _ => format!("{val}"),
+                };
+                pen.body_centred(canvas, x - 28, 358, 112, &name, font::TEXT);
+                pen.body_centred(canvas, x - 20, 374, 96, &stat, font::TEXT);
             } else {
                 if let Some(f) = a.sheet(FLAGS).and_then(|sheet| sheet.frame(frame)) {
                     canvas.blit(&f, x, top + FLAG_TOP);
@@ -117,6 +129,11 @@ impl Screen for NoblesScreen {
         }
 
         if a.original && canvas.has_detail() {
+            const TAB_LABELS: [&str; CATEGORIES] =
+                ["Land", "Keep", "Army", "Gold", "Mood", "Pop", "Rank"];
+            for (i, tab) in TABS.iter().enumerate() {
+                pen.body_centred(canvas, tab.x - 2, tab.y - 16, tab.w + 4, TAB_LABELS[i], font::TEXT);
+            }
             let tab = TABS[category];
             crate::original::ui_chrome::frame(canvas, tab.x - 1, tab.y - 1, tab.w + 2, tab.h + 2, true);
         } else if let Some(f) = a.sheet(FLAGS).and_then(|sheet| sheet.frame(MARKER_FRAME)) {

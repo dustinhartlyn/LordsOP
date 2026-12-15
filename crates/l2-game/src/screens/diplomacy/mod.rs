@@ -104,6 +104,10 @@ const SHIELD_BASE: usize = 0x55;
 const SEAL_FRAME: usize = 0x1D;
 const SEAL_AT: (i32, i32) = (0x140, 0x140);
 
+/// Native clickable "Compare Lords" button opening the Standings (`ScreenId::Nobles`) screen.
+/// Sits cleanly below even the tallest Allied menu inset (`y=96..400`) and left of OK (`x=424`).
+pub const COMPARE_LORDS_BUTTON: Rect = Rect::new(208, 412, 198, 38);
+
 /// `Widget_Draw(0, 0, &g_diploWidgets, …)` — every one of the six records
 /// carries `System.pl8` frame 64. **[V]**
 /// `tools/oracle/widgets.js widgets 4dd940 6`.

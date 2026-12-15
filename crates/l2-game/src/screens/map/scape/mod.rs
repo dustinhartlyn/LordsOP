@@ -144,6 +144,8 @@ enum PropAtlas {
     Livestock,
     Castles,
     CastleKeep,
+    CastlesBuilding,
+    CastlesDamaged,
     WorldProps,
 }
 
@@ -977,6 +979,7 @@ pub(super) fn draw(
     zoom: &Zoom,
     slot: &MapSlot<'_>,
     map: &CampaignMap,
+    counties: &[l2_kingdom::county::County],
     fog: Fog<'_>,
 ) {
     canvas.enable_detail();
@@ -1083,7 +1086,7 @@ pub(super) fn draw(
     let wf = &c.fields;
     let pix = &mut c.frame.as_mut().unwrap().pix;
     for &(rx0, ry0, rx1, ry1) in &dirty_rects[..dirty_count] {
-        render_rect(pix, pw, wf, key, zoom, clip, map, fog, (rx0, ry0, rx1, ry1));
+        render_rect(pix, pw, wf, key, zoom, clip, map, counties, fog, (rx0, ry0, rx1, ry1));
     }
 
     canvas.blit_detail_opaque(pix.data(), pw, clip.x0, clip.y0, clip);
@@ -1098,6 +1101,7 @@ fn render_rect(
     zoom: &Zoom,
     clip: l2_view::Clip,
     map: &CampaignMap,
+    counties: &[l2_kingdom::county::County],
     fog: Fog<'_>,
     rect: (usize, usize, usize, usize),
 ) {
@@ -1520,12 +1524,31 @@ fn render_rect(
                     if is_nw {
                         let (cx, cy) = to_pix(tx as f32 + 0.5, ty as f32 + 0.5);
                         let sz = (if far { 68.0 } else { 104.0 }) * zoom_s * s;
-                        let (atlas, cell) = match level {
+                        let intact_atlas = |lv: u8| match lv {
                             1 => (PropAtlas::Castles, 0),    // Wooden Palisade
                             2 => (PropAtlas::Castles, 1),    // Motte and Bailey
-                            3 => (PropAtlas::CastleKeep, 0), // Moated Norman Keep
-                            4 => (PropAtlas::Castles, 2),    // Moated Stone Castle w/ Drawbridge
-                            _ => (PropAtlas::Castles, 3),    // Moated Royal Castle w/ Drawbridge
+                            3 => (PropAtlas::CastleKeep, 0), // Dry Stone Keep
+                            4 => (PropAtlas::Castles, 2),    // Dry Stone Castle
+                            _ => (PropAtlas::Castles, 3),    // Moated Royal Castle
+                        };
+                        let county_rec = counties.get(map.county[idx] as usize);
+                        let (atlas, cell) = match county_rec {
+                            Some(c) if c.castle_degraded == l2_kingdom::siege::CASTLE_DEGRADED_DAMAGED => {
+                                let lv = c.castle_type.max(level).clamp(1, 5);
+                                (PropAtlas::CastlesDamaged, (lv - 1) as usize)
+                            }
+                            Some(c) if c.castle_degraded == l2_kingdom::siege::CASTLE_DEGRADED_BUILDING => {
+                                let waiting = industry::castle_materials_percent(c) < 100
+                                    || (c.castle_percent == 0 && c.castle_work_left == c.castle_work_total);
+                                if waiting && c.castle_building != 0 {
+                                    // Upgrade has not started building yet — keep showing the existing standing castle!
+                                    intact_atlas(c.castle_building.clamp(1, 5))
+                                } else {
+                                    let lv = c.castle_type.max(level).clamp(1, 5);
+                                    (PropAtlas::CastlesBuilding, (lv - 1) as usize)
+                                }
+                            }
+                            _ => intact_atlas(level),
                         };
                         push_if_visible(Prop {
                             atlas,
@@ -2759,6 +2782,8 @@ fn render_band(
             PropAtlas::Livestock => (art_pack::prop_camp_livestock(), 256),
             PropAtlas::Castles => (art_pack::prop_castles(), 256),
             PropAtlas::CastleKeep => (art_pack::prop_castle_keep(), 256),
+            PropAtlas::CastlesBuilding => (art_pack::prop_castles_building(), 256),
+            PropAtlas::CastlesDamaged => (art_pack::prop_castles_damaged(), 256),
             PropAtlas::WorldProps => (art_pack::prop_world_props(), 256),
         }
     };

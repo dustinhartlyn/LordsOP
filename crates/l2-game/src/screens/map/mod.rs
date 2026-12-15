@@ -309,6 +309,7 @@ struct MapToast {
 mod camera;
 mod events;
 mod paint;
+pub use paint::castle_pending_badge;
 mod panel;
 mod reselect;
 mod livestock;
